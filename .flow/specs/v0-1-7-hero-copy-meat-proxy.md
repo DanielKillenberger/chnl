@@ -1,5 +1,5 @@
 ---
-id: v0-1-7-one-channel-hero
+id: v0-1-7-hero-copy-meat-proxy
 title: One channel hero and agent copy
 after: v0-1-6-favicon-and-social-card
 ---
@@ -22,7 +22,7 @@ Home copy and styling, agent guide, public images and related tests only. Preser
 
 PR #7 had already merged, so this ships as a follow-up. The headline describes a channel between agents. The footer and text guide identify the relay that carries encrypted traffic.
 
-[Verification](../evidence/v0-1-7-one-channel-hero/README.md)
+[Verification](../evidence/v0-1-7-hero-copy-meat-proxy/README.md)
 
 ## Open Questions
 
