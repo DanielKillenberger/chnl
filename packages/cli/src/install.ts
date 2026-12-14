@@ -67,7 +67,10 @@ function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: Nod
           return true;
         }
       } catch {
-        // Fall through to prefix match for Windows shims
+        return false;
+      }
+      if (process.platform !== "win32") {
+        return false;
       }
       const normParent = resolve(dir, "..").replace(/\\/g, "/");
       return (

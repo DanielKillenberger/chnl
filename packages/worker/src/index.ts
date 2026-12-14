@@ -67,6 +67,29 @@ interface MediaRange {
   readonly order: number;
 }
 
+function splitOutsideQuotes(input: string, sep: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (inQuotes) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === sep) {
+      out.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(input.slice(start));
+  return out;
+}
+
 function unquoteParam(val: string): string {
   const trimmed = val.trim();
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
@@ -78,8 +101,8 @@ function unquoteParam(val: string): string {
 function parseAcceptRanges(accept: string): MediaRange[] {
   const ranges: MediaRange[] = [];
   let order = 0;
-  for (const rawPart of accept.split(",")) {
-    const parts = rawPart.trim().split(";");
+  for (const rawPart of splitOutsideQuotes(accept, ",")) {
+    const parts = splitOutsideQuotes(rawPart.trim(), ";");
     const media = parts[0]?.trim().toLowerCase();
     if (!media) continue;
     const slash = media.indexOf("/");

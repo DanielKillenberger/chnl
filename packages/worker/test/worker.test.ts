@@ -207,6 +207,12 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     });
     expect(homeIsoWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
 
+    // Quoted parameter values containing commas/semicolons must not split into fake media ranges
+    const homeQuotedComma = await fetch(`${origin}/`, {
+      headers: { accept: 'text/html;q=0.8, text/html;profile="a,text/plain,b"' },
+    });
+    expect(homeQuotedComma.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
     const homeQZero = await fetch(`${origin}/`, { headers: { accept: "text/plain;q=0" } });
     expect(homeQZero.headers.get("content-type")).toBe("text/html; charset=utf-8");
 

@@ -140,6 +140,23 @@ describe("CLI install and config helpers", () => {
       ),
     ).toEqual({ command: process.execPath, args: [fakeGlobalBinJs, "mcp"] });
 
+    // Unrelated executable under the same prefix (e.g. <prefix>/sbin/chnl) must not match on POSIX
+    const fakeGlobalSbinDir = join(fakeGlobalRoot, "sbin");
+    mkdirSync(fakeGlobalSbinDir, { recursive: true });
+    const unrelatedSbin = join(fakeGlobalSbinDir, "chnl");
+    writeFileSync(unrelatedSbin, "#!/bin/sh\necho unrelated\n", "utf8");
+    chmodSync(unrelatedSbin, 0o755);
+    expect(
+      resolveMcpInvocation(
+        {},
+        {
+          moduleDir: fakeGlobalPkgDist,
+          env: { PATH: `${fakeGlobalSbinDir}:${fakeGlobalBinDir}` },
+          hasLocalBin: true,
+        },
+      ),
+    ).toEqual({ command: process.execPath, args: [fakeGlobalBinJs, "mcp"] });
+
     // Project-local install even when node_modules/.bin is temporarily on PATH keeps absolute bin.js
     const fakeProjectRoot = makeTempHome();
     const fakeProjectBinDir = join(fakeProjectRoot, "node_modules", ".bin");
