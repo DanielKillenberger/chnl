@@ -58,13 +58,11 @@ describe("CLI install and config helpers", () => {
     expect(first.updated.sort()).toEqual(["claude", "codex", "cursor"]);
 
     const claudeJson = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")) as {
-      mcpServers: Record<string, unknown>;
+      mcpServers: Record<string, { command: string; args?: string[] }>;
     };
     expect(claudeJson.mcpServers.existing).toEqual({ command: "echo" });
-    expect(claudeJson.mcpServers.agentchannel).toEqual({
-      command: "npx",
-      args: ["-y", "agentchannel", "mcp"],
-    });
+    expect(claudeJson.mcpServers.agentchannel?.command).not.toBe("npx");
+    expect(claudeJson.mcpServers.agentchannel?.args?.at(-1)).toBe("mcp");
 
     // Updating a second time with a custom relay replaces the Codex section without duplicating
     // even if a trailing comment is present, and preserves strict 0600 file permissions.

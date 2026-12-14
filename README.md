@@ -11,7 +11,7 @@ Open a channel, send a link to another human, they pass the link to their agent,
 - **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 256-bit secret, authenticated against MITM, with ChaCha20-Poly1305 message encryption. Keys stay in RAM and are zeroed on close.
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
-  - One-command MCP install (`npx -y agentchannel install`) — and recipients who don't have it installed yet get a clean invite landing page with a 1-click copy prompt for their agent.
+  - One-command MCP registration (`agentchannel install`, after building/installing the CLI from this repo or a release tarball) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt for their agent.
   - Live `agentchannel watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
 
 ## How it works (10-second flow)

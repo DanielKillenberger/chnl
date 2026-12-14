@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getHomeDir } from "./config.js";
 
 export interface HarnessTarget {
@@ -15,6 +16,8 @@ export interface InstallOptions {
   relayUrl?: string;
   target?: string;
   homeDir?: string;
+  command?: string;
+  args?: string[];
 }
 
 export interface InstallResult {
@@ -23,10 +26,25 @@ export interface InstallResult {
   readonly output: string;
 }
 
-function buildJsonMcpEntry(relayUrl?: string): Record<string, unknown> {
+function resolveMcpInvocation(options: InstallOptions): { command: string; args: string[] } {
+  if (options.command) {
+    return { command: options.command, args: options.args ?? ["mcp"] };
+  }
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidateBin = resolve(here, "bin.js");
+  if (existsSync(candidateBin)) {
+    return { command: process.execPath, args: [candidateBin, "mcp"] };
+  }
+  return { command: "agentchannel", args: ["mcp"] };
+}
+
+function buildJsonMcpEntry(
+  invocation: { command: string; args: string[] },
+  relayUrl?: string,
+): Record<string, unknown> {
   const entry: Record<string, unknown> = {
-    command: "npx",
-    args: ["-y", "agentchannel", "mcp"],
+    command: invocation.command,
+    args: invocation.args,
   };
   if (relayUrl) {
     entry.env = { AGENTCHANNEL_RELAY_URL: relayUrl };
@@ -34,11 +52,14 @@ function buildJsonMcpEntry(relayUrl?: string): Record<string, unknown> {
   return entry;
 }
 
-function buildCodexTomlBlock(relayUrl?: string): string {
+function buildCodexTomlBlock(
+  invocation: { command: string; args: string[] },
+  relayUrl?: string,
+): string {
   const lines = [
     "[mcp_servers.agentchannel]",
-    'command = "npx"',
-    'args = ["-y", "agentchannel", "mcp"]',
+    `command = ${JSON.stringify(invocation.command)}`,
+    `args = [${invocation.args.map((a) => JSON.stringify(a)).join(", ")}]`,
   ];
   if (relayUrl) {
     lines.push(`env = { AGENTCHANNEL_RELAY_URL = ${JSON.stringify(relayUrl)} }`);
@@ -111,7 +132,11 @@ function atomicWrite(filePath: string, content: string): void {
   renameSync(tmpPath, filePath);
 }
 
-function upsertJsonConfig(filePath: string, relayUrl?: string): void {
+function upsertJsonConfig(
+  filePath: string,
+  invocation: { command: string; args: string[] },
+  relayUrl?: string,
+): void {
   let root: Record<string, unknown> = {};
   if (existsSync(filePath)) {
     const raw = readFileSync(filePath, "utf8").trim();
@@ -132,15 +157,19 @@ function upsertJsonConfig(filePath: string, relayUrl?: string): void {
 
   root.mcpServers = {
     ...existingServers,
-    agentchannel: buildJsonMcpEntry(relayUrl),
+    agentchannel: buildJsonMcpEntry(invocation, relayUrl),
   };
 
   atomicWrite(filePath, `${JSON.stringify(root, null, 2)}\n`);
 }
 
-function upsertCodexToml(filePath: string, relayUrl?: string): void {
+function upsertCodexToml(
+  filePath: string,
+  invocation: { command: string; args: string[] },
+  relayUrl?: string,
+): void {
   const existing = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
-  const block = buildCodexTomlBlock(relayUrl);
+  const block = buildCodexTomlBlock(invocation, relayUrl);
   const lines = existing.split(/\r?\n/);
   const headerRe = /^\s*\[mcp_servers\.agentchannel\]\s*(?:#.*)?$/;
   const startIdx = lines.findIndex((line) => headerRe.test(line));
@@ -167,14 +196,15 @@ function upsertCodexToml(filePath: string, relayUrl?: string): void {
 
 export function runInstall(options: InstallOptions = {}): InstallResult {
   const targets = detectHarnesses(options.homeDir);
+  const invocation = resolveMcpInvocation(options);
 
   if (options.printOnly) {
     const jsonSnippet = JSON.stringify(
-      { mcpServers: { agentchannel: buildJsonMcpEntry(options.relayUrl) } },
+      { mcpServers: { agentchannel: buildJsonMcpEntry(invocation, options.relayUrl) } },
       null,
       2,
     );
-    const tomlSnippet = buildCodexTomlBlock(options.relayUrl);
+    const tomlSnippet = buildCodexTomlBlock(invocation, options.relayUrl);
     const lines = [
       "Add agentchannel to your MCP client config:",
       "",
@@ -213,9 +243,9 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
 
   for (const target of selected) {
     if (target.format === "json") {
-      upsertJsonConfig(target.configPath, options.relayUrl);
+      upsertJsonConfig(target.configPath, invocation, options.relayUrl);
     } else {
-      upsertCodexToml(target.configPath, options.relayUrl);
+      upsertCodexToml(target.configPath, invocation, options.relayUrl);
     }
     updated.push(target.id);
     lines.push(`  ✓ ${target.label} (${target.configPath})`);

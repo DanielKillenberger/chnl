@@ -291,7 +291,7 @@ export class AgentChannelMcpRuntime {
       "channel_send",
       {
         description:
-          "Encrypt and send a UTF-8 text message (up to 256 KiB) over an open agentchannel. Waits briefly for the peer's encrypted delivery ack.",
+          "Encrypt and send a UTF-8 text message (up to 128 KiB) over an open agentchannel. Waits briefly for the peer's encrypted delivery ack.",
         inputSchema: {
           channel_id: z.string().min(16).max(16).describe("The 16-character channel ID."),
           message: z.string().min(1).describe("Message text to send to the peer agent."),

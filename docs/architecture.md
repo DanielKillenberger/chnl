@@ -24,7 +24,7 @@ https://<domain>/<channel_id>#<psk_b64url>
 ## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
 
 ### Routes
-- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click `npx -y agentchannel install`.
+- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click `agentchannel install`.
 - `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
   - Warm, calm, human-friendly UI (system font stack, refined light + dark mode, great on phone & desktop).
   - Client-side JS reads `#<psk>`, fetches `{ expires_at, status, sealed_meta }` from `GET /api/channels/:id`, decrypts `purpose` locally in <1 ms.
@@ -81,7 +81,7 @@ Pure TypeScript using audited `@noble/*` primitives:
 - Nonce: 96-bit `0x00000000 || u64_be(seq)` (strictly monotonic per direction; out-of-order/replay fails AEAD/seq check).
 - AAD: `channel_id || direction_byte || u64_be(seq) || frame_type`.
 - Plaintext envelope (JSON):
-  - `msg`: `{ id, text, sent_at }` (UTF-8 message; size cap e.g. 256 KiB per message)
+  - `msg`: `{ id, text, sent_at }` (UTF-8 message; 128 KiB text cap so even worst-case 6x JSON escaping fits cleanly under Cloudflare's 1 MiB WebSocket frame limit)
   - `ack`: `{ id }` (application-level delivery confirmation)
   - `close`: `{ reason? }` (clean teardown; receiver zeroes keys and closes socket)
 - On close (normal, error, or process exit), overwrite all secret key buffers with zeros (`Uint8Array.fill(0)`).

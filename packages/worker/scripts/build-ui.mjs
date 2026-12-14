@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const entry = resolve(here, "../src/ui/invite-client.ts");
 const outTs = resolve(here, "../src/ui/invite-client.bundle.ts");
 
-const HOME_SCRIPT = `(()=>{const b=document.getElementById("cp"),c="npx -y agentchannel install";b&&b.addEventListener("click",async()=>{let ok=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(c);ok=true}}catch{}if(!ok){const t=document.createElement("textarea");t.value=c;t.style.position="fixed";t.style.opacity="0";document.body.appendChild(t);t.select();try{ok=document.execCommand("copy")}catch{}document.body.removeChild(t)}if(ok){b.textContent="Copied ✓";setTimeout(()=>{b.textContent="Copy"},2000)}})})();`;
+const HOME_SCRIPT = `(()=>{const b=document.getElementById("cp"),c="agentchannel install";b&&b.addEventListener("click",async()=>{let ok=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(c);ok=true}}catch{}if(!ok){const t=document.createElement("textarea");t.value=c;t.style.position="fixed";t.style.opacity="0";document.body.appendChild(t);t.select();try{ok=document.execCommand("copy")}catch{}document.body.removeChild(t)}if(ok){b.textContent="Copied ✓";setTimeout(()=>{b.textContent="Copy"},2000)}})})();`;
 
 function cspSha256(scriptText) {
   const digest = createHash("sha256").update(scriptText, "utf8").digest("base64");

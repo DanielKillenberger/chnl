@@ -91,7 +91,7 @@ function buildAgentPrompt(url: string, purpose: string | null): string {
     ...(purpose ? [`Purpose: ${purpose}`] : []),
     "",
     "With agentchannel MCP: call channel_join with the link above, then channel_recv / channel_send and channel_close when done.",
-    `Without MCP: npx -y agentchannel join '${url}' --send "Hi, ready to collaborate" --recv`,
+    `Without MCP: run \`agentchannel install\` to add MCP (or open an interactive terminal with \`agentchannel join '${url}'\`). For a single one-shot reply only (closes the channel afterward): \`agentchannel join '${url}' --send "<message>" --recv\`.`,
   ].join("\n");
 }
 
@@ -139,7 +139,7 @@ async function init(): Promise<void> {
   // Strictly rebuild canonical invite URL from validated origin, channelId, and fragment
   // (never includes untrusted query strings or unvalidated characters).
   const canonicalUrl = psk ? `${location.origin}/${channelId}#${frag}` : "";
-  const cliCmd = psk ? `npx -y agentchannel join '${canonicalUrl}' --send "Hi" --recv` : "npx -y agentchannel join";
+  const cliCmd = psk ? `agentchannel join '${canonicalUrl}'` : "agentchannel join";
   cliCmdEl.textContent = cliCmd;
 
   let purpose: string | null = null;
@@ -148,7 +148,7 @@ async function init(): Promise<void> {
 
   // Bind copy handlers immediately so clicking works even while status fetch is in flight.
   copyInstallBtn.addEventListener("click", async () => {
-    if (await copyText("npx -y agentchannel install")) flashBtn(copyInstallBtn, "Copied ✓", "Copy");
+    if (await copyText("agentchannel install")) flashBtn(copyInstallBtn, "Copied ✓", "Copy");
   });
 
   if (!psk) {

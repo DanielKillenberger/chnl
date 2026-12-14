@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -237,6 +237,8 @@ async function handleJoin(
   await runInteractiveSession(peer);
 }
 
+const MCP_SOCK_RE = /^mcp-\d+\.sock$/;
+
 function discoverWatchSockets(explicit?: string): string[] {
   const override = explicit ?? process.env.AGENTCHANNEL_WATCH_SOCK;
   if (override) {
@@ -246,16 +248,22 @@ function discoverWatchSockets(explicit?: string): string[] {
   if (!existsSync(dir)) {
     return [];
   }
-  return readdirSync(dir)
-    .filter((name) => name.endsWith(".sock"))
-    .sort()
-    .map((name) => join(dir, name));
+  const results: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (!MCP_SOCK_RE.test(name)) continue;
+    const full = join(dir, name);
+    try {
+      if (lstatSync(full).isSocket()) {
+        results.push(full);
+      }
+    } catch {
+      // Ignore vanished entries
+    }
+  }
+  return results;
 }
 
-function connectWatchSocket(
-  socketPath: string,
-  pruneStale: boolean,
-): Promise<Socket | null> {
+function connectWatchSocket(socketPath: string): Promise<Socket | null> {
   return new Promise((resolve) => {
     const socket = createConnection(socketPath);
     socket.setEncoding("utf8");
@@ -263,16 +271,9 @@ function connectWatchSocket(
       socket.off("error", onError);
       resolve(socket);
     };
-    const onError = (err: NodeJS.ErrnoException) => {
+    const onError = () => {
       socket.off("connect", onConnect);
       socket.destroy();
-      if (pruneStale && (err.code === "ECONNREFUSED" || err.code === "ENOENT")) {
-        try {
-          unlinkSync(socketPath);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
       resolve(null);
     };
     socket.once("connect", onConnect);
@@ -315,11 +316,10 @@ function printWatchLine(line: string): void {
 async function handleWatch(flags: Record<string, string | boolean>): Promise<void> {
   const explicit = typeof flags.socket === "string" ? flags.socket : undefined;
   const candidates = discoverWatchSockets(explicit);
-  const pruneStale = !explicit && !process.env.AGENTCHANNEL_WATCH_SOCK;
 
   const connected: Array<{ path: string; socket: Socket }> = [];
   for (const sockPath of candidates) {
-    const socket = await connectWatchSocket(sockPath, pruneStale);
+    const socket = await connectWatchSocket(sockPath);
     if (socket) {
       connected.push({ path: sockPath, socket });
     }
