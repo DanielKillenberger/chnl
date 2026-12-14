@@ -15,7 +15,6 @@ export const DEFAULT_MAX_WATCH_REPLAY_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_CLOSED_TOKEN_RETENTION_MS = 60_000;
 export const DEFAULT_WATCH_HEARTBEAT_MS = 15_000;
 const MAX_CLOSE_BODY_BYTES = 4096;
-const MAX_SEEN_IDS_PER_CHANNEL = 2048;
 
 export type WatchTransport = "relay" | "direct";
 
@@ -40,6 +39,7 @@ export interface RegisterWatchChannelParams {
   readonly expiresAt: string;
   readonly transport?: WatchTransport;
   readonly sas?: WatchSasInfo;
+  readonly closedReason?: string;
   readonly initialMessages?: readonly WatchReplayMessage[];
 }
 
@@ -57,6 +57,15 @@ interface BufferedWatchMessage {
   readonly bytes: number;
 }
 
+interface WatchSseClient {
+  readonly res: ServerResponse;
+  draining: boolean;
+  readonly queuedFrames: string[];
+  queuedBytes: number;
+  endAfterDrain: boolean;
+  closed: boolean;
+}
+
 interface WatchChannelRecord {
   readonly channelId: string;
   readonly tokenBytes: Buffer;
@@ -68,8 +77,7 @@ interface WatchChannelRecord {
   closedReason?: string;
   readonly messages: BufferedWatchMessage[];
   replayBytes: number;
-  readonly seenMessageIds: Set<string>;
-  readonly clients: Set<ServerResponse>;
+  readonly clients: Set<WatchSseClient>;
   evictionTimer: NodeJS.Timeout | null;
 }
 
@@ -85,6 +93,16 @@ const WATCH_HTML_BYTES = Buffer.from(WATCH_HTML, "utf8");
 
 function sseFrame(event: Record<string, unknown>): string {
   return `data: ${JSON.stringify(event)}\n\n`;
+}
+
+function toMessageEvent(msg: WatchReplayMessage): Record<string, unknown> {
+  return {
+    type: msg.direction === "out" ? "message_out" : "message_in",
+    id: msg.id,
+    text: msg.text,
+    at: msg.at,
+    ...(msg.sender ? { sender: msg.sender } : {}),
+  };
 }
 
 function measureMessageBytes(msg: WatchReplayMessage): number {
@@ -111,7 +129,7 @@ export class WatchHttpServer {
   private stopped = false;
 
   private readonly sockets = new Set<Socket>();
-  private readonly allClients = new Set<ServerResponse>();
+  private readonly allClients = new Set<WatchSseClient>();
   private readonly channelsById = new Map<string, WatchChannelRecord>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
 
@@ -169,7 +187,9 @@ export class WatchHttpServer {
 
     this.startPromise = new Promise<void>((resolveStart, rejectStart) => {
       const server = createServer((req, res) => {
-        void this.handleRequest(req, res);
+        void this.handleRequest(req, res).catch(() => {
+          this.sendJson(res, 500, { error: "Internal server error" });
+        });
       });
 
       server.on("connection", (socket) => {
@@ -212,28 +232,36 @@ export class WatchHttpServer {
 
   async registerChannel(params: RegisterWatchChannelParams): Promise<string> {
     await this.ensureStarted();
+    return this.registerChannelSync(params);
+  }
+
+  registerChannelSync(params: RegisterWatchChannelParams): string {
+    if (this.stopped || this.boundPort === null) {
+      throw new Error("WatchHttpServer is not running");
+    }
     const existing = this.channelsById.get(params.channelId);
     if (existing) {
       this.evictChannel(params.channelId, existing);
     }
 
     const token = randomBytes(16).toString("base64url");
+    const isClosed = params.status === "closed";
     const record: WatchChannelRecord = {
       channelId: params.channelId,
       tokenBytes: Buffer.from(token, "utf8"),
       status: params.status,
-      ...(params.purpose ? { purpose: params.purpose } : {}),
+      ...(!isClosed && params.purpose ? { purpose: params.purpose } : {}),
       expiresAt: params.expiresAt,
       transport: params.transport ?? "relay",
-      ...(params.sas ? { sas: params.sas } : {}),
+      ...(!isClosed && params.sas ? { sas: params.sas } : {}),
+      ...(isClosed && params.closedReason ? { closedReason: params.closedReason } : {}),
       messages: [],
       replayBytes: 0,
-      seenMessageIds: new Set<string>(),
-      clients: new Set<ServerResponse>(),
+      clients: new Set<WatchSseClient>(),
       evictionTimer: null,
     };
 
-    if (params.initialMessages && params.status !== "closed") {
+    if (!isClosed && params.initialMessages) {
       for (const msg of params.initialMessages) {
         this.appendReplay(record, msg);
       }
@@ -241,11 +269,11 @@ export class WatchHttpServer {
 
     this.channelsById.set(params.channelId, record);
 
-    if (params.status === "closed") {
+    if (isClosed) {
       this.scheduleEviction(record);
     }
 
-    return `http://127.0.0.1:${this.boundPort!}/#${token}`;
+    return `http://127.0.0.1:${this.boundPort}/#${token}`;
   }
 
   getWatchUrl(channelId: string): string | undefined {
@@ -320,16 +348,8 @@ export class WatchHttpServer {
     if (!record || record.status === "closed") {
       return;
     }
-    if (!this.appendReplay(record, msg)) {
-      return;
-    }
-    this.broadcast(record, {
-      type: msg.direction === "out" ? "message_out" : "message_in",
-      id: msg.id,
-      text: msg.text,
-      at: msg.at,
-      ...(msg.sender ? { sender: msg.sender } : {}),
-    });
+    this.appendReplay(record, msg);
+    this.broadcast(record, toMessageEvent(msg));
   }
 
   markClosed(channelId: string, reason?: string): void {
@@ -343,7 +363,6 @@ export class WatchHttpServer {
     // Immediately wipe cached plaintext and metadata from RAM on close.
     record.messages.length = 0;
     record.replayBytes = 0;
-    record.seenMessageIds.clear();
     record.purpose = undefined;
     record.sas = undefined;
 
@@ -352,11 +371,7 @@ export class WatchHttpServer {
       ...(reason ? { reason } : {}),
     });
     for (const client of [...record.clients]) {
-      this.writeSse(record, client, frame);
-      this.removeClient(record, client);
-      if (!client.destroyed && !client.writableEnded) {
-        client.end();
-      }
+      this.enqueueOrWrite(record, client, frame, true);
     }
 
     this.scheduleEviction(record);
@@ -377,7 +392,10 @@ export class WatchHttpServer {
     this.channelsById.clear();
 
     for (const client of [...this.allClients]) {
-      client.destroy();
+      client.closed = true;
+      client.queuedFrames.length = 0;
+      client.queuedBytes = 0;
+      client.res.destroy();
     }
     this.allClients.clear();
 
@@ -402,7 +420,9 @@ export class WatchHttpServer {
     this.heartbeatTimer = setInterval(() => {
       for (const record of this.channelsById.values()) {
         for (const client of [...record.clients]) {
-          this.writeSse(record, client, ": keepalive\n\n");
+          if (!client.draining) {
+            this.enqueueOrWrite(record, client, ": keepalive\n\n");
+          }
         }
       }
     }, this.heartbeatIntervalMs);
@@ -433,14 +453,13 @@ export class WatchHttpServer {
     }
     record.messages.length = 0;
     record.replayBytes = 0;
-    record.seenMessageIds.clear();
     record.purpose = undefined;
     record.sas = undefined;
     record.tokenBytes.fill(0);
     for (const client of [...record.clients]) {
       this.removeClient(record, client);
-      if (!client.destroyed && !client.writableEnded) {
-        client.end();
+      if (!client.res.destroyed && !client.res.writableEnded) {
+        client.res.end();
       }
     }
     if (this.channelsById.get(channelId) === record) {
@@ -448,20 +467,7 @@ export class WatchHttpServer {
     }
   }
 
-  private appendReplay(record: WatchChannelRecord, msg: WatchReplayMessage): boolean {
-    if (msg.id) {
-      if (record.seenMessageIds.has(msg.id)) {
-        return false;
-      }
-      record.seenMessageIds.add(msg.id);
-      if (record.seenMessageIds.size > MAX_SEEN_IDS_PER_CHANNEL) {
-        const oldest = record.seenMessageIds.values().next().value;
-        if (oldest !== undefined) {
-          record.seenMessageIds.delete(oldest);
-        }
-      }
-    }
-
+  private appendReplay(record: WatchChannelRecord, msg: WatchReplayMessage): void {
     const bytes = measureMessageBytes(msg);
     if (bytes <= this.maxReplayBytes) {
       while (
@@ -476,28 +482,122 @@ export class WatchHttpServer {
       record.messages.push({ message: msg, bytes });
       record.replayBytes += bytes;
     }
-    return true;
   }
 
-  private removeClient(record: WatchChannelRecord, res: ServerResponse): void {
-    record.clients.delete(res);
-    this.allClients.delete(res);
+  private removeClient(record: WatchChannelRecord, client: WatchSseClient): void {
+    client.closed = true;
+    client.queuedFrames.length = 0;
+    client.queuedBytes = 0;
+    record.clients.delete(client);
+    this.allClients.delete(client);
   }
 
-  private writeSse(record: WatchChannelRecord, res: ServerResponse, payload: string): boolean {
-    if (res.destroyed || res.writableEnded) {
-      this.removeClient(record, res);
+  private enqueueOrWrite(
+    record: WatchChannelRecord,
+    client: WatchSseClient,
+    payload: string,
+    endAfter = false,
+  ): boolean {
+    if (client.closed || client.res.destroyed || client.res.writableEnded) {
+      this.removeClient(record, client);
       return false;
     }
     const payloadBytes = Buffer.byteLength(payload, "utf8");
-    const buffered = res.writableLength + (res.socket?.writableLength ?? 0);
+    if (client.draining) {
+      if (client.queuedBytes + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
+        this.removeClient(record, client);
+        client.res.destroy();
+        return false;
+      }
+      client.queuedFrames.push(payload);
+      client.queuedBytes += payloadBytes;
+      if (endAfter) {
+        client.endAfterDrain = true;
+      }
+      return true;
+    }
+
+    const buffered = client.res.writableLength + (client.res.socket?.writableLength ?? 0);
     if (buffered + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
-      this.removeClient(record, res);
-      res.destroy();
+      this.removeClient(record, client);
+      client.res.destroy();
       return false;
     }
-    res.write(payload);
+    client.res.write(payload);
+    if (endAfter) {
+      this.removeClient(record, client);
+      if (!client.res.destroyed && !client.res.writableEnded) {
+        client.res.end();
+      }
+    }
     return true;
+  }
+
+  private async writeFrameWithBackpressure(
+    record: WatchChannelRecord,
+    client: WatchSseClient,
+    payload: string,
+  ): Promise<boolean> {
+    if (client.closed || client.res.destroyed || client.res.writableEnded) {
+      this.removeClient(record, client);
+      return false;
+    }
+    const payloadBytes = Buffer.byteLength(payload, "utf8");
+    const buffered = client.res.writableLength + (client.res.socket?.writableLength ?? 0);
+    if (buffered + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
+      this.removeClient(record, client);
+      client.res.destroy();
+      return false;
+    }
+    const ok = client.res.write(payload);
+    if (!ok) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          client.res.off("drain", done);
+          client.res.off("close", done);
+          client.res.off("error", done);
+          resolve();
+        };
+        client.res.once("drain", done);
+        client.res.once("close", done);
+        client.res.once("error", done);
+      });
+      if (client.closed || client.res.destroyed || client.res.writableEnded) {
+        this.removeClient(record, client);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async pumpClientCatchup(
+    record: WatchChannelRecord,
+    client: WatchSseClient,
+    snapshotPayload: string,
+    backlogFrames: readonly string[],
+  ): Promise<void> {
+    if (!(await this.writeFrameWithBackpressure(record, client, snapshotPayload))) {
+      return;
+    }
+    for (const frame of backlogFrames) {
+      if (!(await this.writeFrameWithBackpressure(record, client, frame))) {
+        return;
+      }
+    }
+    while (client.queuedFrames.length > 0) {
+      const next = client.queuedFrames.shift()!;
+      client.queuedBytes = Math.max(0, client.queuedBytes - Buffer.byteLength(next, "utf8"));
+      if (!(await this.writeFrameWithBackpressure(record, client, next))) {
+        return;
+      }
+    }
+    client.draining = false;
+    if (client.endAfterDrain) {
+      this.removeClient(record, client);
+      if (!client.res.destroyed && !client.res.writableEnded) {
+        client.res.end();
+      }
+    }
   }
 
   private broadcast(record: WatchChannelRecord, event: Record<string, unknown>): void {
@@ -506,7 +606,7 @@ export class WatchHttpServer {
     }
     const payload = sseFrame(event);
     for (const client of [...record.clients]) {
-      this.writeSse(record, client, payload);
+      this.enqueueOrWrite(record, client, payload);
     }
   }
 
@@ -628,34 +728,44 @@ export class WatchHttpServer {
       });
       res.flushHeaders?.();
 
+      const isClosed = record.status === "closed";
       const snapshotPayload = sseFrame({
         type: "snapshot",
         channel_id: record.channelId,
         status: record.status,
-        ...(record.purpose ? { purpose: record.purpose } : {}),
+        ...(!isClosed && record.purpose ? { purpose: record.purpose } : {}),
         expires_at: record.expiresAt,
         transport: record.transport,
-        ...(record.sas ? { sas: record.sas } : {}),
+        ...(!isClosed && record.sas ? { sas: record.sas } : {}),
         ...(record.closedReason ? { reason: record.closedReason } : {}),
-        messages:
-          record.status === "closed"
-            ? []
-            : record.messages.map((entry) => entry.message),
+        messages: [],
       });
 
-      if (record.status === "closed") {
+      if (isClosed) {
         res.end(snapshotPayload);
         return;
       }
 
-      record.clients.add(res);
-      this.allClients.add(res);
-      const cleanup = () => this.removeClient(record, res);
+      const backlogFrames = record.messages.map((entry) => sseFrame(toMessageEvent(entry.message)));
+      const client: WatchSseClient = {
+        res,
+        draining: true,
+        queuedFrames: [],
+        queuedBytes: 0,
+        endAfterDrain: false,
+        closed: false,
+      };
+      record.clients.add(client);
+      this.allClients.add(client);
+      const cleanup = () => this.removeClient(record, client);
       req.once("close", cleanup);
       res.once("close", cleanup);
       res.once("error", cleanup);
 
-      this.writeSse(record, res, snapshotPayload);
+      void this.pumpClientCatchup(record, client, snapshotPayload, backlogFrames).catch(() => {
+        this.removeClient(record, client);
+        res.destroy();
+      });
       return;
     }
 
@@ -714,9 +824,11 @@ export class WatchHttpServer {
       if (record.status !== "closed") {
         try {
           await this.onCloseChannel(record.channelId);
-        } finally {
-          this.markClosed(record.channelId, "closed_from_watch");
+        } catch {
+          this.sendJson(res, 500, { error: "Failed to close channel" });
+          return;
         }
+        this.markClosed(record.channelId, "closed_from_watch");
       }
       this.sendJson(res, 200, { closed: true });
       return;

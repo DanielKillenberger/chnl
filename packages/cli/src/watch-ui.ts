@@ -118,7 +118,9 @@ function eventLine(text,path){
  return line
 }
 let n=0,expires=0,closed=false,paused=false,handshakeShown=false,isDirect=false;
-const pending=[],seenIds=new Set();
+const pending=[];
+const streamAbort=new AbortController();
+addEventListener("hashchange",()=>{streamAbort.abort();location.reload()});
 function setRoute(direct){
  if(direct){
   route.textContent="Direct P2P";
@@ -140,7 +142,6 @@ function setStreamUi(){
  }
 }
 function renderMessage(ev){
- if(ev.id){if(seenIds.has(ev.id))return;seenIds.add(ev.id)}
  let mine=ev.direction==="out"||ev.type==="message_out";
  let label=typeof ev.sender==="string"&&ev.sender?ev.sender:(mine?"Your agent":"Peer agent");
  let card=make("article"),head=make("small",fmtTime(ev.at)),name=make("b",label);
@@ -180,7 +181,7 @@ function applyEvent(ev){
  if(closed||!ev||typeof ev!=="object")return;
  let follow=main.scrollHeight-main.clientHeight-main.scrollTop<26;
  if(ev.type==="snapshot"){
-  n=0;handshakeShown=false;seenIds.clear();log.replaceChildren();count.textContent="0 messages";
+  n=0;handshakeShown=false;log.replaceChildren();count.textContent="0 messages";
   cid.textContent=typeof ev.channel_id==="string"?ev.channel_id:"";
   if(cid.textContent)document.title=cid.textContent+" · Watch · chnl.dev";
   let p=typeof ev.purpose==="string"?ev.purpose:"";
@@ -267,7 +268,7 @@ async function connect(){
   return
  }
  try{
-  let res=await fetch("/events",{headers:{Authorization:"Bearer "+token,Accept:"text/event-stream"},cache:"no-store"});
+  let res=await fetch("/events",{headers:{Authorization:"Bearer "+token,Accept:"text/event-stream"},cache:"no-store",signal:streamAbort.signal});
   if(!res.ok||!res.body){
    await res.text().catch(()=>{});
    if(res.status===401)renderUnavailable("Expired","Invalid or expired watch token. Ask your agent for the active watch_url.");

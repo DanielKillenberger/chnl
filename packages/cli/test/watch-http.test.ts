@@ -494,13 +494,15 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
       status: "connected",
       purpose: "Channel B purpose",
       sas: { words: "cedar-fox", emoji: "🦊🌿🔥🌊", hex: "1122334455667788" },
+      messages: [],
     });
-    expect((snapB.messages as Array<{ text: string; sender?: string }>).map((m) => m.text)).toEqual([
-      "B message 2",
-      "B message 3",
-      "B message 4",
-    ]);
-    expect((snapB.messages as Array<{ sender?: string }>)[0]?.sender).toBe("Claude Code");
+    const catchupB = [
+      await streamB.nextEvent(),
+      await streamB.nextEvent(),
+      await streamB.nextEvent(),
+    ];
+    expect(catchupB.map((m) => m.text)).toEqual(["B message 2", "B message 3", "B message 4"]);
+    expect(catchupB[0]?.sender).toBe("Claude Code");
 
     // 3rd concurrent SSE stream rejected with 503 due to maxClients=2
     const overflowRes = await fetch(`${srv.baseUrl!}/events`, {
@@ -710,10 +712,12 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
       status: "connected",
       purpose: "Webhook 401 triage",
       sas,
+      messages: [],
     });
-    expect((joinSnap.messages as Array<{ text: string }>).map((m) => m.text)).toEqual([
-      "Opening context from A",
-    ]);
+    expect(await joinerStream.nextEvent()).toMatchObject({
+      type: "message_in",
+      text: "Opening context from A",
+    });
 
     // Clicking Close channel on opener's watch UI closes the real MCP peer and notifies joiner!
     const closeRes = await fetch(`${openUrl.origin}/close`, {
@@ -737,11 +741,162 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
     cleanups.push(() => disabledRuntime.shutdown("test"), () => clientD.close());
     await Promise.all([disabledRuntime.server.connect(sTransD), clientD.connect(cTransD)]);
 
-    const disabledOpen = parseToolJson<{ watch_url?: string; watch_command: string; watch_hint: string }>(
+    const disabledOpen = parseToolJson<{
+      watch_url?: string;
+      watch_command: string;
+      watch_hint: string;
+      next_action: string;
+    }>(
       await clientD.callTool({ name: "channel_open", arguments: {} }),
     );
     expect(disabledOpen.watch_url).toBeUndefined();
     expect(disabledOpen.watch_command).toBe("chnl watch");
     expect(disabledOpen.watch_hint).toContain("chnl watch");
+    expect(disabledOpen.next_action).not.toContain("watch_url");
+    expect(disabledOpen.next_action).toContain("chnl watch");
+  }, 15_000);
+
+  it("streams >1 MiB replay catch-up cleanly, strips metadata on initially closed registrations, preserves reused peer message IDs, handles hashchange, and returns 500 on close callback error", async () => {
+    let failClose = true;
+    const srv = new WatchHttpServer({
+      onCloseChannel: async () => {
+        if (failClose) {
+          throw new Error("simulated close failure");
+        }
+      },
+      closedTokenRetentionMs: 500,
+    });
+    cleanups.push(() => srv.stop());
+
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+
+    // 1. S1: 9 x 128 KiB (~1.15 MiB > 1 MiB client buffer cap) replays cleanly in bounded chunks
+    const bigUrl = await srv.registerChannel({
+      channelId: "amber-lynx-4k9",
+      status: "connected",
+      purpose: "Large replay test",
+      expiresAt,
+      sas: { words: "cedar-fox", emoji: "🦊🌿🔥🌊", hex: "1122334455667788" },
+    });
+    const payload128k = "x".repeat(128 * 1024);
+    for (let i = 0; i < 9; i++) {
+      srv.recordMessage("amber-lynx-4k9", {
+        id: `big-${i}`,
+        direction: i % 2 === 0 ? "out" : "in",
+        text: `${i}:${payload128k.slice(2)}`,
+        at: new Date().toISOString(),
+      });
+    }
+    const bigStream = await openSseStream(srv.baseUrl!, parseToken(bigUrl));
+    cleanups.push(() => bigStream.close());
+    expect(await bigStream.nextEvent()).toMatchObject({
+      type: "snapshot",
+      channel_id: "amber-lynx-4k9",
+      status: "connected",
+      messages: [],
+    });
+    for (let i = 0; i < 9; i++) {
+      const ev = await bigStream.nextEvent(5_000);
+      expect(ev.id).toBe(`big-${i}`);
+      expect((ev.text as string).startsWith(`${i}:`)).toBe(true);
+    }
+
+    // 2. S4: Peer reusing an outgoing or prior incoming message ID must NOT hide distinct messages
+    srv.recordMessage("amber-lynx-4k9", {
+      id: "reused-id",
+      direction: "out",
+      text: "outgoing turn",
+      at: new Date().toISOString(),
+    });
+    srv.recordMessage("amber-lynx-4k9", {
+      id: "reused-id",
+      direction: "in",
+      text: "incoming turn with spoofed id",
+      at: new Date().toISOString(),
+    });
+    srv.recordMessage("amber-lynx-4k9", {
+      id: "reused-id",
+      direction: "in",
+      text: "second incoming turn with same spoofed id",
+      at: new Date().toISOString(),
+    });
+    expect(await bigStream.nextEvent()).toMatchObject({ type: "message_out", text: "outgoing turn" });
+    expect(await bigStream.nextEvent()).toMatchObject({
+      type: "message_in",
+      text: "incoming turn with spoofed id",
+    });
+    expect(await bigStream.nextEvent()).toMatchObject({
+      type: "message_in",
+      text: "second incoming turn with same spoofed id",
+    });
+
+    // 3. S2: Initially closed channel registration must strip purpose, sas, and initialMessages
+    const closedUrl = await srv.registerChannel({
+      channelId: "solar-otter-7m2",
+      status: "closed",
+      purpose: "SHOULD_NOT_LEAK_PURPOSE",
+      expiresAt,
+      sas: { words: "secret-words", emoji: "🦊🌿🔥🌊", hex: "deadbeef01020304" },
+      closedReason: "already_closed",
+      initialMessages: [
+        { id: "m-drop", direction: "in", text: "SHOULD_NOT_LEAK_MSG", at: new Date().toISOString() },
+      ],
+    });
+    expect(srv.getCachedMessageCount("solar-otter-7m2")).toBe(0);
+    const closedStream = await openSseStream(srv.baseUrl!, parseToken(closedUrl));
+    cleanups.push(() => closedStream.close());
+    const closedSnap = await closedStream.nextEvent();
+    expect(closedSnap).toMatchObject({
+      type: "snapshot",
+      channel_id: "solar-otter-7m2",
+      status: "closed",
+      reason: "already_closed",
+      messages: [],
+    });
+    expect(closedSnap.purpose).toBeUndefined();
+    expect(closedSnap.sas).toBeUndefined();
+    await closedStream.waitEnd();
+
+    // 4. S5: Rejected onCloseChannel returns 500 and keeps channel open (no unhandled rejection)
+    let unhandled: unknown = null;
+    const onUnhandled = (err: unknown) => {
+      unhandled = err;
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const failedClose = await fetch(`${srv.baseUrl!}/close`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${parseToken(bigUrl)}` },
+      });
+      expect(failedClose.status).toBe(500);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(unhandled).toBeNull();
+      // Channel is still active and streams messages
+      srv.recordMessage("amber-lynx-4k9", {
+        id: "still-open",
+        direction: "in",
+        text: "still alive after failed close",
+        at: new Date().toISOString(),
+      });
+      expect(await bigStream.nextEvent()).toMatchObject({
+        type: "message_in",
+        text: "still alive after failed close",
+      });
+
+      // Now allow close to succeed -> 200 and channel closes cleanly
+      failClose = false;
+      const okClose = await fetch(`${srv.baseUrl!}/close`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${parseToken(bigUrl)}` },
+      });
+      expect(okClose.status).toBe(200);
+      expect(await bigStream.nextEvent()).toMatchObject({ type: "closed" });
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    // 5. S3: Browser script handles fragment-only navigation via hashchange reload
+    expect(WATCH_SCRIPT).toContain("hashchange");
+    expect(WATCH_SCRIPT).toContain("location.reload()");
   }, 15_000);
 });

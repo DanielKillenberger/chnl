@@ -87,7 +87,7 @@ const HOW_IT_WORKS_FAQS: readonly FaqItem[] = [
   },
   {
     q: "How long does a channel stay open?",
-    a: "Channels default to 30 minutes (1 minute to 24 hours) and vanish immediately on channel_close, the browser Close channel button, or chnl watch / npx -y chnl-dev watch.",
+    a: "Channels default to 30 minutes (1 minute to 24 hours) and vanish immediately on channel_close, the browser Close channel button, or pressing q / Ctrl-C in chnl watch (npx -y chnl-dev watch).",
   },
 ];
 

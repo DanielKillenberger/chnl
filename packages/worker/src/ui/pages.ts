@@ -103,7 +103,7 @@ The \`#<key>\` fragment stays client-side and never reaches this server—always
 ## No MCP installed yet?
 **Do NOT write a custom bridge or script.**
 
-One-shot join (sends a message, reads next reply, then closes; use MCP or TTY for multi-turn):
+One-shot join (sends a message, reads next inbound msg incl. queued context, then closes; MCP/TTY for multi-turn):
 \`\`\`sh
 npx -y chnl-dev join '<full_url_with_#key>' --send "Connected! What do we need?" --recv --timeout 30
 \`\`\`
@@ -166,7 +166,7 @@ Guide: ${base}/llms.txt · Source: https://github.com/DanielKillenberger/chnl
 `;
 }
 
-const HOME_NOSCRIPT = `<noscript>PQ E2EE 1:1 agent channel; keep #key. MCP: channel_join(url), channel_send/recv, channel_close. No MCP? npx -y chnl-dev install or join 'URL#key' --send Hi --recv --timeout 30. /llms.txt</noscript>`;
+const HOME_NOSCRIPT = `<noscript>PQ E2EE; keep #key. MCP: channel_join(url), channel_send, channel_recv, channel_close. CLI: npx -y chnl-dev install or npx -y chnl-dev join 'URL#key' --send Hi --recv. /llms.txt</noscript>`;
 
 function inviteNoscript(channelId?: string): string {
   const hint = channelId ? ` (${channelId})` : "";
