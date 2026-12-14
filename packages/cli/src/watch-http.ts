@@ -60,9 +60,10 @@ interface BufferedWatchMessage {
 interface WatchSseClient {
   readonly res: ServerResponse;
   draining: boolean;
+  readonly backlogFrames: string[];
   readonly queuedFrames: string[];
   queuedBytes: number;
-  endAfterDrain: boolean;
+  closedFrame: string | null;
   closed: boolean;
 }
 
@@ -371,7 +372,21 @@ export class WatchHttpServer {
       ...(reason ? { reason } : {}),
     });
     for (const client of [...record.clients]) {
-      this.enqueueOrWrite(record, client, frame, true);
+      // Immediately drop any unsent catch-up replay or queued plaintext frames from RAM.
+      client.backlogFrames.length = 0;
+      client.queuedFrames.length = 0;
+      client.queuedBytes = 0;
+      if (client.draining) {
+        const frameBytes = Buffer.byteLength(frame, "utf8");
+        if (this.getClientBufferedBytes(client) + frameBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
+          this.removeClient(record, client);
+          client.res.destroy();
+        } else {
+          client.closedFrame = frame;
+        }
+      } else {
+        this.enqueueOrWrite(record, client, frame, true);
+      }
     }
 
     this.scheduleEviction(record);
@@ -393,8 +408,10 @@ export class WatchHttpServer {
 
     for (const client of [...this.allClients]) {
       client.closed = true;
+      client.backlogFrames.length = 0;
       client.queuedFrames.length = 0;
       client.queuedBytes = 0;
+      client.closedFrame = null;
       client.res.destroy();
     }
     this.allClients.clear();
@@ -484,10 +501,17 @@ export class WatchHttpServer {
     }
   }
 
+  private getClientBufferedBytes(client: WatchSseClient): number {
+    // Node ServerResponse.writableLength already accounts for pending socket bytes.
+    return client.res.writableLength + client.queuedBytes;
+  }
+
   private removeClient(record: WatchChannelRecord, client: WatchSseClient): void {
     client.closed = true;
+    client.backlogFrames.length = 0;
     client.queuedFrames.length = 0;
     client.queuedBytes = 0;
+    client.closedFrame = null;
     record.clients.delete(client);
     this.allClients.delete(client);
   }
@@ -503,26 +527,17 @@ export class WatchHttpServer {
       return false;
     }
     const payloadBytes = Buffer.byteLength(payload, "utf8");
-    if (client.draining) {
-      if (client.queuedBytes + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
-        this.removeClient(record, client);
-        client.res.destroy();
-        return false;
-      }
-      client.queuedFrames.push(payload);
-      client.queuedBytes += payloadBytes;
-      if (endAfter) {
-        client.endAfterDrain = true;
-      }
-      return true;
-    }
-
-    const buffered = client.res.writableLength + (client.res.socket?.writableLength ?? 0);
-    if (buffered + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
+    if (this.getClientBufferedBytes(client) + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
       this.removeClient(record, client);
       client.res.destroy();
       return false;
     }
+    if (client.draining) {
+      client.queuedFrames.push(payload);
+      client.queuedBytes += payloadBytes;
+      return true;
+    }
+
     client.res.write(payload);
     if (endAfter) {
       this.removeClient(record, client);
@@ -543,8 +558,7 @@ export class WatchHttpServer {
       return false;
     }
     const payloadBytes = Buffer.byteLength(payload, "utf8");
-    const buffered = client.res.writableLength + (client.res.socket?.writableLength ?? 0);
-    if (buffered + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
+    if (this.getClientBufferedBytes(client) + payloadBytes > MAX_WATCH_CLIENT_BUFFERED_BYTES) {
       this.removeClient(record, client);
       client.res.destroy();
       return false;
@@ -574,17 +588,17 @@ export class WatchHttpServer {
     record: WatchChannelRecord,
     client: WatchSseClient,
     snapshotPayload: string,
-    backlogFrames: readonly string[],
   ): Promise<void> {
     if (!(await this.writeFrameWithBackpressure(record, client, snapshotPayload))) {
       return;
     }
-    for (const frame of backlogFrames) {
+    while (client.backlogFrames.length > 0 && client.closedFrame === null) {
+      const frame = client.backlogFrames.shift()!;
       if (!(await this.writeFrameWithBackpressure(record, client, frame))) {
         return;
       }
     }
-    while (client.queuedFrames.length > 0) {
+    while (client.queuedFrames.length > 0 && client.closedFrame === null) {
       const next = client.queuedFrames.shift()!;
       client.queuedBytes = Math.max(0, client.queuedBytes - Buffer.byteLength(next, "utf8"));
       if (!(await this.writeFrameWithBackpressure(record, client, next))) {
@@ -592,11 +606,10 @@ export class WatchHttpServer {
       }
     }
     client.draining = false;
-    if (client.endAfterDrain) {
-      this.removeClient(record, client);
-      if (!client.res.destroyed && !client.res.writableEnded) {
-        client.res.end();
-      }
+    if (client.closedFrame !== null) {
+      const finalFrame = client.closedFrame;
+      client.closedFrame = null;
+      this.enqueueOrWrite(record, client, finalFrame, true);
     }
   }
 
@@ -746,13 +759,13 @@ export class WatchHttpServer {
         return;
       }
 
-      const backlogFrames = record.messages.map((entry) => sseFrame(toMessageEvent(entry.message)));
       const client: WatchSseClient = {
         res,
         draining: true,
+        backlogFrames: record.messages.map((entry) => sseFrame(toMessageEvent(entry.message))),
         queuedFrames: [],
         queuedBytes: 0,
-        endAfterDrain: false,
+        closedFrame: null,
         closed: false,
       };
       record.clients.add(client);
@@ -762,7 +775,7 @@ export class WatchHttpServer {
       res.once("close", cleanup);
       res.once("error", cleanup);
 
-      void this.pumpClientCatchup(record, client, snapshotPayload, backlogFrames).catch(() => {
+      void this.pumpClientCatchup(record, client, snapshotPayload).catch(() => {
         this.removeClient(record, client);
         res.destroy();
       });

@@ -899,4 +899,134 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
     expect(WATCH_SCRIPT).toContain("hashchange");
     expect(WATCH_SCRIPT).toContain("location.reload()");
   }, 15_000);
+
+  it("S8 & S9: drops unsent catch-up/queued plaintext immediately on close and enforces combined 1 MiB buffer cap without double-counting", async () => {
+    const srv = new WatchHttpServer({
+      onCloseChannel: () => {},
+      closedTokenRetentionMs: 500,
+    });
+    cleanups.push(() => srv.stop());
+
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+
+    // S8: Paused SSE reader mid-catchup must NOT receive unsent replay/queued plaintext after markClosed()
+    const urlA = await srv.registerChannel({
+      channelId: "amber-lynx-4k9",
+      status: "connected",
+      purpose: "Catchup close test",
+      expiresAt,
+    });
+    const chunk64k = "a".repeat(64 * 1024);
+    for (let i = 0; i < 20; i++) {
+      srv.recordMessage("amber-lynx-4k9", {
+        id: `replay-${i}`,
+        direction: "in",
+        text: `MARKER_${i}_${chunk64k}`,
+        at: new Date().toISOString(),
+      });
+    }
+
+    const tokenA = parseToken(urlA);
+    const pausedData = await new Promise<string>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: srv.port!,
+          method: "GET",
+          path: "/events",
+          headers: {
+            host: `127.0.0.1:${srv.port!}`,
+            authorization: `Bearer ${tokenA}`,
+          },
+        },
+        (res) => {
+          res.pause();
+          // Let catch-up hit backpressure on the paused reader, then queue a live message and close!
+          setTimeout(() => {
+            srv.recordMessage("amber-lynx-4k9", {
+              id: "queued-live",
+              direction: "in",
+              text: "QUEUED_LIVE_MUST_BE_DROPPED_ON_CLOSE",
+              at: new Date().toISOString(),
+            });
+            srv.markClosed("amber-lynx-4k9", "user_closed");
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+            res.on("error", reject);
+            res.resume();
+          }, 50);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+    expect(pausedData).not.toContain("QUEUED_LIVE_MUST_BE_DROPPED_ON_CLOSE");
+    expect(pausedData).not.toContain("MARKER_19_");
+    expect(pausedData).toContain('"type":"closed"');
+
+    // S9: Combined writableLength + queuedBytes cap disconnects a paused draining client exceeding 1 MiB
+    const urlB = await srv.registerChannel({
+      channelId: "solar-otter-7m2",
+      status: "connected",
+      purpose: "Combined cap test",
+      expiresAt,
+    });
+    const bigEscaped = "\u0000".repeat(120 * 1024); // ~720 KiB JSON-escaped
+    srv.recordMessage("solar-otter-7m2", {
+      id: "b-big-1",
+      direction: "in",
+      text: bigEscaped,
+      at: new Date().toISOString(),
+    });
+    srv.recordMessage("solar-otter-7m2", {
+      id: "b-big-2",
+      direction: "in",
+      text: bigEscaped,
+      at: new Date().toISOString(),
+    });
+
+    const tokenB = parseToken(urlB);
+    const closedOrDisconnected = await new Promise<boolean>((resolve) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: srv.port!,
+          method: "GET",
+          path: "/events",
+          headers: {
+            host: `127.0.0.1:${srv.port!}`,
+            authorization: `Bearer ${tokenB}`,
+          },
+        },
+        (res) => {
+          res.pause();
+          setTimeout(() => {
+            // Queue another ~720 KiB while first catch-up write is still buffered -> combined > 1 MiB -> disconnect!
+            srv.recordMessage("solar-otter-7m2", {
+              id: "b-live-overflow",
+              direction: "in",
+              text: bigEscaped,
+              at: new Date().toISOString(),
+            });
+            srv.recordMessage("solar-otter-7m2", {
+              id: "b-live-overflow-2",
+              direction: "in",
+              text: bigEscaped,
+              at: new Date().toISOString(),
+            });
+            setTimeout(() => {
+              const disconnected = srv.getClientCount() === 0;
+              res.destroy();
+              resolve(disconnected);
+            }, 60);
+          }, 40);
+        },
+      );
+      req.on("error", () => resolve(true));
+      req.end();
+    });
+    expect(closedOrDisconnected).toBe(true);
+  }, 15_000);
 });
