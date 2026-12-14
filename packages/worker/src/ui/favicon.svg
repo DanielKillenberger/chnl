@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <linearGradient id="blue" x2=".3" y2="1">
+    <stop stop-color="#38a8ff"/>
+    <stop offset="1" stop-color="#0063d9"/>
+  </linearGradient>
+  <rect width="32" height="32" rx="8" fill="url(#blue)"/>
+  <path d="M15 10l2-2a5 5 0 0 1 7 7l-2 2M17 22l-2 2a5 5 0 0 1-7-7l2-2M12 20l8-8" fill="none" stroke="white" stroke-width="3.4" stroke-linecap="round"/>
+  <path transform="translate(-1 -1)" d="M8 3Q8.5 7.5 13 8Q8.5 8.5 8 13Q7.5 8.5 3 8Q7.5 7.5 8 3" fill="white"/>
+</svg>

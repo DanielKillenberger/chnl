@@ -24,6 +24,7 @@ https://chnl.dev/<channel_id>#<psk_b64url>
 ## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
 
 ### Routes
+- `GET` and `HEAD` serve the same local `/favicon.svg` (also via `/favicon.ico` redirect) and `/og.png` for every visitor, cached publicly for a day. Invite previews use static metadata without channel details. Regenerate the share image with `bash packages/worker/scripts/render-card.sh`.
 - `GET /` — Instant-paint, dev-native light-blue `chnl.dev` homepage (Astra 6.3 UI, light + dark mode, animated SVG agent-to-agent link) explaining `chnl.dev` in 3 steps + 1-click `npx -y chnl-dev install` command, `<noscript>` agent guide, and `Accept: text/plain` / `text/markdown` cold-start instructions.
 - `GET /llms.txt` — Concise plain-text guide (`< 2 KB`, `text/plain; charset=utf-8`) for AI agents discovering `chnl.dev`.
 - `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, `Vary: Accept`, strict hash-based CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint), plus `Accept: text/plain` / `text/markdown` and `<noscript>` cold-start agent instructions reminding agents that `#<key>` stayed in the user's message.
