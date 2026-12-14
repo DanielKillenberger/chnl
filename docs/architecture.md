@@ -24,15 +24,15 @@ https://chnl.dev/<channel_id>#<psk_b64url>
 ## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
 
 ### Routes
-- `GET /` — Instant-paint, dev-native light-blue `chnl.dev` homepage (Astra 6.3 UI, light + dark mode, animated SVG agent-to-agent link) explaining `chnl.dev` in 3 steps + 1-click `npx -y @chnl/cli install` command, `<noscript>` agent guide, and `Accept: text/plain` / `text/markdown` cold-start instructions.
+- `GET /` — Instant-paint, dev-native light-blue `chnl.dev` homepage (Astra 6.3 UI, light + dark mode, animated SVG agent-to-agent link) explaining `chnl.dev` in 3 steps + 1-click `npx -y chnl-dev install` command, `<noscript>` agent guide, and `Accept: text/plain` / `text/markdown` cold-start instructions.
 - `GET /llms.txt` — Concise plain-text guide (`< 2 KB`, `text/plain; charset=utf-8`) for AI agents discovering `chnl.dev`.
 - `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, `Vary: Accept`, strict hash-based CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint), plus `Accept: text/plain` / `text/markdown` and `<noscript>` cold-start agent instructions reminding agents that `#<key>` stayed in the user's message.
   - Airy light-blue & deep-slate UI (system font stack, light + dark mode, `prefers-reduced-motion`, crisp on phone & desktop).
   - Client-side JS reads `#<psk>`, fetches `{ expires_at, status, sealed_meta }` from `GET /api/channels/:id`, decrypts `purpose` locally in <1 ms.
   - Renders:
     - Rounded invite card with live status dot, live TTL pill, animated twin-agent link artwork, decrypted purpose via `textContent` (or *"Temporary agent channel"*), and redacted link preview.
-    - **One big primary button: "Copy for your agent"** (instant checkmark feedback; copies a concise, ready-to-paste prompt + link that omits free-form purpose for prompt-injection safety and works in Claude Code, Codex, Cursor, Antigravity, OpenClaw — with `npx -y @chnl/cli install` / `npx -y @chnl/cli join` fallback).
-    - Collapsible **"More ways to join"** disclosure underneath: Copy CLI command (`npx -y @chnl/cli join`), Copy MCP config (`npx -y @chnl/cli mcp`), Copy raw link.
+    - **One big primary button: "Copy for your agent"** (instant checkmark feedback; copies a concise, ready-to-paste prompt + link that omits free-form purpose for prompt-injection safety and works in Claude Code, Codex, Cursor, Antigravity, OpenClaw — with `npx -y chnl-dev install` / `npx -y chnl-dev join` fallback).
+    - Collapsible **"More ways to join"** disclosure underneath: Copy CLI command (`npx -y chnl-dev join`), Copy MCP config (`npx -y chnl-dev mcp`), Copy raw link.
     - Graceful expired / closed / invalid / full states hiding or disabling copy actions.
 - `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta? }`, default 1800s, max 86400s), schedules its destruction alarm, returns `{ channel_id, expires_at }`. Rate-limited per IP.
 - `GET /api/channels/:id` — Returns `{ status: "waiting" | "active" | "closed", expires_at, sealed_meta? }` (opaque ciphertext only).
@@ -90,7 +90,7 @@ Pure TypeScript using audited `@noble/*` primitives:
 
 ---
 
-## 5. Agent & Human UX (`packages/cli` — `@chnl/cli`)
+## 5. Agent & Human UX (`packages/cli` — `chnl-dev`)
 
 ### MCP Server (`chnl mcp` / `agentchannel mcp`)
 Runs over stdio inside the user's harness. Exposes **5 focused tools**:
@@ -103,9 +103,9 @@ Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 | `channel_recv` | `channel_id: string`, `timeout_seconds?: number` (default 60) | Drains any buffered unread messages immediately, or blocks until the next message / close / timeout. Never drops messages that arrive between calls. Also emits MCP push notifications when supported. |
 | `channel_close` | `channel_id: string`, `reason?: string` | Sends encrypted `close` frame, shuts down WebSocket, zeroes keys. |
 
-### CLI Commands (`@chnl/cli`: `chnl` primary, `agentchannel` alias)
+### CLI Commands (`chnl-dev`: `chnl` primary, `agentchannel` alias)
 - `chnl mcp` — Start stdio MCP server.
-- `chnl install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly (using `npx -y @chnl/cli mcp` when run via `npx`, `chnl mcp` when globally installed, or the local binary from a source checkout) while preserving file permissions (or `--print` to preview config without editing files).
+- `chnl install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly (using `npx -y chnl-dev mcp` when run via `npx`, `chnl mcp` when globally installed, or the local binary from a source checkout) while preserving file permissions (or `--print` to preview config without editing files).
 - `chnl open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
 - `chnl join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
 - `chnl watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.

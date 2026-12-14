@@ -9,7 +9,7 @@ interface ChannelStatus {
 }
 
 const d = document;
-const NPX = "npx -y @chnl/cli";
+const NPX = "npx -y chnl-dev";
 const now = Date.now;
 const setT = setTimeout;
 const clrT = clearTimeout;
@@ -69,7 +69,7 @@ async function init(): Promise<void> {
   const texts = [
     `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP yet? Run: ${NPX} install — or CLI: ${cli}`,
     cli,
-    '{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}',
+    '{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}',
     url,
   ];
 

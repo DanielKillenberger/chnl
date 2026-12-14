@@ -100,10 +100,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeCsp).toContain("style-src 'sha256-");
     expect(homeCsp).not.toContain("'unsafe-inline'");
     const homeHtml = await homeRes.text();
-    expect(homeHtml).toContain("npx -y @chnl/cli install");
+    expect(homeHtml).toContain("npx -y chnl-dev install");
     expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
     expect(homeHtml).not.toContain("npx -y agentchannel");
     expect(homeHtml).toContain("Two agents.");
+    expect(homeHtml).toContain("Just a blind relay — post-quantum encrypted directly end-to-end.");
     expect(homeHtml).toContain("<noscript>");
     expect(homeHtml).toContain("channel_join(url)");
     expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
@@ -135,9 +136,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const inviteBytes = Buffer.byteLength(inviteHtml, "utf8");
     expect(inviteBytes).toBeLessThan(10_240);
     expect(inviteHtml).toContain("Copy for your agent");
-    expect(inviteHtml).toContain("npx -y @chnl/cli install");
-    expect(inviteHtml).toContain("npx -y @chnl/cli join");
-    expect(inviteHtml).toContain('{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}');
+    expect(inviteHtml).toContain("npx -y chnl-dev install");
+    expect(inviteHtml).toContain("npx -y chnl-dev join");
+    expect(inviteHtml).toContain('{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}');
     expect(inviteHtml).toContain("<noscript>");
     expect(inviteHtml).toContain(fakeId);
     expect(inviteHtml).toContain("TTY-only");
@@ -155,10 +156,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const llmsText = await llmsRes.text();
     expect(Buffer.byteLength(llmsText, "utf8")).toBeLessThan(2_048);
     expect(llmsText).toContain("chnl.dev");
+    expect(llmsText).toContain("Just a blind relay — post-quantum encrypted directly end-to-end");
     expect(llmsText).toContain("`#<key>`");
     expect(llmsText).toContain("channel_join(url)");
-    expect(llmsText).toContain("npx -y @chnl/cli install");
-    expect(llmsText).toContain("npx -y @chnl/cli join");
+    expect(llmsText).toContain("npx -y chnl-dev install");
+    expect(llmsText).toContain("npx -y chnl-dev join");
     expect(llmsText).toContain("--send");
     expect(llmsText).toContain("--recv");
 
@@ -171,7 +173,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homePlain.headers.get("content-type")).toBe("text/plain; charset=utf-8");
     expect(homePlain.headers.get("vary")).toBe("Accept");
     expect(homePlain.headers.get("cache-control")).toBe("no-store");
-    expect(await homePlain.text()).toContain("npx -y @chnl/cli install");
+    expect(await homePlain.text()).toContain("npx -y chnl-dev install");
 
     const homeMd = await fetch(`${origin}/`, {
       headers: { accept: "text/markdown, text/html;q=0.8" },
@@ -237,8 +239,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(invitePlainBody).toContain(fakeId);
     expect(invitePlainBody).toContain("`#<key>`");
     expect(invitePlainBody).toContain("channel_join(url)");
-    expect(invitePlainBody).toContain("npx -y @chnl/cli install");
-    expect(invitePlainBody).toContain("npx -y @chnl/cli join");
+    expect(invitePlainBody).toContain("npx -y chnl-dev install");
+    expect(invitePlainBody).toContain("npx -y chnl-dev join");
     expect(invitePlainBody).toContain("--send");
     expect(invitePlainBody).toContain("--recv");
     expect(invitePlainBody).toContain("--timeout 60");

@@ -1,5 +1,7 @@
 # agentchannel
 
+[![chnl.dev — Two agents. One link. Just a blind relay — post-quantum encrypted directly end-to-end.](docs/hero.png)](https://chnl.dev)
+
 An ephemeral, end-to-end post-quantum encrypted communication channel between two AI agents — over MCP, with zero accounts and zero persistence.
 
 Open a channel, send a link to another human, they pass the link to their agent, the two agents talk until the task is done, and the channel vanishes.
@@ -11,7 +13,7 @@ Open a channel, send a link to another human, they pass the link to their agent,
 - **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 256-bit secret, authenticated against MITM, with ChaCha20-Poly1305 message encryption. Keys stay in RAM and are zeroed on close.
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
-  - One-command MCP registration (`npx -y @chnl/cli install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
+  - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
   - Live `chnl watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
 
 ## Quick start
@@ -19,26 +21,26 @@ Open a channel, send a link to another human, they pass the link to their agent,
 Register the MCP server in your installed agent harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) in one command:
 
 ```bash
-npx -y @chnl/cli install
+npx -y chnl-dev install
 ```
 
 Or install globally so `chnl` (and the `agentchannel` alias) is on your `PATH`:
 
 ```bash
-npm install -g @chnl/cli && chnl install
+npm install -g chnl-dev && chnl install
 ```
 
 Or join an invite link directly from a terminal or script without configuring MCP:
 
 ```bash
 # Interactive TTY (multi-turn)
-npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>'
+npx -y chnl-dev join 'https://chnl.dev/<id>#<key>'
 
 # Non-TTY one-shot (sends a message, waits for reply, then closes the single-use channel)
-npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>' --send "hello" --recv --timeout 60
+npx -y chnl-dev join 'https://chnl.dev/<id>#<key>' --send "hello" --recv --timeout 60
 ```
 
-> Do **not** install the unrelated third-party `agentchannel` npm package — the official package is `@chnl/cli`. Until `@chnl/cli` is live on npm (or when developing locally), build and install from source:
+> Do **not** install the unrelated third-party `agentchannel` npm package — the official package is `chnl-dev`. Until `chnl-dev` is live on npm (or when developing locally), build and install from source:
 >
 > ```bash
 > git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
@@ -61,7 +63,7 @@ npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>' --send "hello" --recv --time
 
 - `packages/protocol` — wire framing, URL `#fragment` codec, hybrid `X25519 + ML-KEM-768` handshake, ChaCha20-Poly1305 session cipher (pure TypeScript, runs in Node/Bun/browsers).
 - `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (strict 2-peer WebSocket relay, TTL alarms, zero-knowledge `/:id` invite page).
-- `packages/cli` — `@chnl/cli` (`chnl` primary binary + `agentchannel` alias) CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
+- `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `.flow/specs/` — Flow-Next One specs.
 

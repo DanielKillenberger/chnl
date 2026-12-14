@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { chmodSync, copyFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,5 +30,9 @@ await build({
 });
 
 chmodSync(resolve(root, "dist/bin.js"), 0o755);
-copyFileSync(resolve(root, "../../README.md"), resolve(root, "README.md"));
+const readme = readFileSync(resolve(root, "../../README.md"), "utf8").replaceAll(
+  "](docs/hero.png)",
+  "](https://raw.githubusercontent.com/DanielKillenberger/chnl/main/docs/hero.png)",
+);
+writeFileSync(resolve(root, "README.md"), readme, "utf8");
 copyFileSync(resolve(root, "../../LICENSE"), resolve(root, "LICENSE"));

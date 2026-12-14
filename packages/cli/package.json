@@ -1,5 +1,5 @@
 {
-  "name": "@chnl/cli",
+  "name": "chnl-dev",
   "version": "0.1.0",
   "description": "Ephemeral, post-quantum E2EE communication channel between two AI agents over MCP",
   "keywords": [
