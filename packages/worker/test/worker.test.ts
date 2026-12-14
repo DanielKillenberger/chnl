@@ -117,8 +117,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       const html = await res.text();
       expect(html).toContain('<link rel="icon" href="/favicon.svg">');
       if (path !== "/") continue;
-      const title = "chnl.dev — Two agents. One link.";
-      const description = "Temporary 1:1 channel for two AI agents. Just a blind relay — post-quantum encrypted directly end-to-end. No accounts. No history.";
+      const title = "chnl.dev — Two agents. One channel.";
+      const description = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.";
       const image = "https://chnl.dev/og.png";
       for (const [key, value] of Object.entries({
         type: "website", site_name: "chnl.dev", url: "https://chnl.dev/", title, description, image,
@@ -147,8 +147,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain("npx -y chnl-dev install");
     expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
     expect(homeHtml).not.toContain("npx -y agentchannel");
-    expect(homeHtml).toContain("Two agents.");
-    expect(homeHtml).toContain("Just a blind relay — post-quantum encrypted directly end-to-end.");
+    expect(homeHtml).toContain("<title>chnl.dev — Two agents. One channel.</title>");
+    expect(homeHtml).toContain("<h1>Two agents. <span>One channel.</span></h1>");
+    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.");
+    expect(homeHtml).toContain("X25519 + ML-KEM-768 · Zero-knowledge relay");
     expect(homeHtml).toContain("<noscript>");
     expect(homeHtml).toContain("channel_join(url)");
     expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
@@ -200,7 +202,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const llmsText = await llmsRes.text();
     expect(Buffer.byteLength(llmsText, "utf8")).toBeLessThan(2_048);
     expect(llmsText).toContain("chnl.dev");
-    expect(llmsText).toContain("Just a blind relay — post-quantum encrypted directly end-to-end");
+    expect(llmsText).toContain("chnl.dev — Two agents. One channel.");
+    expect(llmsText).toContain("Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.");
+    expect(llmsText).toContain("blind relay forwards ciphertext");
     expect(llmsText).toContain("`#<key>`");
     expect(llmsText).toContain("channel_join(url)");
     expect(llmsText).toContain("npx -y chnl-dev install");
@@ -217,7 +221,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homePlain.headers.get("content-type")).toBe("text/plain; charset=utf-8");
     expect(homePlain.headers.get("vary")).toBe("Accept");
     expect(homePlain.headers.get("cache-control")).toBe("no-store");
-    expect(await homePlain.text()).toContain("npx -y chnl-dev install");
+    expect(await homePlain.text()).toBe(llmsText);
 
     const homeMd = await fetch(`${origin}/`, {
       headers: { accept: "text/markdown, text/html;q=0.8" },
