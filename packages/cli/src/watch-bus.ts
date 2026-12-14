@@ -4,7 +4,9 @@ import { dirname, resolve } from "node:path";
 import { getWatchSocketDir } from "./config.js";
 
 export const MAX_WATCH_CONTROL_LINE_BYTES = 4096;
-export const MAX_WATCH_CLIENT_BUFFERED_BYTES = 512 * 1024;
+// 1 MiB accommodates one worst-case 128 KiB JSON-escaped message (~787 KiB) on a healthy
+// watch client while still disconnecting slow/stalled readers with bounded backlog.
+export const MAX_WATCH_CLIENT_BUFFERED_BYTES = 1024 * 1024;
 
 export type WatchEvent =
   | {

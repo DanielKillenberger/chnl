@@ -21,7 +21,6 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import { z } from "zod";
-import { sanitizeTerminalText } from "./terminal.js";
 
 export type PeerState = "waiting" | "connected" | "closed";
 
@@ -186,9 +185,7 @@ function waitForSocketOpen(
       detachEarly();
       safeTerminateSocket(ws);
       reject(
-        new Error(
-          `Relay closed connection before open (${code}: ${sanitizeTerminalText(reason.toString())})`,
-        ),
+        new Error(`Relay closed connection before open (${code}: ${reason.toString()})`),
       );
     };
     const cleanup = () => {
@@ -400,9 +397,7 @@ export class ChannelPeer extends EventEmitter {
         );
       } catch (err) {
         zeroBytes(psk);
-        throw new Error(
-          `Failed to reach relay at ${cleanOrigin}: ${sanitizeTerminalText((err as Error).message)}`,
-        );
+        throw new Error(`Failed to reach relay at ${cleanOrigin}: ${(err as Error).message}`);
       }
       if (createRes.status !== 409) {
         break;
@@ -412,7 +407,7 @@ export class ChannelPeer extends EventEmitter {
     if (!createRes || !createRes.ok) {
       zeroBytes(psk);
       throw new Error(
-        `Relay refused channel creation (${createRes?.status ?? "unknown"}): ${sanitizeTerminalText(createRes?.text ?? "")}`,
+        `Relay refused channel creation (${createRes?.status ?? "unknown"}): ${createRes?.text ?? ""}`,
       );
     }
 
@@ -423,7 +418,7 @@ export class ChannelPeer extends EventEmitter {
     } catch (err) {
       zeroBytes(psk);
       throw new Error(
-        `Relay returned invalid channel creation response: ${sanitizeTerminalText((err as Error).message)}`,
+        `Relay returned invalid channel creation response: ${(err as Error).message}`,
       );
     }
 
@@ -460,6 +455,14 @@ export class ChannelPeer extends EventEmitter {
         initiatorHs,
         pendingClientHello: clientHello,
       });
+
+      if (peer.status === "closed") {
+        throw new Error(
+          peer.closeReason
+            ? `Channel closed during open: ${peer.closeReason}`
+            : "Channel closed during open",
+        );
+      }
 
       if (options.initialMessage !== undefined) {
         peer.enqueuePreJoinMessage(options.initialMessage);
@@ -503,9 +506,7 @@ export class ChannelPeer extends EventEmitter {
       }
       if (!statusRes.ok) {
         zeroBytes(parsed.psk);
-        throw new Error(
-          `Relay status check failed (${statusRes.status}): ${sanitizeTerminalText(statusRes.text)}`,
-        );
+        throw new Error(`Relay status check failed (${statusRes.status}): ${statusRes.text}`);
       }
 
       let meta: z.infer<typeof ChannelStatusResponseSchema>;
@@ -514,7 +515,7 @@ export class ChannelPeer extends EventEmitter {
       } catch (err) {
         zeroBytes(parsed.psk);
         throw new Error(
-          `Relay returned invalid channel status response: ${sanitizeTerminalText((err as Error).message)}`,
+          `Relay returned invalid channel status response: ${(err as Error).message}`,
         );
       }
 

@@ -198,11 +198,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(maxSlugHtml).not.toMatch(/=(?!["'])[^\s>]*\/>/);
     expect(homeHtml).not.toMatch(/=(?!["'])[^\s>]*\/>/);
     expect(inviteHtml).toContain("Copy for your agent");
+    expect(inviteHtml).toContain("Copy MCP install");
     expect(inviteHtml).toContain("npx -y chnl-dev install");
     expect(inviteHtml).toContain("npx -y chnl-dev join");
-    expect(inviteHtml).toContain(
-      '{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}',
-    );
+    expect(inviteHtml).toContain("npm install -g chnl-dev && chnl install");
+    expect(inviteHtml).not.toContain('"mcpServers"');
     expect(inviteHtml).toContain("<noscript>");
     expect(inviteHtml).toContain(fakeId);
     expect(inviteHtml).toContain("TTY-only");

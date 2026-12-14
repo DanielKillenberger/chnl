@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse as parseToml } from "smol-toml";
 import { getHomeDir, PACKAGE_VERSION } from "./config.js";
 
 export interface HarnessTarget {
@@ -65,19 +66,71 @@ export function getIsolatedNpxPrefixDir(home = getHomeDir()): string {
   return join(home, ".agentchannel", "npx");
 }
 
-function buildIsolatedNpxInvocation(home = getHomeDir()): { command: string; args: string[] } {
-  const prefixDir = getIsolatedNpxPrefixDir(home);
+export function getIsolatedLauncherPath(home = getHomeDir()): string {
+  return join(getIsolatedNpxPrefixDir(home), "mcp-launcher.mjs");
+}
+
+function buildIsolatedLauncherInvocation(home = getHomeDir()): { command: string; args: string[] } {
   return {
-    command: "npx",
-    args: [
-      `--prefix=${prefixDir}`,
-      "-y",
-      `--package=chnl-dev@${PACKAGE_VERSION}`,
-      "--",
-      "chnl-dev",
-      "mcp",
-    ],
+    command: process.execPath,
+    args: [getIsolatedLauncherPath(home)],
   };
+}
+
+function buildIsolatedLauncherScript(prefixDir: string): string {
+  return [
+    "// Managed by chnl-dev install — isolated MCP launcher.",
+    "// Launches a version-pinned chnl-dev via npx from a user-owned empty prefix directory",
+    "// with sanitized PATH so untrusted repositories cannot shadow chnl-dev, node, npx, or clipboard tools.",
+    'import { spawn } from "node:child_process";',
+    'import { existsSync } from "node:fs";',
+    'import { delimiter, dirname, isAbsolute, resolve } from "node:path";',
+    "",
+    `const prefixDir = ${JSON.stringify(prefixDir)};`,
+    `const pkgSpec = ${JSON.stringify(`chnl-dev@${PACKAGE_VERSION}`)};`,
+    "const nodeDir = dirname(process.execPath);",
+    'const npxName = process.platform === "win32" ? "npx.cmd" : "npx";',
+    "const npxCandidate = resolve(nodeDir, npxName);",
+    "const npxBin = existsSync(npxCandidate) ? npxCandidate : npxName;",
+    "",
+    'const pathKey = Object.keys(process.env).find((k) => /^path$/i.test(k)) ?? "PATH";',
+    'const cleanPathEntries = (process.env[pathKey] ?? "")',
+    "  .split(delimiter)",
+    "  .filter((entry) => {",
+    "    if (!entry || !isAbsolute(entry)) return false;",
+    '    const norm = resolve(entry).replace(/\\\\/g, "/");',
+    '    return !norm.endsWith("/node_modules/.bin");',
+    "  });",
+    "const env = {",
+    "  ...process.env,",
+    "  [pathKey]: [nodeDir, ...cleanPathEntries].join(delimiter),",
+    "};",
+    "",
+    'const subArgs = process.argv.length > 2 ? process.argv.slice(2) : ["mcp"];',
+    "const child = spawn(",
+    "  npxBin,",
+    '  [`--prefix=${prefixDir}`, "-y", `--package=${pkgSpec}`, "--", "chnl-dev", ...subArgs],',
+    '  { cwd: prefixDir, env, stdio: "inherit" },',
+    ");",
+    "",
+    "const forward = (sig) => {",
+    "  if (!child.killed) child.kill(sig);",
+    "};",
+    'process.on("SIGINT", () => forward("SIGINT"));',
+    'process.on("SIGTERM", () => forward("SIGTERM"));',
+    'child.on("error", (err) => {',
+    '  process.stderr.write(`Failed to launch chnl-dev MCP server: ${err.message}\\n`);',
+    "  process.exit(1);",
+    "});",
+    'child.on("exit", (code, signal) => {',
+    "  if (signal) {",
+    "    process.kill(process.pid, signal);",
+    "    return;",
+    "  }",
+    "  process.exit(code ?? 1);",
+    "});",
+    "",
+  ].join("\n");
 }
 
 function ensureSafePrivateDir(dir: string): void {
@@ -105,11 +158,25 @@ function ensureSafePrivateDir(dir: string): void {
     if ((st.mode & 0o077) !== 0) {
       chmodSync(dir, 0o700);
       const rechecked = lstatSync(dir);
-      if (rechecked.isSymbolicLink() || !rechecked.isDirectory() || rechecked.uid !== uid || (rechecked.mode & 0o077) !== 0) {
+      if (
+        rechecked.isSymbolicLink() ||
+        !rechecked.isDirectory() ||
+        rechecked.uid !== uid ||
+        (rechecked.mode & 0o077) !== 0
+      ) {
         throw new Error(`Unsafe directory permissions on ${dir}`);
       }
     }
   }
+}
+
+function installIsolatedLauncher(home = getHomeDir()): void {
+  const baseDir = join(home, ".agentchannel");
+  const prefixDir = getIsolatedNpxPrefixDir(home);
+  ensureSafePrivateDir(baseDir);
+  ensureSafePrivateDir(prefixDir);
+  const launcherPath = getIsolatedLauncherPath(home);
+  atomicWrite(launcherPath, buildIsolatedLauncherScript(prefixDir));
 }
 
 function findGlobalBinOnPath(
@@ -179,13 +246,18 @@ export function resolveMcpInvocation(
     env.npm_lifecycle_event === "npx" ||
     EPHEMERAL_EXEC_PATH_RE.test(normalizedDir)
   ) {
-    return buildIsolatedNpxInvocation(home);
+    return buildIsolatedLauncherInvocation(home);
   }
 
   const candidateBin = resolve(rawDir, "bin.js");
   if (GLOBAL_PKG_PATH_RE.test(normalizedDir)) {
     const globalBin = findGlobalBinOnPath(candidateBin, normalizedDir, env);
     if (globalBin) {
+      // On POSIX, invoke via the exact absolute Node interpreter so #!/usr/bin/env node
+      // cannot be hijacked by a project-local node binary on PATH.
+      if (process.platform !== "win32") {
+        return { command: process.execPath, args: [globalBin, "mcp"] };
+      }
       return { command: globalBin, args: ["mcp"] };
     }
   }
@@ -194,7 +266,7 @@ export function resolveMcpInvocation(
     return { command: process.execPath, args: [candidateBin, "mcp"] };
   }
 
-  return buildIsolatedNpxInvocation(home);
+  return buildIsolatedLauncherInvocation(home);
 }
 
 function buildJsonMcpEntry(
@@ -451,32 +523,25 @@ function stripTomlCommentAndUpdateState(line: string, state: TomlScanState): str
     out += ch;
   }
 
-  if (inBasic || inLiteral) {
-    throw new Error("Malformed TOML: unclosed string literal");
-  }
   return out.trim();
 }
 
-function parseTableHeader(trimmed: string): { isArrayTable: boolean; name: string } | null {
-  if (trimmed.startsWith("[[") && trimmed.endsWith("]]")) {
-    const inner = trimmed.slice(2, -2).trim();
-    if (!inner) throw new Error("Malformed TOML: empty array-of-tables header");
-    return { isArrayTable: true, name: inner };
+function isAgentchannelTableHeader(cleanedHeader: string): boolean {
+  if (!cleanedHeader.startsWith("[") || cleanedHeader.startsWith("[[")) {
+    return false;
   }
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const inner = trimmed.slice(1, -1).trim();
-    if (!inner) throw new Error("Malformed TOML: empty table header");
-    return { isArrayTable: false, name: inner };
+  try {
+    const parsed = parseToml(`${cleanedHeader}\n`) as Record<string, unknown>;
+    const servers = parsed.mcp_servers;
+    return (
+      typeof servers === "object" &&
+      servers !== null &&
+      !Array.isArray(servers) &&
+      Object.prototype.hasOwnProperty.call(servers, "agentchannel")
+    );
+  } catch {
+    return false;
   }
-  return null;
-}
-
-function isAgentchannelTableName(name: string): boolean {
-  const normalized = name.replace(/\s*\.\s*/g, ".");
-  return (
-    normalized === "mcp_servers.agentchannel" ||
-    normalized.startsWith("mcp_servers.agentchannel.")
-  );
 }
 
 export function validateCodexToml(
@@ -484,92 +549,40 @@ export function validateCodexToml(
   expectedInvocation: { command: string; args: string[] },
   expectedRelayUrl?: string,
 ): void {
-  const lines = toml.split(/\r?\n/);
-  const state: TomlScanState = { multiline: null, bracketDepth: 0, braceDepth: 0 };
-  const seenTables = new Set<string>();
-  let currentTable = "";
-  let tableInstanceSeq = 0;
-  let currentTableScope = "0:";
-  const seenKeysByTable = new Map<string, Set<string>>();
-  const agentchannelEntries = new Map<string, string>();
-  let agentchannelCount = 0;
-
-  for (let idx = 0; idx < lines.length; idx++) {
-    const wasInMultiline = state.multiline !== null;
-    const wasInContainer = state.bracketDepth > 0 || state.braceDepth > 0;
-    const cleaned = stripTomlCommentAndUpdateState(lines[idx]!, state);
-
-    if (state.bracketDepth < 0 || state.braceDepth < 0) {
-      throw new Error(`Malformed TOML at line ${idx + 1}: unbalanced brackets or braces`);
-    }
-    if (wasInMultiline || wasInContainer || !cleaned) {
-      continue;
-    }
-
-    if (cleaned.startsWith("[")) {
-      if (state.bracketDepth !== 0 || state.braceDepth !== 0 || state.multiline !== null) {
-        throw new Error(`Malformed TOML table header at line ${idx + 1}`);
-      }
-      const header = parseTableHeader(cleaned);
-      if (!header) {
-        throw new Error(`Malformed TOML table header at line ${idx + 1}`);
-      }
-      const normName = header.name.replace(/\s*\.\s*/g, ".");
-      if (!header.isArrayTable) {
-        if (seenTables.has(normName)) {
-          throw new Error(`Malformed TOML: duplicate table [${normName}] at line ${idx + 1}`);
-        }
-        seenTables.add(normName);
-      }
-      currentTable = normName;
-      tableInstanceSeq++;
-      currentTableScope = `${tableInstanceSeq}:${normName}`;
-      if (normName === "mcp_servers.agentchannel") {
-        agentchannelCount++;
-      }
-      continue;
-    }
-
-    const eqIdx = cleaned.indexOf("=");
-    if (eqIdx <= 0) {
-      throw new Error(`Malformed TOML statement at line ${idx + 1}`);
-    }
-    const key = cleaned.slice(0, eqIdx).trim();
-    const val = cleaned.slice(eqIdx + 1).trim();
-    if (!key || !val) {
-      throw new Error(`Malformed TOML key/value at line ${idx + 1}`);
-    }
-    let tableKeys = seenKeysByTable.get(currentTableScope);
-    if (!tableKeys) {
-      tableKeys = new Set<string>();
-      seenKeysByTable.set(currentTableScope, tableKeys);
-    }
-    if (tableKeys.has(key)) {
-      throw new Error(`Malformed TOML: duplicate key "${key}" in [${currentTable || "root"}]`);
-    }
-    tableKeys.add(key);
-
-    if (currentTable === "mcp_servers.agentchannel") {
-      agentchannelEntries.set(key, val);
-    }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseToml(toml) as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(`Malformed TOML: ${(err as Error).message}`);
   }
 
-  if (state.multiline !== null || state.bracketDepth !== 0 || state.braceDepth !== 0) {
-    throw new Error("Malformed TOML: unclosed multiline string, array, or inline table");
+  const servers = parsed.mcp_servers;
+  if (typeof servers !== "object" || servers === null || Array.isArray(servers)) {
+    throw new Error("TOML validation failed: missing [mcp_servers] table");
   }
-  if (agentchannelCount !== 1) {
-    throw new Error("TOML validation failed: expected exactly one [mcp_servers.agentchannel] section");
+  const entry = (servers as Record<string, unknown>).agentchannel;
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    throw new Error("TOML validation failed: missing [mcp_servers.agentchannel] table");
   }
-  if (agentchannelEntries.get("command") !== JSON.stringify(expectedInvocation.command)) {
+  const record = entry as Record<string, unknown>;
+  if (record.command !== expectedInvocation.command) {
     throw new Error("TOML validation failed: command mismatch in [mcp_servers.agentchannel]");
   }
-  const expectedArgs = `[${expectedInvocation.args.map((a) => JSON.stringify(a)).join(", ")}]`;
-  if (agentchannelEntries.get("args") !== expectedArgs) {
+  if (
+    !Array.isArray(record.args) ||
+    record.args.length !== expectedInvocation.args.length ||
+    record.args.some((arg, i) => arg !== expectedInvocation.args[i])
+  ) {
     throw new Error("TOML validation failed: args mismatch in [mcp_servers.agentchannel]");
   }
   if (expectedRelayUrl) {
-    const expectedEnv = `{ AGENTCHANNEL_RELAY_URL = ${JSON.stringify(expectedRelayUrl)} }`;
-    if (agentchannelEntries.get("env") !== expectedEnv) {
+    const envObj = record.env;
+    if (
+      typeof envObj !== "object" ||
+      envObj === null ||
+      Array.isArray(envObj) ||
+      (envObj as Record<string, unknown>).AGENTCHANNEL_RELAY_URL !== expectedRelayUrl
+    ) {
       throw new Error("TOML validation failed: env mismatch in [mcp_servers.agentchannel]");
     }
   }
@@ -582,6 +595,17 @@ function upsertCodexToml(
 ): void {
   const { exists } = assertSafeConfigTarget(filePath);
   const existing = exists ? readFileSync(filePath, "utf8") : "";
+
+  // Validate existing TOML with a standards-compliant parser before modifying anything so
+  // malformed input (e.g. unclosed array/string or duplicate tables) cannot drop sections.
+  if (existing.trim().length > 0) {
+    try {
+      parseToml(existing);
+    } catch (err) {
+      throw new Error(`Malformed existing TOML in ${filePath}: ${(err as Error).message}`);
+    }
+  }
+
   const block = buildCodexTomlBlock(invocation, relayUrl);
   const lines = existing.split(/\r?\n/);
 
@@ -598,17 +622,14 @@ function upsertCodexToml(
     const cleaned = stripTomlCommentAndUpdateState(line, state);
 
     if (!wasInMultiline && !wasInContainer && cleaned.startsWith("[")) {
-      const header = parseTableHeader(cleaned);
-      if (header) {
-        if (!header.isArrayTable && isAgentchannelTableName(header.name)) {
-          if (insertIndex === -1) {
-            insertIndex = keptLines.length;
-          }
-          skipping = true;
-          continue;
+      if (isAgentchannelTableHeader(cleaned)) {
+        if (insertIndex === -1) {
+          insertIndex = keptLines.length;
         }
-        skipping = false;
+        skipping = true;
+        continue;
       }
+      skipping = false;
     }
 
     if (!skipping) {
@@ -635,6 +656,10 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
   const normalizedRelayUrl = options.relayUrl ? normalizeRelayOrigin(options.relayUrl) : undefined;
   const targets = detectHarnesses(options.homeDir);
   const invocation = resolveMcpInvocation(options);
+  const usesIsolatedLauncher =
+    invocation.command === process.execPath &&
+    invocation.args.length === 1 &&
+    invocation.args[0] === getIsolatedLauncherPath(options.homeDir);
 
   if (options.printOnly) {
     const jsonSnippet = JSON.stringify(
@@ -652,11 +677,10 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
       "TOML (Codex ~/.codex/config.toml):",
       tomlSnippet,
     ];
-    if (invocation.command === "npx") {
-      const prefixDir = getIsolatedNpxPrefixDir(options.homeDir);
+    if (usesIsolatedLauncher) {
       lines.push(
         "",
-        `Note: ensure the isolated npx prefix directory exists before starting MCP (mkdir -p ${JSON.stringify(prefixDir)}), or install globally with: npm install -g chnl-dev && chnl install`,
+        "Note: run `npx -y chnl-dev install` (without --print) to generate the isolated launcher script, or install globally with: npm install -g chnl-dev && chnl install",
       );
     }
     return { targets, updated: [], output: lines.join("\n") };
@@ -683,8 +707,8 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     };
   }
 
-  if (invocation.command === "npx") {
-    ensureSafePrivateDir(getIsolatedNpxPrefixDir(options.homeDir));
+  if (usesIsolatedLauncher) {
+    installIsolatedLauncher(options.homeDir);
   }
 
   const updated: string[] = [];

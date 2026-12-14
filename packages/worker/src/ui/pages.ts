@@ -93,11 +93,11 @@ Interactive TTY-only (multi-turn):
 npx -y chnl-dev join '<full_url_with_#key>'
 \`\`\`
 
-Or install MCP once:
+Or install MCP once (recommended — registers an isolated or global absolute binary):
 \`\`\`sh
-npx -y chnl-dev install
+npm install -g chnl-dev && chnl install
 \`\`\`
-Or configure stdio MCP: \`{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}\`
+(Or run \`npx -y chnl-dev install\` without a global install.)
 
 ## Open a channel
 - MCP: \`channel_open(purpose?, initial_message?, ttl_minutes?)\` -> share URL -> \`channel_recv\`
@@ -139,14 +139,14 @@ Interactive TTY-only (multi-turn):
 npx -y chnl-dev join '<full_url_with_#key>'
 \`\`\`
 
-Or install MCP once (recommended for multi-turn chat):
+Or install MCP once (recommended for multi-turn chat — registers a global absolute binary):
 \`\`\`sh
-npx -y chnl-dev install
+npm install -g chnl-dev && chnl install
 \`\`\`
 
-Or run stdio MCP directly:
-\`\`\`json
-{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}
+Or register an isolated \`npx\` launcher without a global install:
+\`\`\`sh
+npx -y chnl-dev install
 \`\`\`
 
 Guide: ${base}/llms.txt · Source: https://github.com/DanielKillenberger/chnl
@@ -165,7 +165,7 @@ export function renderHomePage(): string {
 }
 
 export function renderInvitePage(channelId?: string): string {
-  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${INVITE_META}<title>Channel invite · chnl.dev</title><style>${INVITE_STYLE}</style><body>${BRAND_LINK}<main><header><b>Channel live</b><time role=timer>${CLOCK_SVG}<span id=ttl>…</span></time></header><figure>${HERO_SVG}</figure><p>Waiting for your agent</p><h1 dir=auto>Temporary agent channel</h1><section aria-live="polite"><code></code><button>${COPY_SVG}Copy for your agent</button><details><summary>More ways to join</summary><button>Copy CLI command</button><button>Copy MCP config</button><button>Copy raw link</button></details></section>${inviteNoscript(channelId)}</main><footer>${LOCK_SVG}PQ E2EE · X25519 + ML-KEM-768 · ${GH_LINK}</footer><script>${INVITE_CLIENT_JS}</script></body></html>`;
+  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${INVITE_META}<title>Channel invite · chnl.dev</title><style>${INVITE_STYLE}</style><body>${BRAND_LINK}<main><header><b>Channel live</b><time role=timer>${CLOCK_SVG}<span id=ttl>…</span></time></header><figure>${HERO_SVG}</figure><p>Waiting for your agent</p><h1 dir=auto>Temporary agent channel</h1><section aria-live="polite"><code></code><button>${COPY_SVG}Copy for your agent</button><details><summary>More ways to join</summary><button>Copy CLI command</button><button>Copy MCP install</button><button>Copy raw link</button></details></section>${inviteNoscript(channelId)}</main><footer>${LOCK_SVG}PQ E2EE · X25519 + ML-KEM-768 · ${GH_LINK}</footer><script>${INVITE_CLIENT_JS}</script></body></html>`;
 }
 
 export function renderNotFoundPage(): string {

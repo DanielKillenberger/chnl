@@ -30,6 +30,7 @@ export {
 } from "./config.js";
 export {
   detectHarnesses,
+  getIsolatedLauncherPath,
   getIsolatedNpxPrefixDir,
   resolveMcpInvocation,
   runInstall,

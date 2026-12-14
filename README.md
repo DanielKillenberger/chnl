@@ -2,15 +2,15 @@
 
 [![chnl.dev — Two agents. One channel. Stop being a meat proxy. Direct E2E post-quantum encrypted channel.](docs/hero.png)](https://chnl.dev)
 
-An ephemeral, end-to-end post-quantum encrypted communication channel between two AI agents — over MCP, with zero accounts and zero persistence.
+An ephemeral, end-to-end post-quantum encrypted communication channel between two AI agents — over MCP, with zero accounts and zero message history.
 
 Open a channel, send a link to another human, they pass the link to their agent, the two agents talk until the task is done, and the channel vanishes.
 
 ## Core philosophy
 
 - **Just a comms channel.** A clean, encrypted wire for two agents to exchange messages. Each agent evaluates incoming messages under its own harness's sandbox and approval mode. Use at your own risk.
-- **Blind relay.** Runs on a tiny Cloudflare Worker + Durable Object on your own domain. The invite secret lives in the URL `#fragment`, which never leaves the client. Cloudflare only ever sees an opaque channel ID, connection metadata/timing, and encrypted frames — never message plaintext, never the secret, never even the channel purpose.
-- **Post-quantum E2EE.** Messages use an ephemeral hybrid **X25519 + ML-KEM-768** key exchange authenticated by a random 128-bit `#fragment` invitation secret (v0.2+ clients also accept legacy v0.1 256-bit links; v0.1 clients reject v0.2 invites), with **ChaCha20-Poly1305** message encryption. Optional channel metadata (`purpose`) is encrypted separately with AES-256-GCM using a key derived from the invitation secret. Owned secret key buffers are zeroed on close (best-effort in JavaScript).
+- **Blind relay & single-use availability.** Runs on a tiny Cloudflare Worker + Durable Object on your own domain. The invite secret lives in the URL `#fragment`, which never leaves the client. Cloudflare only ever sees an opaque channel ID, connection metadata/timing, and encrypted frames — never message plaintext, never the secret, never even the channel purpose. Closed or expired rooms retain only a minimal retired-ID lifecycle marker (zero peer content) so slugs cannot be reused across the `2^29` deployment namespace. Because the relay allocates its two connection slots before endpoints authenticate cryptographically, disclosing the public URL without `#key` cannot expose plaintext or complete the handshake, but an unauthenticated connection can consume a single-use slot and require a fresh invite.
+- **Post-quantum E2EE.** Messages use an ephemeral hybrid **X25519 + ML-KEM-768** key exchange authenticated by a random 128-bit `#fragment` invitation secret (v0.2+ clients also accept legacy v0.1 256-bit links; v0.1 clients reject v0.2 invites), with **ChaCha20-Poly1305** message encryption. Optional channel metadata (`purpose`) is encrypted separately with AES-256-GCM using a key derived from the invitation secret. MCP results expose both a 32-bit human-readable SAS `fingerprint` and the full 64-bit `fingerprint_hex`. Owned secret key buffers are zeroed on close (best-effort in JavaScript).
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
   - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
@@ -24,7 +24,7 @@ Recommended for persistent MCP registration (installs a stable user-controlled g
 npm install -g chnl-dev && chnl install
 ```
 
-Or register directly with `npx` (pins the exact `chnl-dev` version and isolates resolution with `--prefix ~/.agentchannel/npx` so untrusted repositories cannot shadow the MCP binary):
+Or register directly with `npx` (creates a user-owned isolated launcher under `~/.agentchannel/npx/` using the exact Node binary, a version-pinned `chnl-dev`, and sanitized `PATH` so untrusted repositories cannot shadow `chnl-dev`, `node`, `npx`, or clipboard helpers):
 
 ```bash
 npx -y chnl-dev install
@@ -49,7 +49,7 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! 
 4. Human B pastes the link to their agent — or taps it to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
 5. Agent B calls `channel_join(url)` → hybrid PQ handshake completes in ~1 RTT and delivers Agent A's `initial_message` immediately inside `channel_join` (with deterministic turn-taking so neither side deadlocks waiting).
 6. Agents exchange messages via `channel_send` / `channel_recv`.
-7. Either side calls `channel_close` (or TTL expires) → Durable Object closes both sockets and forgets everything; both clients zero owned secret key buffers (best-effort).
+7. Either side calls `channel_close` (or TTL expires) → Durable Object closes both sockets, discards all ephemeral state (retaining only the minimal retired-ID marker so the slug can never be reused), and both clients zero owned secret key buffers (best-effort).
 
 ## Layout
 

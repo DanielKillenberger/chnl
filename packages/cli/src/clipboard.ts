@@ -1,8 +1,30 @@
 import { spawn } from "node:child_process";
+import { delimiter, isAbsolute, resolve } from "node:path";
 
 interface ClipboardCmd {
   bin: string;
   args: string[];
+}
+
+function sanitizedClipboardEnv(): NodeJS.ProcessEnv {
+  const pathKey = Object.keys(process.env).find((k) => /^path$/i.test(k));
+  if (!pathKey) {
+    return process.env;
+  }
+  const filtered = (process.env[pathKey] ?? "")
+    .split(delimiter)
+    .filter((entry) => {
+      if (!entry || !isAbsolute(entry)) {
+        return false;
+      }
+      const norm = resolve(entry).replace(/\\/g, "/");
+      return !norm.endsWith("/node_modules/.bin");
+    })
+    .join(delimiter);
+  return {
+    ...process.env,
+    [pathKey]: filtered,
+  };
 }
 
 function getClipboardCommands(): ClipboardCmd[] {
@@ -38,6 +60,7 @@ function runCopy(cmd: ClipboardCmd, text: string): Promise<boolean> {
 
     try {
       const child = spawn(cmd.bin, cmd.args, {
+        env: sanitizedClipboardEnv(),
         stdio: ["pipe", "ignore", "ignore"],
       });
       const timer = setTimeout(() => {

@@ -248,6 +248,12 @@ export class AgentChannelMcpRuntime {
       });
       this.scheduleClosedEviction(peer);
     });
+
+    // If peer already closed during handshake/constructor replay before listeners attached,
+    // still enforce bounded drain eviction so it cannot remain registered indefinitely.
+    if (peer.status === "closed") {
+      this.scheduleClosedEviction(peer);
+    }
   }
 
   private registerTools(): void {
@@ -294,6 +300,17 @@ export class AgentChannelMcpRuntime {
             ...(initial_message !== undefined ? { initialMessage: initial_message } : {}),
             ...(ttl_minutes !== undefined ? { ttlMinutes: ttl_minutes } : {}),
           });
+
+          if (peer.status === "closed") {
+            return jsonToolResult(
+              {
+                error: peer.closeReason
+                  ? `Channel closed during open: ${peer.closeReason}`
+                  : "Channel closed during open",
+              },
+              true,
+            );
+          }
 
           if (
             this.shuttingDown ||

@@ -368,6 +368,37 @@ describe("v0.2.1 security hardening controls", () => {
     expect(opener3.unreadCount).toBe(0);
     expect(opener3.unreadByteLength).toBe(0);
 
+    // Healthy watch client receives a worst-case 128 KiB JSON-escaped NUL-byte message (~787 KiB) cleanly
+    const healthyClient = createConnection(sockPath);
+    healthyClient.setEncoding("utf8");
+    await new Promise<void>((res) => healthyClient.once("connect", res));
+    let healthyBuf = "";
+    const receivedHuge = new Promise<string>((res) => {
+      healthyClient.on("data", (chunk: string) => {
+        healthyBuf += chunk;
+        let idx: number;
+        while ((idx = healthyBuf.indexOf("\n")) !== -1) {
+          const line = healthyBuf.slice(0, idx);
+          healthyBuf = healthyBuf.slice(idx + 1);
+          if (line.includes('"huge-nuls"')) {
+            res(line);
+          }
+        }
+      });
+    });
+    bus.broadcast({
+      type: "message_in",
+      channel_id: "amber-lynx-4k9",
+      message_id: "huge-nuls",
+      text: "\u0000".repeat(MAX_MESSAGE_BYTES),
+      at: new Date().toISOString(),
+    });
+    const hugeLine = await receivedHuge;
+    expect(JSON.parse(hugeLine).text.length).toBe(MAX_MESSAGE_BYTES);
+    expect(bus.getClientCount()).toBe(1);
+    healthyClient.destroy();
+    await new Promise((r) => setTimeout(r, 20));
+
     // Slow/paused watch client exceeding MAX_WATCH_CLIENT_BUFFERED_BYTES is disconnected by the server
     const slowClient = createConnection(sockPath);
     await new Promise<void>((res) => slowClient.once("connect", res));
@@ -376,7 +407,7 @@ describe("v0.2.1 security hardening controls", () => {
     expect(bus.getClientCount()).toBe(1);
     const slowClosed = new Promise<void>((res) => slowClient.once("close", res));
     const bigEventText = "y".repeat(64 * 1024);
-    for (let i = 0; i < 128 && bus.getClientCount() > 0; i++) {
+    for (let i = 0; i < 256 && bus.getClientCount() > 0; i++) {
       bus.broadcast({
         type: "message_in",
         channel_id: "amber-lynx-4k9",
@@ -754,5 +785,80 @@ describe("v0.2.1 security hardening controls", () => {
     // Wait past closedPeerRetentionMs -> peer is automatically evicted without needing channel_recv/channel_close
     await new Promise((r) => setTimeout(r, 250));
     expect(runtime.getActiveChannelCount()).toBe(0);
+  });
+
+  it("S4 & S6: rejects early-closed open(), evicts joiner closed before attachPeerEvents, and preserves raw multiline relay errors in MCP JSON", async () => {
+    // 1. Invalid text frame sent immediately on WS upgrade closes peer during constructor -> open() MUST reject!
+    const badEarlyRelay = await createMockRelay({
+      fixedChannelId: "amber-lynx-4k9",
+      onWsConnection(ws) {
+        ws.send("non-binary-frame", { binary: false });
+        return true;
+      },
+    });
+    cleanups.push(() => badEarlyRelay.close());
+    await expect(
+      ChannelPeer.open({ relayUrl: badEarlyRelay.origin, initialMessage: "should not queue" }),
+    ).rejects.toThrow(/Channel closed during open/i);
+
+    // 2. Responder that receives Ready + final message + close in the same turn still evicts after closedPeerRetentionMs
+    const burstRelay = await createMockRelay({ fixedChannelId: "solar-otter-7m2" });
+    cleanups.push(() => burstRelay.close());
+    const opener = await ChannelPeer.open({
+      relayUrl: burstRelay.origin,
+      initialMessage: "final-before-close",
+    });
+    opener.once("connected", () => {
+      // Immediately send encrypted close right after flushPreJoinQueue() ran on connected!
+      void opener.close("instant_done");
+    });
+    cleanups.push(() => opener.close("cleanup"));
+
+    const runtime = new AgentChannelMcpRuntime({
+      relayUrl: burstRelay.origin,
+      enableWatchBus: false,
+      closedPeerRetentionMs: 120,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "s4-test", version: "1.0.0" });
+    cleanups.push(() => runtime.shutdown("test"), () => client.close());
+    await Promise.all([
+      runtime.server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    const joinRes = parseToolJson<{ status: string; messages: Array<{ text: string }> }>(
+      await client.callTool({
+        name: "channel_join",
+        arguments: { url: opener.url, initial_wait_ms: 500 },
+      }),
+    );
+    expect(joinRes.messages.map((m) => m.text)).toEqual(["final-before-close"]);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(runtime.getActiveChannelCount()).toBe(0);
+
+    // 3. Multiline relay HTTP error preserves literal newline in structured MCP JSON error (not terminal-escaped)
+    const multilineErrRelay = await createMockRelay({
+      customHandler(_req, res) {
+        res.writeHead(500, { "content-type": "text/plain" });
+        res.end("line1\nline2");
+        return true;
+      },
+    });
+    cleanups.push(() => multilineErrRelay.close());
+    const errRuntime = new AgentChannelMcpRuntime({
+      relayUrl: multilineErrRelay.origin,
+      enableWatchBus: false,
+    });
+    const [errClientTransport, errServerTransport] = InMemoryTransport.createLinkedPair();
+    const errClient = new Client({ name: "s6-test", version: "1.0.0" });
+    cleanups.push(() => errRuntime.shutdown("test"), () => errClient.close());
+    await Promise.all([
+      errRuntime.server.connect(errServerTransport),
+      errClient.connect(errClientTransport),
+    ]);
+    const errRes = await errClient.callTool({ name: "channel_open", arguments: {} });
+    expect(errRes.isError).toBe(true);
+    expect(parseToolJson<{ error: string }>(errRes).error).toContain("line1\nline2");
   });
 });

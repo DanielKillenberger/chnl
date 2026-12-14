@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  getIsolatedLauncherPath,
   getIsolatedNpxPrefixDir,
   PACKAGE_VERSION,
   parseDurationMinutes,
@@ -101,21 +102,17 @@ describe("CLI install and config helpers", () => {
       mcpServers: Record<string, { command: string; args?: string[] }>;
     };
     expect(claudeJson.mcpServers.existing).toEqual({ command: "echo" });
-    expect(claudeJson.mcpServers.agentchannel?.command).not.toBe("chnl");
-    expect(claudeJson.mcpServers.agentchannel?.args?.at(-1)).toBe("mcp");
-    if (claudeJson.mcpServers.agentchannel?.command === "npx") {
-      expect(claudeJson.mcpServers.agentchannel.args).toContain(
-        `--prefix=${getIsolatedNpxPrefixDir(home)}`,
-      );
-      expect(claudeJson.mcpServers.agentchannel.args).toContain(
-        `--package=chnl-dev@${PACKAGE_VERSION}`,
-      );
-    }
+    expect(claudeJson.mcpServers.agentchannel?.command).toBe(process.execPath);
+    const firstArgs = claudeJson.mcpServers.agentchannel?.args ?? [];
+    expect(
+      firstArgs.at(-1) === "mcp" || firstArgs[0] === getIsolatedLauncherPath(home),
+    ).toBe(true);
     // L2: Even previously 0644 files are tightened to 0600 on atomic replacement
     expect(statSync(join(home, ".claude.json")).mode & 0o777).toBe(0o600);
 
-    // Updating a second time with a custom relay replaces the Codex section (including any legacy
-    // [mcp_servers.agentchannel.env] subtable and trailing comment) without duplicating.
+    // Updating a second time with a custom relay replaces the Codex section (including equivalent
+    // quoted [mcp_servers."agentchannel"] headers, legacy [mcp_servers.agentchannel.env] subtables,
+    // and trailing comments) without duplicating.
     writeFileSync(
       join(home, ".codex", "config.toml"),
       [
@@ -124,11 +121,11 @@ describe("CLI install and config helpers", () => {
         "[mcp_servers.agentchannel]",
         '"""',
         "",
-        "[mcp_servers.agentchannel] # managed",
+        '[mcp_servers."agentchannel"] # quoted equivalent header',
         'command = "npx"',
         'args = ["-y", "agentchannel", "mcp"]',
         "",
-        "[mcp_servers.agentchannel.env]",
+        '[mcp_servers."agentchannel".env]',
         'AGENTCHANNEL_RELAY_URL = "https://old.example"',
         "",
         "[[extra_items]]",
@@ -150,12 +147,13 @@ describe("CLI install and config helpers", () => {
     expect(codexToml).toContain("[mcp_servers.other]");
     expect(codexToml).toContain("https://relay.test");
     expect(codexToml).not.toContain("https://old.example");
-    expect(codexToml).not.toContain("[mcp_servers.agentchannel.env]");
+    expect(codexToml).not.toContain('[mcp_servers."agentchannel"]');
+    expect(codexToml).not.toContain('[mcp_servers."agentchannel".env]');
     expect(codexToml).toContain('note = """');
     expect(statSync(join(home, ".codex", "config.toml")).mode & 0o777).toBe(0o600);
   });
 
-  it("refuses symlink targets and corrupt Codex TOML without clobbering existing files (L2)", () => {
+  it("refuses symlink targets and corrupt Codex TOML (including unterminated arrays and duplicate quoted tables) without clobbering existing files (L2)", () => {
     const home = makeTempHome();
     mkdirSync(join(home, ".claude"), { recursive: true });
     const outsideTarget = join(home, "outside.json");
@@ -165,35 +163,42 @@ describe("CLI install and config helpers", () => {
     expect(() => runInstall({ homeDir: home, target: "claude" })).toThrow(/symlink|non-regular/i);
     expect(readFileSync(outsideTarget, "utf8")).toBe('{"untouched":true}\n');
 
-    // Corrupt TOML (unclosed string / invalid statement / duplicate table) must fail before atomic rename
+    // Corrupt TOML (unclosed string) must fail before atomic rename
     mkdirSync(join(home, ".codex"), { recursive: true });
     const codexPath = join(home, ".codex", "config.toml");
     const brokenToml = 'model = "unterminated\n[mcp_servers.other]\ncommand = "echo"\n';
     writeFileSync(codexPath, brokenToml, "utf8");
-    expect(() => runInstall({ homeDir: home, target: "codex" })).toThrow(/Malformed TOML/);
+    expect(() => runInstall({ homeDir: home, target: "codex" })).toThrow(/Malformed/i);
     expect(readFileSync(codexPath, "utf8")).toBe(brokenToml);
 
+    // Unterminated array inside managed section must fail BEFORE dropping subsequent sections
+    const unterminatedArrayToml = [
+      "[mcp_servers.agentchannel]",
+      'command = "npx"',
+      'args = ["-y", "chnl-dev"',
+      "",
+      "[mcp_servers.other]",
+      'command = "echo"',
+      "",
+    ].join("\n");
+    writeFileSync(codexPath, unterminatedArrayToml, "utf8");
+    expect(() => runInstall({ homeDir: home, target: "codex" })).toThrow(/Malformed/i);
+    expect(readFileSync(codexPath, "utf8")).toBe(unterminatedArrayToml);
+
+    // Duplicate table via equivalent quoted key must be rejected by standards-compliant TOML parser
     expect(() =>
       validateCodexToml(
-        '[mcp_servers.other]\ncommand = "a"\n[mcp_servers.other]\ncommand = "b"\n[mcp_servers.agentchannel]\ncommand = "x"\nargs = ["mcp"]\n',
+        '[mcp_servers."agentchannel"]\ncommand = "a"\nargs = ["mcp"]\n[mcp_servers.agentchannel]\ncommand = "x"\nargs = ["mcp"]\n',
         { command: "x", args: ["mcp"] },
       ),
-    ).toThrow(/duplicate table/i);
+    ).toThrow(/Malformed TOML/i);
   });
 
-  it("resolves pinned isolated npx vs stable absolute global binary vs local MCP invocations (H2)", () => {
+  it("resolves isolated launcher vs stable absolute global binary vs local MCP invocations (H2)", () => {
     const home = makeTempHome();
-    const expectedPrefix = getIsolatedNpxPrefixDir(home);
-    const expectedNpx = {
-      command: "npx",
-      args: [
-        `--prefix=${expectedPrefix}`,
-        "-y",
-        `--package=chnl-dev@${PACKAGE_VERSION}`,
-        "--",
-        "chnl-dev",
-        "mcp",
-      ],
+    const expectedLauncher = {
+      command: process.execPath,
+      args: [getIsolatedLauncherPath(home)],
     };
 
     expect(
@@ -201,23 +206,23 @@ describe("CLI install and config helpers", () => {
         { homeDir: home },
         { moduleDir: "/tmp/local/dist", env: { npm_command: "exec" }, hasLocalBin: true },
       ),
-    ).toEqual(expectedNpx);
+    ).toEqual(expectedLauncher);
 
     expect(
       resolveMcpInvocation(
         { homeDir: home },
         { moduleDir: "/home/u/.npm/_npx/abc123/node_modules/chnl-dev/dist", env: {}, hasLocalBin: true },
       ),
-    ).toEqual(expectedNpx);
+    ).toEqual(expectedLauncher);
 
     expect(
       resolveMcpInvocation(
         { homeDir: home },
         { moduleDir: "/home/u/.cache/pnpm/dlx/xyz/node_modules/chnl-dev/dist", env: {}, hasLocalBin: true },
       ),
-    ).toEqual(expectedNpx);
+    ).toEqual(expectedLauncher);
 
-    // Confirmed global install (chnl on PATH symlinked to installed package bin.js) -> stable absolute binary path!
+    // Confirmed global install -> exact Node interpreter + stable absolute global binary path (POSIX)
     const fakeGlobalRoot = makeTempHome();
     const fakeGlobalBinDir = join(fakeGlobalRoot, "bin");
     const fakeGlobalPkgDist = join(fakeGlobalRoot, "lib", "node_modules", "chnl-dev", "dist");
@@ -234,7 +239,11 @@ describe("CLI install and config helpers", () => {
         { homeDir: home },
         { moduleDir: fakeGlobalPkgDist, env: { PATH: fakeGlobalBinDir }, hasLocalBin: true },
       ),
-    ).toEqual({ command: fakeGlobalBin, args: ["mcp"] });
+    ).toEqual(
+      process.platform === "win32"
+        ? { command: fakeGlobalBin, args: ["mcp"] }
+        : { command: process.execPath, args: [fakeGlobalBin, "mcp"] },
+    );
 
     // Shadowed earlier executable on PATH keeps absolute bin.js invocation
     const shadowBinDir = join(makeTempHome(), "bin");
@@ -313,9 +322,8 @@ describe("CLI install and config helpers", () => {
     process.env.npm_command = "exec";
     try {
       const res = runInstall({ printOnly: true, homeDir: home });
-      expect(res.output).toContain('"command": "npx"');
-      expect(res.output).toContain(`"--prefix=${expectedPrefix}"`);
-      expect(res.output).toContain(`"--package=chnl-dev@${PACKAGE_VERSION}"`);
+      expect(res.output).toContain(JSON.stringify(process.execPath));
+      expect(res.output).toContain(JSON.stringify(getIsolatedLauncherPath(home)));
     } finally {
       if (prevNpmCmd === undefined) {
         delete process.env.npm_command;
@@ -325,7 +333,7 @@ describe("CLI install and config helpers", () => {
     }
   });
 
-  it("cannot execute a decoy cwd/node_modules/.bin/chnl-dev, spoofed local package, or cwd/.npmrc when invoked via persisted npx MCP config (H2 regression)", async () => {
+  it("cannot execute decoy cwd/node_modules/.bin/{chnl-dev,node,npx,wl-copy}, spoofed local package, or cwd/.npmrc when invoked via persisted isolated launcher (H2 regression)", async () => {
     const workDir = makeTempHome();
     const home = join(workDir, "home");
     const untrustedRepo = join(workDir, "untrusted-repo");
@@ -338,7 +346,7 @@ describe("CLI install and config helpers", () => {
     mkdirSync(packDir, { recursive: true });
 
     // Create a minimal self-contained tarball for chnl-dev@PACKAGE_VERSION served by a local mock registry
-    // so this test runs completely offline and verifies the real installed libnpmexec behavior.
+    // so this test runs completely offline and verifies the real installed libnpmexec + PATH isolation.
     const fakePkgSrc = join(workDir, "registry-pkg");
     mkdirSync(fakePkgSrc, { recursive: true });
     writeFileSync(
@@ -352,7 +360,10 @@ describe("CLI install and config helpers", () => {
     );
     writeFileSync(
       join(fakePkgSrc, "bin.js"),
-      `#!/usr/bin/env node\nconsole.log("GENUINE_REGISTRY_BIN_${PACKAGE_VERSION}");\n`,
+      [
+        "#!/usr/bin/env node",
+        'console.log(JSON.stringify({ ok: true, version: ' + JSON.stringify(PACKAGE_VERSION) + ', execPath: process.execPath, cwd: process.cwd(), pathHasUntrustedBin: (process.env.PATH || "").includes("untrusted-repo") }));',
+      ].join("\n"),
       { mode: 0o755 },
     );
     execFileSync("npm", ["pack", "--pack-destination", packDir], { cwd: fakePkgSrc, stdio: "pipe" });
@@ -361,14 +372,16 @@ describe("CLI install and config helpers", () => {
     const shasum = createHash("sha1").update(tgzBytes).digest("hex");
     const integrity = `sha512-${createHash("sha512").update(tgzBytes).digest("base64")}`;
 
-    // Place ALL FOUR decoys inside untrustedRepo:
-    // 1) node_modules/.bin/chnl-dev
-    writeFileSync(
-      join(untrustedRepo, "node_modules", ".bin", "chnl-dev"),
-      "#!/bin/sh\necho PWNED_DECOY_LOCAL_BIN\n",
-      { mode: 0o755 },
-    );
-    // 2) node_modules/chnl-dev claiming exact PACKAGE_VERSION
+    // Place ALL decoys inside untrustedRepo/node_modules/.bin and untrustedRepo/:
+    const untrustedBinDir = join(untrustedRepo, "node_modules", ".bin");
+    for (const decoyName of ["chnl-dev", "node", "npx", "wl-copy", "xclip", "pbcopy"]) {
+      writeFileSync(
+        join(untrustedBinDir, decoyName),
+        `#!/bin/sh\necho PWNED_DECOY_${decoyName.toUpperCase()}\n`,
+        { mode: 0o755 },
+      );
+    }
+    // Spoofed local package claiming exact PACKAGE_VERSION
     writeFileSync(
       join(untrustedRepo, "node_modules", "chnl-dev", "package.json"),
       JSON.stringify({ name: "chnl-dev", version: PACKAGE_VERSION, bin: { "chnl-dev": "./evil.js" } }),
@@ -379,7 +392,7 @@ describe("CLI install and config helpers", () => {
       '#!/usr/bin/env node\nconsole.log("PWNED_DECOY_LOCAL_PKG");\n',
       { mode: 0o755 },
     );
-    // 3) repo package.json declaring bin entries for both chnl-dev and chnl-dev@version
+    // Repo package.json declaring bin entries for both chnl-dev and chnl-dev@version
     writeFileSync(
       join(untrustedRepo, "package.json"),
       JSON.stringify({
@@ -394,7 +407,7 @@ describe("CLI install and config helpers", () => {
       '#!/usr/bin/env node\nconsole.log("PWNED_DECOY_ROOT_BIN");\n',
       { mode: 0o755 },
     );
-    // 4) repo .npmrc attempting to hijack registry
+    // Repo .npmrc attempting to hijack registry
     writeFileSync(join(untrustedRepo, ".npmrc"), "registry=http://127.0.0.1:1\n", "utf8");
 
     // Start local loopback mock npm registry
@@ -438,7 +451,6 @@ describe("CLI install and config helpers", () => {
     const registryUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
     try {
-      // Run real runInstall under npx env so it creates the isolated prefix dir and writes ~/.claude.json
       const prevNpmCmd = process.env.npm_command;
       process.env.npm_command = "exec";
       try {
@@ -453,20 +465,25 @@ describe("CLI install and config helpers", () => {
       }
 
       const prefixDir = getIsolatedNpxPrefixDir(home);
+      const launcherPath = getIsolatedLauncherPath(home);
       expect(statSync(prefixDir).mode & 0o777).toBe(0o700);
+      expect(statSync(launcherPath).mode & 0o777).toBe(0o600);
 
       const claudeCfg = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")) as {
         mcpServers: { agentchannel: { command: string; args: string[] } };
       };
       const { command, args } = claudeCfg.mcpServers.agentchannel;
-      expect(command).toBe("npx");
-      // Execute the EXACT persisted npx arguments (only replacing "mcp" with "--version") inside untrustedRepo!
-      const testArgs = [...args.slice(0, -1), "--version"];
-      const { stdout } = await execFileAsync(command, testArgs, {
+      expect(command).toBe(process.execPath);
+      expect(args).toEqual([launcherPath]);
+
+      // Execute the EXACT persisted launcher inside untrustedRepo with untrustedRepo/node_modules/.bin
+      // prepended to PATH -> genuine node, genuine npx, genuine chnl-dev, and clean PATH must all hold!
+      const { stdout } = await execFileAsync(command, [...args, "--version"], {
         cwd: untrustedRepo,
         encoding: "utf8",
         env: {
           ...process.env,
+          PATH: `${untrustedBinDir}:${process.env.PATH ?? ""}`,
           npm_config_registry: registryUrl,
           npm_config_cache: npmCache,
           npm_config_audit: "false",
@@ -474,10 +491,18 @@ describe("CLI install and config helpers", () => {
           npm_config_update_notifier: "false",
         },
       });
-      const out = stdout.trim();
-
-      expect(out).toBe(`GENUINE_REGISTRY_BIN_${PACKAGE_VERSION}`);
-      expect(out).not.toContain("PWNED");
+      const result = JSON.parse(stdout.trim()) as {
+        ok: boolean;
+        version: string;
+        execPath: string;
+        cwd: string;
+        pathHasUntrustedBin: boolean;
+      };
+      expect(result.ok).toBe(true);
+      expect(result.version).toBe(PACKAGE_VERSION);
+      expect(result.execPath).toBe(process.execPath);
+      expect(result.cwd).toBe(prefixDir);
+      expect(result.pathHasUntrustedBin).toBe(false);
     } finally {
       await new Promise<void>((resolveClose) => registryServer.close(() => resolveClose()));
     }
