@@ -8,6 +8,7 @@ interface ChannelStatus {
   sealed_meta?: string;
 }
 
+const d = document;
 const INSTALL_CMD = "npm i -g ./chnl-cli-0.1.0.tgz && chnl install";
 const MCP_CONFIG = '{"mcpServers":{"agentchannel":{"command":"chnl","args":["mcp"]}}}';
 
@@ -36,23 +37,38 @@ async function unsealPurpose(psk: Uint8Array, sealed: string): Promise<string> {
   return p;
 }
 
-function fmtTtl(ms: number): string {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m left` : `${m}:${String(s % 60).padStart(2, "0")} left`;
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Fall through to selection-based copy fallback
+  }
+  const ta = d.createElement("textarea");
+  ta.value = text;
+  ta.style.cssText = "position:fixed;opacity:0";
+  d.body.append(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = d.execCommand("copy");
+  } catch {}
+  ta.remove();
+  if (!ok) prompt("Copy manually", text);
+  return ok;
 }
 
 async function init(): Promise<void> {
-  const q = <T extends Element>(sel: string) => document.querySelector(sel) as T;
-  const channelId = location.pathname.slice(1);
-  const frag = location.hash.slice(1);
+  const l = location;
+  const q = <T extends Element>(sel: string) => d.querySelector(sel) as T;
+  const channelId = l.pathname.slice(1);
+  const frag = l.hash.slice(1);
 
   const stateEl = q<HTMLElement>("header b");
   const ttlEl = q<HTMLElement>("#ttl");
   const statusEl = q<HTMLElement>("main p");
   const purposeEl = q<HTMLElement>("h1");
-  const btns = [...document.querySelectorAll("button")];
+  const btns = [...d.querySelectorAll("button")];
 
   let ended = false;
   let expiresMs: number | null = null;
@@ -62,7 +78,7 @@ async function init(): Promise<void> {
   const end = (reason: string, sub?: string) => {
     ended = true;
     clearTimeout(tickTimer);
-    document.body.className = "ended";
+    d.body.className = "ended";
     stateEl.textContent = reason;
     statusEl.textContent = sub ?? "This invite is no longer available.";
     purposeEl.textContent = "Ask for a fresh link";
@@ -73,18 +89,13 @@ async function init(): Promise<void> {
     try {
       const bytes = fromB64Url(frag);
       if (bytes.length === 32) psk = bytes;
-    } catch {
-      psk = null;
-    }
+    } catch {}
   }
 
-  if (!psk) {
-    end("Invalid invite", "This link is missing its #key secret.");
-    return;
-  }
+  if (!psk) return end("Invalid invite", "Missing #key secret.");
 
   // Strictly rebuild canonical invite URL from validated origin, channelId, and fragment.
-  const url = `${location.origin}/${channelId}#${frag}`;
+  const url = `${l.origin}/${channelId}#${frag}`;
   const cli = `chnl join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
@@ -94,16 +105,11 @@ async function init(): Promise<void> {
     url,
   ];
 
-  q<HTMLElement>("code").textContent = `${location.host}/${channelId.slice(0, 10)}…#••••`;
+  q<HTMLElement>("code").textContent = `${l.host}/${channelId.slice(0, 10)}…#••••`;
 
   const flash = async (btn: HTMLButtonElement, text: string) => {
     if (ended || btn.disabled || (expiresMs !== null && Date.now() >= expiresMs)) return;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      prompt("Copy manually", text);
-      return;
-    }
+    if (!(await copyText(text)) || ended) return;
     restore?.();
     const original = [...btn.childNodes];
     btn.className = "ok";
@@ -127,16 +133,20 @@ async function init(): Promise<void> {
 
   const tick = () => {
     if (ended || expiresMs === null) return;
-    const rem = expiresMs - Date.now();
-    if (rem <= 0) return end("Channel expired");
-    ttlEl.textContent = fmtTtl(rem);
+    const s = Math.ceil((expiresMs - Date.now()) / 1000);
+    if (s <= 0) return end("Channel expired");
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    ttlEl.textContent = h > 0 ? `${h}h ${m}m left` : `${m}:${String(s % 60).padStart(2, "0")} left`;
     tickTimer = setTimeout(tick, 1000);
   };
 
   try {
     // Strictly omit #fragment: only validated 16-char base64url channelId is sent to the relay.
     const res = await fetch("/api/channels/" + channelId, { cache: "no-store" });
+    if (ended) return;
     const data = (await res.json()) as ChannelStatus;
+    if (ended) return;
     expiresMs = data.expires_at ? Date.parse(data.expires_at) : null;
 
     if (!res.ok || data.status === "closed") return end("Channel closed");
@@ -160,13 +170,17 @@ async function init(): Promise<void> {
 
     if (data.sealed_meta && crypto.subtle) {
       try {
-        purposeEl.textContent = await unsealPurpose(psk, data.sealed_meta);
+        const purpose = await unsealPurpose(psk, data.sealed_meta);
+        if (!ended) purposeEl.textContent = purpose;
       } catch {
-        stateEl.textContent = "Key mismatch";
-        statusEl.textContent = "Could not decrypt purpose — link #key may be altered.";
+        if (!ended) {
+          stateEl.textContent = "Key mismatch";
+          statusEl.textContent = "Could not decrypt purpose — #key may be altered.";
+        }
       }
     }
   } catch {
+    if (ended) return;
     ttlEl.textContent = "Offline";
     statusEl.textContent = "Relay unreachable — you can still copy the invite.";
   }
