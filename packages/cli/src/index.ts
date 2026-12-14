@@ -1,9 +1,12 @@
 export {
   ChannelPeer,
+  DEFAULT_PEER_JOIN_GRACE_MS,
+  MAX_PRE_JOIN_QUEUE,
   type JoinChannelOptions,
   type OpenChannelOptions,
   type PeerState,
   type ReceivedMessage,
+  type RecvOptions,
   type RecvResult,
   type SendResult,
 } from "./client.js";

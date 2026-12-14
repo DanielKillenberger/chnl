@@ -12,11 +12,12 @@
 ## 2. Slick Invite Link Format
 
 ```text
-https://chnl.dev/<channel_id>#<psk_b64url>
+https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6c
 ```
 
-- `<channel_id>`: 16-character URL-safe base62/base64url token (~96 bits of entropy, unguessable, compact and clean to share in chat).
-- `#<psk_b64url>`: 32 random bytes encoded as 43-char base64url in the URL fragment — **never sent in HTTP requests** to Cloudflare, proxies, or server logs.
+- `<channel_id>`: human-friendly lowercase slug `<adj>-<noun>-<3-crockford-base32-chars>` generated via CSPRNG (`128 × 128 × 32^3 = 536,870,912`, ~29 bits per TTL window, zero modulo bias, never collides with `/api/...` or static routes). Legacy v0.1.x 16-character base64url IDs (`^[A-Za-z0-9_-]{16}$`) remain 100% accepted everywhere.
+- `#<psk_b64url>`: 16 random bytes (128 bits) encoded as 22-char unpadded base64url in the URL fragment — **never sent in HTTP requests** to Cloudflare, proxies, or server logs. Legacy v0.1.x 32-byte (43-char) PSKs remain 100% accepted everywhere.
+  - **Security invariant:** Post-quantum confidentiality (Harvest-Now-Decrypt-Later) comes from ephemeral **X25519 + ML-KEM-768** (NIST Level 3), independent of `#key` length. A 128-bit CSPRNG `#key` provides `2^128` classical (`2^64` quantum) authentication/binding against active MITM inside a rate-limited, single-use 30-minute channel and unbreakable offline protection for `sealed_meta`.
 - **Encrypted purpose (keeps the URL short & private):** Optional `purpose` (e.g., *"Debug webhook 401"*) is encrypted client-side with `AES-256-GCM` using an `HKDF-SHA256` key derived from `psk` (`@noble/ciphers` in Node/CLI, bit-for-bit interoperable with native browser Web Crypto `crypto.subtle`) and passed as an opaque `sealed_meta` blob when creating the channel. The Worker holds `sealed_meta` only in DO RAM and Slot 0's connection-scoped WebSocket attachment (never SQLite) and returns it to the invite page / joining client, which decrypts it in <1 ms locally without shipping any JS crypto library. Cloudflare never sees the purpose, and the URL never bloats.
 
 ---
@@ -98,15 +99,15 @@ Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
-| `channel_open` | `purpose?: string`, `ttl_minutes?: number` (default 30) | Mints channel, starts listening for peer in background, returns `{ channel_id, url, expires_at, share_text }` immediately (non-blocking). |
-| `channel_join` | `url: string` | Parses link + `#fragment`, connects, completes PQ handshake, returns `{ channel_id, purpose, fingerprint, status: "connected" }`. |
-| `channel_send` | `channel_id: string`, `message: string` | Encrypts and sends message, waits briefly for peer delivery `ack`, returns `{ message_id, delivered: true }`. |
-| `channel_recv` | `channel_id: string`, `timeout_seconds?: number` (default 60) | Drains any buffered unread messages immediately, or blocks until the next message / close / timeout. Never drops messages that arrive between calls. Also emits MCP push notifications when supported. |
-| `channel_close` | `channel_id: string`, `reason?: string` | Sends encrypted `close` frame, shuts down WebSocket, zeroes keys. |
+| `channel_open` | `purpose?: string`, `initial_message?: string`, `ttl_minutes?: number` (default 30) | Mints channel, optionally queues `initial_message` in opener RAM until PQ handshake completes, starts listening for peer in background, returns `{ channel_id, role: "opener", url, expires_at, share_text, initial_message_queued, next_action }` immediately (non-blocking). |
+| `channel_join` | `url: string`, `initial_wait_ms?: number` (default 1500, max 5000) | Parses link + `#fragment`, connects, completes PQ handshake, waits briefly for any opening message from the opener (returning immediately on first message or close), and returns `{ channel_id, role: "joiner", purpose, fingerprint, status, peer_connected, messages, next_action }`. |
+| `channel_send` | `channel_id: string`, `message: string` | Encrypts and sends message when connected, waiting briefly for peer delivery `ack`. When called by the opener while still `waiting`, buffers up to 32 messages strictly in local RAM (never plaintext to relay), returns `{ message_id, status: "queued_until_peer_joins", delivered: false, queued_count }`, and flushes encrypted in FIFO order immediately upon handshake. |
+| `channel_recv` | `channel_id: string`, `timeout_seconds?: number` (default 60), `return_on_peer_join?: boolean` | Drains any buffered unread messages immediately, or blocks until the next message / close / timeout. Always reports `peer_joined`, `peer_connected`, and `fingerprint`; breaks mutual-wait deadlocks by returning `event: "peer_joined"` if the opener sent nothing and the joiner stays silent for 3s after handshake (or immediately when `return_on_peer_join: true`). Never drops messages that arrive between calls. |
+| `channel_close` | `channel_id: string`, `reason?: string` | Sends encrypted `close` frame, shuts down WebSocket, clears any pre-join queue, zeroes keys. |
 
 ### CLI Commands (`chnl-dev`: `chnl` primary, `agentchannel` alias)
 - `chnl mcp` — Start stdio MCP server.
 - `chnl install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly (using `npx -y chnl-dev mcp` when run via `npx`, `chnl mcp` when globally installed, or the local binary from a source checkout) while preserving file permissions (or `--print` to preview config without editing files).
-- `chnl open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
+- `chnl open [--purpose "..."] [--send "..."] [--ttl 30m]` — Open a channel interactively from terminal (optionally queueing an opening message in RAM until peer join), auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
 - `chnl join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
 - `chnl watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.

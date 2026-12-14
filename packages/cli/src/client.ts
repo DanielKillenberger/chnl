@@ -5,10 +5,13 @@ import {
   formatInviteUrl,
   generatePsk,
   InitiatorHandshake,
+  MAX_MESSAGE_BYTES,
   parseInviteUrl,
+  ProtocolError,
   ResponderHandshake,
   sealMeta,
   unsealMeta,
+  utf8Encode,
   zeroBytes,
 } from "@agentchannel/protocol";
 import { randomUUID } from "node:crypto";
@@ -16,6 +19,9 @@ import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 
 export type PeerState = "waiting" | "connected" | "closed";
+
+export const MAX_PRE_JOIN_QUEUE = 32;
+export const DEFAULT_PEER_JOIN_GRACE_MS = 3_000;
 
 export interface ReceivedMessage {
   readonly id: string;
@@ -26,10 +32,20 @@ export interface ReceivedMessage {
 export interface SendResult {
   readonly message_id: string;
   readonly delivered: boolean;
+  readonly status: "sent" | "queued_until_peer_joins";
+  readonly queued_count?: number;
+}
+
+export interface RecvOptions {
+  readonly returnOnPeerJoin?: boolean;
+  readonly peerJoinGraceMs?: number;
 }
 
 export interface RecvResult {
   readonly status: PeerState;
+  readonly event?: "peer_joined";
+  readonly peer_joined: boolean;
+  readonly peer_connected: boolean;
   readonly fingerprint?: string;
   readonly messages: ReceivedMessage[];
   readonly closed_reason?: string;
@@ -39,12 +55,22 @@ export interface RecvResult {
 export interface OpenChannelOptions {
   relayUrl: string;
   purpose?: string;
+  initialMessage?: string;
   ttlMinutes?: number;
 }
 
 export interface JoinChannelOptions {
   url: string;
   handshakeTimeoutMs?: number;
+}
+
+function validateMessageText(text: string): void {
+  if (utf8Encode(text).length > MAX_MESSAGE_BYTES) {
+    throw new ProtocolError(
+      "MESSAGE_TOO_LARGE",
+      `Message exceeds maximum size of ${MAX_MESSAGE_BYTES} bytes`,
+    );
+  }
 }
 
 function toUint8Array(data: WebSocket.RawData): Uint8Array {
@@ -109,7 +135,12 @@ export class ChannelPeer extends EventEmitter {
   private session: ChannelSession | null = null;
   private state: PeerState = "waiting";
   private closedReason?: string;
+  private connectedAt: number | null = null;
+  private hasSentOutbound = false;
+  private hasReceivedInbound = false;
+  private peerJoinedEventReturned = false;
 
+  private readonly preJoinQueue: ReceivedMessage[] = [];
   private readonly unread: ReceivedMessage[] = [];
   private readonly recvWaiters = new Set<() => void>();
   private readonly pendingAcks = new Map<string, (delivered: boolean) => void>();
@@ -161,30 +192,44 @@ export class ChannelPeer extends EventEmitter {
       throw new Error("ttl_minutes must be between 1 and 1440");
     }
 
+    if (options.initialMessage !== undefined) {
+      if (options.initialMessage.length === 0) {
+        throw new Error("initial_message must not be empty");
+      }
+      validateMessageText(options.initialMessage);
+    }
+
     const psk = generatePsk();
     const trimmedPurpose = options.purpose?.trim() || undefined;
     const sealedMeta = trimmedPurpose ? sealMeta(psk, trimmedPurpose) : undefined;
 
     const cleanOrigin = options.relayUrl.replace(/\/+$/, "");
-    let createRes: Response;
-    try {
-      createRes = await fetch(`${cleanOrigin}/api/channels`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          ttl_seconds: ttlSeconds,
-          ...(sealedMeta ? { sealed_meta: sealedMeta } : {}),
-        }),
-      });
-    } catch (err) {
-      zeroBytes(psk);
-      throw new Error(`Failed to reach relay at ${cleanOrigin}: ${(err as Error).message}`);
+    let createRes: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        createRes = await fetch(`${cleanOrigin}/api/channels`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            ttl_seconds: ttlSeconds,
+            ...(sealedMeta ? { sealed_meta: sealedMeta } : {}),
+          }),
+        });
+      } catch (err) {
+        zeroBytes(psk);
+        throw new Error(`Failed to reach relay at ${cleanOrigin}: ${(err as Error).message}`);
+      }
+      if (createRes.status !== 409) {
+        break;
+      }
     }
 
-    if (!createRes.ok) {
+    if (!createRes || !createRes.ok) {
       zeroBytes(psk);
-      const errBody = await createRes.text().catch(() => "");
-      throw new Error(`Relay refused channel creation (${createRes.status}): ${errBody}`);
+      const errBody = createRes ? await createRes.text().catch(() => "") : "";
+      throw new Error(
+        `Relay refused channel creation (${createRes?.status ?? "unknown"}): ${errBody}`,
+      );
     }
 
     const created = (await createRes.json()) as { channel_id: string; expires_at: string };
@@ -214,6 +259,10 @@ export class ChannelPeer extends EventEmitter {
       initiatorHs,
       pendingClientHello: clientHello,
     });
+
+    if (options.initialMessage !== undefined) {
+      peer.enqueuePreJoinMessage(options.initialMessage);
+    }
 
     // Hold ClientHello locally until the relay signals that Slot 1 has attached (0x00),
     // allowing the Durable Object to hibernate with zero handshake bytes stored on Cloudflare.
@@ -308,6 +357,10 @@ export class ChannelPeer extends EventEmitter {
     return this.closedReason;
   }
 
+  get queuedOutboundCount(): number {
+    return this.preJoinQueue.length;
+  }
+
   async waitUntilConnected(timeoutMs = 15_000): Promise<void> {
     if (this.state === "connected") {
       return;
@@ -333,19 +386,26 @@ export class ChannelPeer extends EventEmitter {
   }
 
   async send(text: string, ackTimeoutMs = 5_000): Promise<SendResult> {
+    validateMessageText(text);
+
     if (this.state === "waiting") {
-      try {
-        await this.waitUntilConnected(2_000);
-      } catch {
-        throw new Error(
-          "Peer has not joined the channel yet. Share the invite link and wait with channel_recv.",
-        );
+      if (this.role === "initiator") {
+        const queued = this.enqueuePreJoinMessage(text);
+        return {
+          message_id: queued.id,
+          delivered: false,
+          status: "queued_until_peer_joins",
+          queued_count: this.preJoinQueue.length,
+        };
       }
+      throw new Error("Post-quantum handshake has not completed yet.");
     }
+
     if (this.state !== "connected" || !this.session) {
       throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
     }
 
+    this.hasSentOutbound = true;
     const messageId = randomUUID();
     const sentAt = new Date().toISOString();
     const frame = this.session.encrypt({
@@ -372,47 +432,73 @@ export class ChannelPeer extends EventEmitter {
     this.emit("outgoing", { id: messageId, text, sent_at: sentAt });
 
     const delivered = await ackPromise;
-    return { message_id: messageId, delivered };
+    return { message_id: messageId, delivered, status: "sent" };
   }
 
-  async recv(timeoutSeconds = 60): Promise<RecvResult> {
+  async recv(timeoutSeconds = 60, options: RecvOptions = {}): Promise<RecvResult> {
+    const buildResult = (
+      messages: ReceivedMessage[],
+      timedOut: boolean,
+      event?: "peer_joined",
+    ): RecvResult => ({
+      status: this.state,
+      ...(event ? { event } : {}),
+      peer_joined: this.connectedAt !== null,
+      peer_connected: this.state === "connected",
+      ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
+      messages,
+      ...(this.closedReason ? { closed_reason: this.closedReason } : {}),
+      timed_out: timedOut,
+    });
+
     if (this.unread.length > 0) {
-      const messages = this.unread.splice(0, this.unread.length);
-      return {
-        status: this.state,
-        ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
-        messages,
-        ...(this.closedReason ? { closed_reason: this.closedReason } : {}),
-        timed_out: false,
-      };
+      return buildResult(this.unread.splice(0, this.unread.length), false);
     }
 
     if (this.state === "closed") {
-      return {
-        status: "closed",
-        ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
-        messages: [],
-        ...(this.closedReason ? { closed_reason: this.closedReason } : {}),
-        timed_out: false,
-      };
+      return buildResult([], false);
+    }
+
+    const wantImmediatePeerJoin = options.returnOnPeerJoin === true;
+    const peerJoinGraceMs = wantImmediatePeerJoin
+      ? 0
+      : Math.max(0, options.peerJoinGraceMs ?? DEFAULT_PEER_JOIN_GRACE_MS);
+
+    const canEmitPeerJoined = (): boolean =>
+      this.state === "connected" &&
+      this.connectedAt !== null &&
+      !this.peerJoinedEventReturned &&
+      (wantImmediatePeerJoin ||
+        (this.role === "initiator" && !this.hasSentOutbound && !this.hasReceivedInbound));
+
+    if (canEmitPeerJoined() && Date.now() >= this.connectedAt! + peerJoinGraceMs) {
+      this.peerJoinedEventReturned = true;
+      return buildResult([], false, "peer_joined");
     }
 
     const timeoutMs = Math.max(0, Math.round(timeoutSeconds * 1000));
     if (timeoutMs === 0) {
-      return {
-        status: this.status,
-        ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
-        messages: [],
-        timed_out: true,
-      };
+      return buildResult([], true);
     }
 
     const deadline = Date.now() + timeoutMs;
     while (this.unread.length === 0 && this.status !== "closed") {
-      const remaining = deadline - Date.now();
+      const now = Date.now();
+      const remaining = deadline - now;
       if (remaining <= 0) {
         break;
       }
+
+      let waitMs = remaining;
+      if (canEmitPeerJoined()) {
+        const graceRemaining = this.connectedAt! + peerJoinGraceMs - now;
+        if (graceRemaining <= 0) {
+          this.peerJoinedEventReturned = true;
+          return buildResult([], false, "peer_joined");
+        }
+        waitMs = Math.min(remaining, graceRemaining);
+      }
+
       await new Promise<void>((resolve) => {
         const onWake = () => {
           clearTimeout(timer);
@@ -422,22 +508,26 @@ export class ChannelPeer extends EventEmitter {
         const timer = setTimeout(() => {
           this.recvWaiters.delete(onWake);
           resolve();
-        }, remaining);
+        }, waitMs);
         timer.unref();
         this.recvWaiters.add(onWake);
       });
     }
 
-    const messages = this.unread.splice(0, this.unread.length);
-    const currentState = this.status;
-    const timedOut = messages.length === 0 && currentState !== "closed";
-    return {
-      status: currentState,
-      ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
-      messages,
-      ...(this.closedReason ? { closed_reason: this.closedReason } : {}),
-      timed_out: timedOut,
-    };
+    if (this.unread.length > 0) {
+      return buildResult(this.unread.splice(0, this.unread.length), false);
+    }
+
+    if (this.status === "closed") {
+      return buildResult([], false);
+    }
+
+    if (canEmitPeerJoined() && Date.now() >= this.connectedAt! + peerJoinGraceMs) {
+      this.peerJoinedEventReturned = true;
+      return buildResult([], false, "peer_joined");
+    }
+
+    return buildResult([], true);
   }
 
   async close(reason?: string): Promise<void> {
@@ -458,6 +548,39 @@ export class ChannelPeer extends EventEmitter {
 
     const finalReason = reason ?? "closed_by_local";
     this.finalizeClose(finalReason, true);
+  }
+
+  private enqueuePreJoinMessage(text: string): ReceivedMessage {
+    if (this.preJoinQueue.length >= MAX_PRE_JOIN_QUEUE) {
+      throw new Error(
+        `Pre-join outbound queue is full (max ${MAX_PRE_JOIN_QUEUE} messages). Wait for the peer to join before sending more.`,
+      );
+    }
+    const item: ReceivedMessage = {
+      id: randomUUID(),
+      text,
+      sent_at: new Date().toISOString(),
+    };
+    this.preJoinQueue.push(item);
+    this.hasSentOutbound = true;
+    return item;
+  }
+
+  private flushPreJoinQueue(): void {
+    if (this.preJoinQueue.length === 0 || !this.session || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const queued = this.preJoinQueue.splice(0, this.preJoinQueue.length);
+    for (const item of queued) {
+      const frame = this.session.encrypt({
+        type: "msg",
+        id: item.id,
+        text: item.text,
+        sent_at: item.sent_at,
+      });
+      this.ws.send(frame, { binary: true });
+      this.emit("outgoing", item);
+    }
   }
 
   private attachSocketListeners(): void {
@@ -552,6 +675,7 @@ export class ChannelPeer extends EventEmitter {
         text: envelope.text,
         sent_at: envelope.sent_at,
       };
+      this.hasReceivedInbound = true;
       this.unread.push(received);
       this.emit("message", received);
       this.wakeOneRecvWaiter();
@@ -574,11 +698,20 @@ export class ChannelPeer extends EventEmitter {
 
   private enterConnected(): void {
     this.state = "connected";
+    this.connectedAt = Date.now();
     if (!this.connectedSettled) {
       this.connectedSettled = true;
       this.resolveConnected();
     }
     this.emit("connected", { fingerprint: this.fingerprint });
+    try {
+      this.flushPreJoinQueue();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "flush_failed";
+      this.finalizeClose(`flush_error: ${msg}`, true);
+      return;
+    }
+    this.wakeAllRecvWaiters();
   }
 
   private wakeOneRecvWaiter(): void {
@@ -601,6 +734,7 @@ export class ChannelPeer extends EventEmitter {
     this.state = "closed";
     this.closedReason = reason;
 
+    this.preJoinQueue.length = 0;
     this.initiatorHs?.destroy();
     this.initiatorHs = null;
     zeroBytes(this.pendingClientHello);

@@ -48,32 +48,35 @@ async function init(): Promise<void> {
     ended = true;
     clrT(tickTimer);
     d.body.className = "ended";
-    msg(reason, sub ?? "Invite unavailable.");
+    msg(reason, sub ?? "Unavailable.");
     set(purposeEl, "Ask for a fresh link");
   };
 
   let psk: Uint8Array | null = null;
-  if (/^[A-Za-z0-9_-]{16}$/.test(channelId) && frag.length === 43) {
+  if (
+    /^([a-z]{3,12}-[a-z]{3,12}-[0-9a-hjkmnp-tv-z]{3}|[A-Za-z0-9_-]{16})$/.test(channelId) &&
+    (frag.length === 22 || frag.length === 43)
+  ) {
     try {
       const bytes = fromB64Url(frag);
-      if (bytes.length === 32) psk = bytes;
+      if (bytes.length === 16 || bytes.length === 32) psk = bytes;
     } catch {}
   }
 
-  if (!psk) return end("Invalid invite", "Missing #key secret.");
+  if (!psk) return end("Invalid invite", "Missing #key.");
 
   // Strictly rebuild canonical invite URL from validated origin, channelId, and fragment.
   const url = `${l.origin}/${channelId}#${frag}`;
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP yet? Run: ${NPX} install — or CLI: ${cli}`,
+    `Join via channel_join(${url}), channel_send/channel_recv, channel_close. No MCP? ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
     cli,
     '{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}',
     url,
   ];
 
-  set(q("code"), `${l.host}/${channelId.slice(0, 10)}…#••••`);
+  set(q("code"), `${l.host}/${channelId}#••••`);
 
   const copyText = async (text: string): Promise<boolean> => {
     try {
@@ -91,7 +94,7 @@ async function init(): Promise<void> {
       ok = d.execCommand("copy");
     } catch {}
     ta.remove();
-    if (!ok && !ended) prompt("Copy manually", text);
+    if (!ok && !ended) prompt("Copy", text);
     return ok;
   };
 
@@ -130,7 +133,7 @@ async function init(): Promise<void> {
   };
 
   try {
-    // Strictly omit #fragment: only validated 16-char base64url channelId is sent to the relay.
+    // Strictly omit #fragment: only validated channelId is sent to the relay.
     const res = await fetch("/api/channels/" + channelId, { cache: "no-store" });
     if (ended) return;
     const data = (await res.json()) as ChannelStatus;
@@ -141,7 +144,7 @@ async function init(): Promise<void> {
     if (expiresMs !== null && !(expiresMs > now())) return end("Channel expired");
 
     if (data.status === "active") {
-      msg("Channel full", "2 agents already connected.");
+      msg("Channel full", "2 agents connected.");
       stateEl.dataset.f = "1";
       btns.map((b) => {
         b.disabled = true;
@@ -176,13 +179,13 @@ async function init(): Promise<void> {
         if (!p) throw 0;
         if (!ended) set(purposeEl, p);
       } catch {
-        if (!ended) msg("Key mismatch", "Could not decrypt — #key may be wrong.");
+        if (!ended) msg("Key mismatch", "Wrong #key.");
       }
     }
   } catch {
     if (ended) return;
     set(ttlEl, "Offline");
-    set(statusEl, "Relay unreachable — copy still works.");
+    set(statusEl, "Offline — copy works.");
   }
 }
 

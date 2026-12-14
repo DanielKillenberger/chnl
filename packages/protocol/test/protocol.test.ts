@@ -1,19 +1,27 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHANNEL_ADJECTIVES,
+  CHANNEL_NOUNS,
   ChannelSession,
   deriveRelayEndpoints,
   formatInviteUrl,
+  FRIENDLY_CHANNEL_ID_RE,
   fromBase64Url,
   generateChannelId,
   generatePsk,
   InitiatorHandshake,
   isAllZero,
+  isValidChannelId,
+  LEGACY_PSK_BYTES,
   MAX_MESSAGE_BYTES,
   parseInviteUrl,
   ProtocolError,
+  PSK_BYTES,
+  randomBytes,
   ResponderHandshake,
   sealMeta,
   stripFragment,
+  toBase64Url,
   unsealMeta,
   utf8Decode,
   utf8Encode,
@@ -32,18 +40,34 @@ function completeHandshake(channelId: string, psk: Uint8Array) {
 }
 
 describe("invite URL codec", () => {
-  it("formats and parses slick fragment-isolated URLs", () => {
+  it("uses curated, unique, power-of-two wordlists for zero-bias friendly IDs", () => {
+    expect(CHANNEL_ADJECTIVES).toHaveLength(128);
+    expect(CHANNEL_NOUNS).toHaveLength(128);
+    expect(new Set(CHANNEL_ADJECTIVES).size).toBe(128);
+    expect(new Set(CHANNEL_NOUNS).size).toBe(128);
+    for (const w of [...CHANNEL_ADJECTIVES, ...CHANNEL_NOUNS]) {
+      expect(w).toMatch(/^[a-z]{3,12}$/);
+    }
+  });
+
+  it("formats and parses friendly slug + 128-bit (22-char) fragment-isolated URLs", () => {
     const channelId = generateChannelId();
     const psk = generatePsk();
-    const url = formatInviteUrl("https://chnl.dev", channelId, psk);
+    expect(psk.length).toBe(PSK_BYTES);
+    expect(psk.length).toBe(16);
+    expect(channelId).toMatch(FRIENDLY_CHANNEL_ID_RE);
 
-    expect(url).toMatch(/^https:\/\/chnl\.dev\/[A-Za-z0-9_-]{16}#[A-Za-z0-9_-]{43}$/);
+    const url = formatInviteUrl("https://chnl.dev", channelId, psk);
+    expect(url).toMatch(
+      /^https:\/\/chnl\.dev\/[a-z]{3,12}-[a-z]{3,12}-[0-9a-hjkmnp-tv-z]{3}#[A-Za-z0-9_-]{22}$/,
+    );
     expect(stripFragment(url)).toBe(`https://chnl.dev/${channelId}`);
 
     const parsed = parseInviteUrl(url);
     expect(parsed.origin).toBe("https://chnl.dev");
     expect(parsed.channelId).toBe(channelId);
     expect(parsed.psk).toEqual(psk);
+    expect(parsed.pskEncoded.length).toBe(22);
     expect(parsed.publicUrl).toBe(`https://chnl.dev/${channelId}`);
 
     const endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
@@ -51,6 +75,25 @@ describe("invite URL codec", () => {
     expect(endpoints.wsUrl).toBe(`wss://chnl.dev/ws/${channelId}`);
     expect(endpoints.wsUrl).not.toContain(parsed.pskEncoded);
     expect(endpoints.apiChannelUrl).not.toContain(parsed.pskEncoded);
+  });
+
+  it("stays 100% backward-compatible with legacy 16-char IDs and 32-byte (43-char) PSKs", () => {
+    const legacyId = "IBrFaKXiZR4wMzPD";
+    const legacyPsk = randomBytes(LEGACY_PSK_BYTES);
+    const legacyUrl = formatInviteUrl("https://chnl.dev", legacyId, legacyPsk);
+
+    expect(isValidChannelId(legacyId)).toBe(true);
+    expect(legacyUrl).toMatch(/^https:\/\/chnl\.dev\/[A-Za-z0-9_-]{16}#[A-Za-z0-9_-]{43}$/);
+
+    const parsed = parseInviteUrl(legacyUrl);
+    expect(parsed.channelId).toBe(legacyId);
+    expect(parsed.psk).toEqual(legacyPsk);
+    expect(parsed.pskEncoded.length).toBe(43);
+
+    // Mixed combinations also work cleanly
+    const friendlyId = "amber-lynx-4k9";
+    const mixedUrl = formatInviteUrl("https://chnl.dev", friendlyId, legacyPsk);
+    expect(parseInviteUrl(mixedUrl).psk).toEqual(legacyPsk);
   });
 
   it("rejects query parameters, missing fragments, invalid IDs, and malformed PSKs", () => {
@@ -62,15 +105,28 @@ describe("invite URL codec", () => {
     expect(() => parseInviteUrl(`${base}?foo=bar#${frag}`)).toThrow(ProtocolError);
     expect(() => parseInviteUrl(`${base}`)).toThrow(ProtocolError);
     expect(() => parseInviteUrl(`https://chnl.dev/short#${frag}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`https://chnl.dev/does-not-exist#${frag}`)).toThrow(ProtocolError);
+    // Excluded Crockford chars i, l, o, u in 3-char suffix
+    expect(() => parseInviteUrl(`https://chnl.dev/amber-lynx-ilo#${frag}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`https://chnl.dev/amber-lynx-4u9#${frag}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`https://chnl.dev/llms.txt#${frag}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`https://chnl.dev/api/channels#${frag}`)).toThrow(ProtocolError);
     expect(() => parseInviteUrl(`${base}#not-a-valid-key`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`${base}#${toBase64Url(randomBytes(15))}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`${base}#${toBase64Url(randomBytes(24))}`)).toThrow(ProtocolError);
     expect(() => parseInviteUrl(`ftp://chnl.dev/${channelId}#${frag}`)).toThrow(ProtocolError);
+    expect(() => formatInviteUrl("https://chnl.dev", channelId, randomBytes(15))).toThrow(ProtocolError);
+    expect(() => formatInviteUrl("https://chnl.dev", "bad-id", psk)).toThrow(ProtocolError);
   });
 });
 
 describe("sealed_meta client-side purpose encryption", () => {
-  it("roundtrips UTF-8 purpose and rejects wrong PSK or tampering", () => {
-    const psk = generatePsk();
-    const wrongPsk = generatePsk();
+  it.each([
+    ["128-bit (16-byte) v0.2 PSK", () => generatePsk()],
+    ["legacy 256-bit (32-byte) v0.1 PSK", () => randomBytes(LEGACY_PSK_BYTES)],
+  ])("roundtrips UTF-8 purpose and rejects wrong PSK or tampering (%s)", (_label, makePsk) => {
+    const psk = makePsk();
+    const wrongPsk = makePsk();
 
     const sealed = sealMeta(psk, "Debug Stripe webhook 401 🔐");
     expect(sealed).not.toContain("Stripe");
@@ -89,8 +145,11 @@ describe("sealed_meta client-side purpose encryption", () => {
     expect(() => unsealMeta(psk, tampered)).toThrow(ProtocolError);
   });
 
-  it("is bit-for-bit interoperable with Web Crypto HKDF-SHA256 + AES-256-GCM", async () => {
-    const psk = generatePsk();
+  it.each([
+    ["128-bit (16-byte) v0.2 PSK", () => generatePsk()],
+    ["legacy 256-bit (32-byte) v0.1 PSK", () => randomBytes(LEGACY_PSK_BYTES)],
+  ])("is bit-for-bit interoperable with Web Crypto HKDF-SHA256 + AES-256-GCM (%s)", async (_label, makePsk) => {
+    const psk = makePsk();
     const sealed = sealMeta(psk, "Pair on auth middleware");
 
     const raw = fromBase64Url(sealed);
@@ -118,50 +177,61 @@ describe("sealed_meta client-side purpose encryption", () => {
     const parsed = JSON.parse(utf8Decode(new Uint8Array(ptBuf))) as { p: string };
     expect(parsed.p).toBe("Pair on auth middleware");
   });
+
+  it("rejects invalid PSK lengths for sealMeta and unsealMeta", () => {
+    expect(() => sealMeta(randomBytes(8), "test")).toThrow(ProtocolError);
+    expect(() => unsealMeta(randomBytes(24), "aaaa")).toThrow(ProtocolError);
+  });
 });
 
 describe("hybrid X25519 + ML-KEM-768 handshake and ChaCha20-Poly1305 session", () => {
-  it("completes 1.5-RTT handshake with matching SAS and exchanges bidirectional envelopes", () => {
-    const channelId = generateChannelId();
-    const psk = generatePsk();
-    const { initSession, respSession } = completeHandshake(channelId, psk);
+  it.each([
+    ["friendly slug + 16-byte PSK", () => generateChannelId(), () => generatePsk()],
+    ["legacy 16-char ID + 32-byte PSK", () => "IBrFaKXiZR4wMzPD", () => randomBytes(LEGACY_PSK_BYTES)],
+  ])(
+    "completes 1.5-RTT handshake with matching SAS and exchanges bidirectional envelopes (%s)",
+    (_label, makeId, makePsk) => {
+      const channelId = makeId();
+      const psk = makePsk();
+      const { initSession, respSession } = completeHandshake(channelId, psk);
 
-    expect(initSession.sas).toEqual(respSession.sas);
-    expect(initSession.sas.words).toMatch(/^[a-z]+-[a-z]+$/);
-    expect(initSession.sas.hex).toMatch(/^[0-9a-f]{16}$/);
+      expect(initSession.sas).toEqual(respSession.sas);
+      expect(initSession.sas.words).toMatch(/^[a-z]+-[a-z]+$/);
+      expect(initSession.sas.hex).toMatch(/^[0-9a-f]{16}$/);
 
-    const f1 = initSession.encrypt({
-      type: "msg",
-      id: "m1",
-      text: "Hello from Agent A",
-      sent_at: "2026-12-14T16:00:00.000Z",
-    });
-    expect(respSession.decrypt(f1)).toEqual({
-      type: "msg",
-      id: "m1",
-      text: "Hello from Agent A",
-      sent_at: "2026-12-14T16:00:00.000Z",
-    });
+      const f1 = initSession.encrypt({
+        type: "msg",
+        id: "m1",
+        text: "Hello from Agent A",
+        sent_at: "2026-12-14T16:00:00.000Z",
+      });
+      expect(respSession.decrypt(f1)).toEqual({
+        type: "msg",
+        id: "m1",
+        text: "Hello from Agent A",
+        sent_at: "2026-12-14T16:00:00.000Z",
+      });
 
-    const f2 = respSession.encrypt({ type: "ack", id: "m1" });
-    expect(initSession.decrypt(f2)).toEqual({ type: "ack", id: "m1" });
+      const f2 = respSession.encrypt({ type: "ack", id: "m1" });
+      expect(initSession.decrypt(f2)).toEqual({ type: "ack", id: "m1" });
 
-    const f3 = respSession.encrypt({
-      type: "msg",
-      id: "m2",
-      text: "Hello back from Agent B",
-      sent_at: "2026-12-14T16:00:01.000Z",
-    });
-    expect(initSession.decrypt(f3)).toEqual({
-      type: "msg",
-      id: "m2",
-      text: "Hello back from Agent B",
-      sent_at: "2026-12-14T16:00:01.000Z",
-    });
+      const f3 = respSession.encrypt({
+        type: "msg",
+        id: "m2",
+        text: "Hello back from Agent B",
+        sent_at: "2026-12-14T16:00:01.000Z",
+      });
+      expect(initSession.decrypt(f3)).toEqual({
+        type: "msg",
+        id: "m2",
+        text: "Hello back from Agent B",
+        sent_at: "2026-12-14T16:00:01.000Z",
+      });
 
-    const f4 = initSession.encrypt({ type: "close", reason: "done" });
-    expect(respSession.decrypt(f4)).toEqual({ type: "close", reason: "done" });
-  });
+      const f4 = initSession.encrypt({ type: "close", reason: "done" });
+      expect(respSession.decrypt(f4)).toEqual({ type: "close", reason: "done" });
+    },
+  );
 
   it("rejects wrong PSK and active MITM tampering during handshake", () => {
     const channelId = generateChannelId();
@@ -259,8 +329,8 @@ describe("hybrid X25519 + ML-KEM-768 handshake and ChaCha20-Poly1305 session", (
   });
 
   it("zeroes session key material on close and refuses further use", () => {
-    const sendKey = generatePsk();
-    const recvKey = generatePsk();
+    const sendKey = randomBytes(32);
+    const recvKey = randomBytes(32);
     const session = new ChannelSession({
       channelId: generateChannelId(),
       role: "initiator",

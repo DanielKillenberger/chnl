@@ -1,16 +1,22 @@
 import {
   formatInviteUrl,
+  FRIENDLY_CHANNEL_ID_RE,
   generateChannelId,
   generatePsk,
   InitiatorHandshake,
+  LEGACY_PSK_BYTES,
+  randomBytes,
   ResponderHandshake,
   sealMeta,
+  toBase64Url,
   unsealMeta,
 } from "@agentchannel/protocol";
 import { resolve } from "node:path";
+import vm from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
+import { INVITE_CLIENT_JS } from "../src/ui/invite-client.bundle.js";
 
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
@@ -188,11 +194,127 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(inviteHtml).toContain("<noscript>");
     expect(inviteHtml).toContain(fakeId);
     expect(inviteHtml).toContain("TTY-only");
+    expect(inviteHtml).toContain("Do not write a custom script");
     expect(inviteHtml).toContain("--send");
     expect(inviteHtml).toContain("--recv");
-    expect(inviteHtml).toContain("--timeout 60");
+    expect(inviteHtml).toContain("--timeout 30");
     expect(inviteHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(inviteHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
+  });
+
+  it("accepts both friendly slugs and legacy 16-char IDs and rejects reserved or invalid paths", async () => {
+    for (const validId of ["amber-lynx-4k9", "solar-otter-7m2", "IBrFaKXiZR4wMzPD"]) {
+      const inviteRes = await fetch(`${origin}/${validId}`);
+      expect(inviteRes.status).toBe(200);
+      expect(await inviteRes.text()).toContain(validId);
+
+      const apiRes = await fetch(`${origin}/api/channels/${validId}`);
+      expect(apiRes.status).toBe(404);
+      expect(await apiRes.json()).toMatchObject({ status: "closed", error: "Channel not found or expired" });
+    }
+
+    for (const invalidPath of ["/does-not-exist", "/amber-lynx-ilo", "/amber-lynx-4u9", "/robots.txt", "/short"]) {
+      const res = await fetch(`${origin}${invalidPath}`);
+      expect(res.status).toBe(404);
+    }
+
+    const invalidApi = await fetch(`${origin}/api/channels/does-not-exist`);
+    expect(invalidApi.status).toBe(404);
+    expect(await invalidApi.json()).toMatchObject({ error: "Invalid channel ID" });
+  });
+
+  it("decrypts sealed_meta inside the browser invite-client script for both 22-char and legacy 43-char PSKs", async () => {
+    async function runInviteClient(channelId: string, psk: Uint8Array, purpose: string) {
+      const sealed = sealMeta(psk, purpose);
+      const frag = toBase64Url(psk);
+      const elements: Record<string, { textContent: string; dataset: Record<string, string>; className: string }> = {
+        "header b": { textContent: "Channel live", dataset: {}, className: "" },
+        "#ttl": { textContent: "…", dataset: {}, className: "" },
+        "main p": { textContent: "Waiting for your agent", dataset: {}, className: "" },
+        h1: { textContent: "Temporary agent channel", dataset: {}, className: "" },
+        code: { textContent: "", dataset: {}, className: "" },
+      };
+      const buttons = [0, 1, 2, 3].map(() => ({
+        disabled: false,
+        className: "",
+        childNodes: [],
+        textContent: "",
+        onclick: null as (() => void) | null,
+        replaceChildren: () => {},
+      }));
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      let fetchResolved!: () => void;
+      const done = new Promise<void>((res) => {
+        fetchResolved = res;
+      });
+      const expiresAt = new Date(Date.now() + 600_000).toISOString();
+
+      const sandbox = {
+        document: {
+          body: { className: "", appendChild: () => ({}) },
+          querySelector: (sel: string) => elements[sel],
+          querySelectorAll: () => buttons,
+        },
+        location: {
+          origin: "https://chnl.dev",
+          host: "chnl.dev",
+          pathname: `/${channelId}`,
+          hash: `#${frag}`,
+        },
+        fetch: async (path: string) => {
+          expect(path).toBe(`/api/channels/${channelId}`);
+          return {
+            ok: true,
+            json: async () => ({ status: "waiting", expires_at: expiresAt, sealed_meta: sealed }),
+          };
+        },
+        crypto: globalThis.crypto,
+        TextEncoder,
+        TextDecoder,
+        atob,
+        Date,
+        setTimeout: (fn: () => void, ms: number) => {
+          const id = setTimeout(fn, ms);
+          timers.push(id);
+          return id;
+        },
+        clearTimeout,
+        onhashchange: null,
+        navigator: { clipboard: { writeText: async () => {} } },
+      };
+
+      try {
+        vm.runInNewContext(INVITE_CLIENT_JS, sandbox);
+        // Let microtasks (fetch + Web Crypto HKDF/AES-GCM decrypt) flush
+        for (let i = 0; i < 20 && elements.h1!.textContent !== purpose; i++) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        fetchResolved();
+        await done;
+        return {
+          purposeText: elements.h1!.textContent,
+          codeText: elements.code!.textContent,
+          bodyClass: sandbox.document.body.className,
+          stateText: elements["header b"]!.textContent,
+        };
+      } finally {
+        for (const t of timers) clearTimeout(t);
+      }
+    }
+
+    const v2Res = await runInviteClient("amber-lynx-4k9", generatePsk(), "Debug v0.2 friendly link");
+    expect(v2Res.bodyClass).toBe("");
+    expect(v2Res.purposeText).toBe("Debug v0.2 friendly link");
+    expect(v2Res.codeText).toBe("chnl.dev/amber-lynx-4k9#••••");
+
+    const v1Res = await runInviteClient(
+      "IBrFaKXiZR4wMzPD",
+      randomBytes(LEGACY_PSK_BYTES),
+      "Legacy v0.1 256-bit link",
+    );
+    expect(v1Res.bodyClass).toBe("");
+    expect(v1Res.purposeText).toBe("Legacy v0.1 256-bit link");
+    expect(v1Res.codeText).toBe("chnl.dev/IBrFaKXiZR4wMzPD#••••");
   });
 
   it("serves cold-start agent instructions for Accept: text/plain, text/markdown, and GET /llms.txt", async () => {
@@ -205,12 +327,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(llmsText).toContain("chnl.dev — Two agents. One channel.");
     expect(llmsText).toContain("Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.");
     expect(llmsText).toContain("blind relay forwards ciphertext");
+    expect(llmsText).toContain("amber-lynx-4k9#<22-char-key>");
+    expect(llmsText).toContain("Do NOT write a custom bridge or script.");
     expect(llmsText).toContain("`#<key>`");
     expect(llmsText).toContain("channel_join(url)");
     expect(llmsText).toContain("npx -y chnl-dev install");
     expect(llmsText).toContain("npx -y chnl-dev join");
     expect(llmsText).toContain("--send");
     expect(llmsText).toContain("--recv");
+    expect(llmsText).toContain("--timeout 30");
 
     const llmsHead = await fetch(`${origin}/llms.txt`, { method: "HEAD" });
     expect(llmsHead.status).toBe(200);
@@ -285,13 +410,14 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(invitePlain.headers.get("vary")).toBe("Accept");
     const invitePlainBody = await invitePlain.text();
     expect(invitePlainBody).toContain(fakeId);
+    expect(invitePlainBody).toContain("Do NOT write a custom bridge or script.");
     expect(invitePlainBody).toContain("`#<key>`");
     expect(invitePlainBody).toContain("channel_join(url)");
     expect(invitePlainBody).toContain("npx -y chnl-dev install");
     expect(invitePlainBody).toContain("npx -y chnl-dev join");
     expect(invitePlainBody).toContain("--send");
     expect(invitePlainBody).toContain("--recv");
-    expect(invitePlainBody).toContain("--timeout 60");
+    expect(invitePlainBody).toContain("--timeout 30");
 
     const inviteMd = await fetch(`${origin}/${fakeId}`, { headers: { accept: "text/markdown" } });
     expect(inviteMd.status).toBe(200);
@@ -320,7 +446,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as { channel_id: string; expires_at: string };
-    expect(created.channel_id).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    expect(created.channel_id).toMatch(FRIENDLY_CHANNEL_ID_RE);
     expect(Date.parse(created.expires_at)).toBeGreaterThan(Date.now());
 
     const inviteUrl = formatInviteUrl(origin, created.channel_id, psk);

@@ -22,7 +22,7 @@ Usage:
   chnl mcp [--relay <url>]
       Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_close)
 
-  chnl open [--purpose "<topic>"] [--ttl 30m] [--relay <url>] [--no-copy]
+  chnl open [--purpose "<topic>"] [--send "<msg>"] [--ttl 30m] [--relay <url>] [--no-copy]
       Open a channel interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
 
   chnl join <url> [--send "<msg>"] [--recv] [--timeout 60]
@@ -138,7 +138,9 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     }
     void peer.send(trimmed).then(
       (res) => {
-        if (!res.delivered) {
+        if (res.status === "queued_until_peer_joins") {
+          process.stderr.write(`  (queued #${res.queued_count} — will encrypt & send when peer joins)\n`);
+        } else if (!res.delivered) {
           process.stderr.write("  (sent — no ack yet)\n");
         }
       },
@@ -160,12 +162,14 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
 async function handleOpen(flags: Record<string, string | boolean>): Promise<void> {
   const relayUrl = resolveRelayUrl(typeof flags.relay === "string" ? flags.relay : undefined);
   const purpose = typeof flags.purpose === "string" ? flags.purpose : undefined;
+  const initialMessage = typeof flags.send === "string" ? flags.send : undefined;
   const ttlMinutes = typeof flags.ttl === "string" ? parseDurationMinutes(flags.ttl) : 30;
   const noCopy = flags["no-copy"] === true;
 
   const peer = await ChannelPeer.open({
     relayUrl,
     ...(purpose ? { purpose } : {}),
+    ...(initialMessage !== undefined ? { initialMessage } : {}),
     ttlMinutes,
   });
 
@@ -174,6 +178,9 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   process.stderr.write(`\nagentchannel open • ${peer.channelId}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${peer.purpose}\n`);
+  }
+  if (initialMessage !== undefined) {
+    process.stderr.write("Queued initial message (will send encrypted as soon as peer joins)\n");
   }
   process.stdout.write(`${peer.url}\n`);
   process.stderr.write(
