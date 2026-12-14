@@ -1,0 +1,281 @@
+name: Publish CLI to npm
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/cli/**"
+      - "packages/protocol/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/publish-npm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publish:
+    name: Publish CLI package to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Check npm registry for package version
+        id: version_check
+        run: |
+          node --input-type=module - <<'NODE'
+          import { spawnSync } from "node:child_process";
+          import { appendFileSync, readFileSync } from "node:fs";
+
+          const pkg = JSON.parse(readFileSync("packages/cli/package.json", "utf8"));
+          const name = typeof pkg.name === "string" ? pkg.name.trim() : "";
+          const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
+          if (!name || !version || /[\r\n]/.test(name) || /[\r\n]/.test(version)) {
+            throw new Error(`Invalid packages/cli/package.json name/version: ${JSON.stringify({ name, version })}`);
+          }
+
+          const outFile = process.env.GITHUB_OUTPUT;
+          const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+          const setOutput = (k, v) => appendFileSync(outFile, `${k}=${v}\n`, "utf8");
+          setOutput("name", name);
+          setOutput("version", version);
+
+          const spec = `${name}@${version}`;
+          const res = spawnSync("npm", ["view", spec, "version", "--json", "--registry", "https://registry.npmjs.org"], {
+            encoding: "utf8",
+          });
+
+          if (res.error) {
+            throw res.error;
+          }
+
+          const stdout = (res.stdout ?? "").trim();
+          const stderr = (res.stderr ?? "").trim();
+
+          if (res.status === 0) {
+            // npm 10 may exit 0 with empty stdout when the package exists but the requested version does not.
+            if (!stdout) {
+              console.log(`${spec} is not published yet (empty registry match); proceeding to publish.`);
+              setOutput("should_publish", "true");
+              process.exit(0);
+            }
+
+            let parsed;
+            try {
+              parsed = JSON.parse(stdout);
+            } catch (err) {
+              throw new Error(`Unexpected non-JSON npm view output for ${spec}: ${stdout}`);
+            }
+
+            const alreadyPublished =
+              parsed === version || (Array.isArray(parsed) && parsed.includes(version));
+            if (alreadyPublished) {
+              const msg = `${spec} already published; bump packages/cli/package.json version to publish`;
+              console.log(msg);
+              setOutput("should_publish", "false");
+              if (summaryFile) {
+                appendFileSync(summaryFile, `### npm publish skipped\n\n- ${msg}\n`, "utf8");
+              }
+              process.exit(0);
+            }
+
+            throw new Error(`Unexpected npm view result for ${spec}: ${stdout}`);
+          }
+
+          let errorCode = "";
+          if (stdout) {
+            try {
+              const parsed = JSON.parse(stdout);
+              if (typeof parsed?.error?.code === "string") {
+                errorCode = parsed.error.code;
+              }
+            } catch {
+              // Ignore non-JSON stdout and check stderr below.
+            }
+          }
+
+          const isNotFound = errorCode === "E404" || /\bcode E404\b/.test(stderr);
+          if (isNotFound) {
+            console.log(`${spec} is not published yet (E404); proceeding to publish.`);
+            setOutput("should_publish", "true");
+            process.exit(0);
+          }
+
+          console.error(`npm registry check failed for ${spec} (exit ${res.status}, code ${errorCode || "unknown"}).`);
+          if (stdout) console.error(stdout);
+          if (stderr) console.error(stderr);
+          process.exit(1);
+          NODE
+
+      - name: Install dependencies
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build protocol and CLI
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: |
+          pnpm --filter @agentchannel/protocol build
+          pnpm --dir packages/cli build
+
+      - name: Typecheck
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm typecheck
+
+      - name: Test
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm test
+
+      - name: Verify CLI tarball before publish
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          (cd packages/cli && npm pack --pack-destination "$TMP_DIR")
+          TMP_DIR="$TMP_DIR" node --input-type=module - <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { readdirSync, readFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const srcPkg = JSON.parse(readFileSync("packages/cli/package.json", "utf8"));
+          const tarballs = readdirSync(process.env.TMP_DIR).filter((f) => f.endsWith(".tgz"));
+          if (tarballs.length !== 1) {
+            throw new Error(`Expected exactly 1 CLI tarball, found ${tarballs.length}: ${tarballs.join(", ")}`);
+          }
+
+          const tarball = join(process.env.TMP_DIR, tarballs[0]);
+          const entries = new Set(
+            execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" }).trim().split("\n"),
+          );
+          for (const required of [
+            "package/package.json",
+            "package/README.md",
+            "package/LICENSE",
+            "package/dist/bin.js",
+            "package/dist/index.js",
+            "package/dist/index.d.ts",
+          ]) {
+            if (!entries.has(required)) {
+              throw new Error(`Packed CLI tarball missing required entry: ${required}`);
+            }
+          }
+
+          const packedPkg = JSON.parse(
+            execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+          );
+          if (packedPkg.name !== srcPkg.name || packedPkg.version !== srcPkg.version) {
+            throw new Error(
+              `Packed manifest mismatch: got ${packedPkg.name}@${packedPkg.version}, expected ${srcPkg.name}@${srcPkg.version}`,
+            );
+          }
+          if (packedPkg.publishConfig?.access !== "public") {
+            throw new Error(`Expected publishConfig.access="public", got ${JSON.stringify(packedPkg.publishConfig)}`);
+          }
+          for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+            const deps = packedPkg[field] ?? {};
+            for (const [dep, spec] of Object.entries(deps)) {
+              if (dep === "@agentchannel/protocol" || String(spec).includes("workspace:")) {
+                throw new Error(`Forbidden workspace runtime dependency in ${field}: ${dep}@${spec}`);
+              }
+            }
+          }
+
+          console.log(`Verified ${packedPkg.name}@${packedPkg.version} tarball (${tarballs[0]}, ${entries.size} entries).`);
+          NODE
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: |
+          set -euo pipefail
+          CURRENT_NPM="$(npm -v)"
+          if ! CURRENT_NPM="$CURRENT_NPM" node --input-type=module -e '
+            const [maj, min, pat] = process.env.CURRENT_NPM.split("-")[0].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            process.exit(ok ? 0 : 1);
+          '; then
+            echo "Upgrading npm from ${CURRENT_NPM} to npm@11 (>= 11.5.1 required for OIDC Trusted Publishing)..."
+            npm install -g npm@11
+          fi
+          echo "Using npm $(npm -v)"
+
+      - name: Publish to npm
+        if: steps.version_check.outputs.should_publish == 'true'
+        working-directory: packages/cli
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PKG_NAME: ${{ steps.version_check.outputs.name }}
+          PKG_VERSION: ${{ steps.version_check.outputs.version }}
+        run: |
+          set -euo pipefail
+          NPMRC_TMP=""
+          cleanup() {
+            if [ -n "$NPMRC_TMP" ]; then
+              rm -f "$NPMRC_TMP"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            NPMRC_TMP="$(mktemp)"
+            chmod 600 "$NPMRC_TMP"
+            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$NPMRC_TMP"
+            export NPM_CONFIG_USERCONFIG="$NPMRC_TMP"
+            export NODE_AUTH_TOKEN="$NPM_TOKEN"
+            AUTH_MODE="OIDC Trusted Publishing (with NPM_TOKEN fallback)"
+          else
+            unset NODE_AUTH_TOKEN || true
+            AUTH_MODE="OIDC Trusted Publishing"
+          fi
+
+          echo "Publishing ${PKG_NAME}@${PKG_VERSION} via ${AUTH_MODE}..."
+          if npm publish --access public --provenance; then
+            {
+              echo "### Published to npm"
+              echo ""
+              echo "- Package: \`${PKG_NAME}@${PKG_VERSION}\`"
+              echo "- Auth: ${AUTH_MODE} (with provenance)"
+              echo "- Commit: \`${GITHUB_SHA}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            if [ -z "${NPM_TOKEN:-}" ]; then
+              echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing (NPM_TOKEN is not set). Configure an npm Trusted Publisher for DanielKillenberger/chnl -> publish-npm.yml, or add an NPM_TOKEN repository secret."
+              {
+                echo "### npm publish failed (\`${PKG_NAME}@${PKG_VERSION}\`)"
+                echo ""
+                echo "\`NPM_TOKEN\` is not configured and OIDC Trusted Publishing did not succeed. Enable publishing with either option:"
+                echo ""
+                echo "1. **OIDC Trusted Publishing (recommended):** On npmjs.com -> package **Settings** -> **Trusted Publishers**, add GitHub Actions for \`DanielKillenberger/chnl\` with workflow \`publish-npm.yml\`. *(For a brand-new package name's first publish, npm requires an initial manual publish or \`NPM_TOKEN\` before Trusted Publishers can be attached.)*"
+                echo "2. **Access token fallback:** Add an npm Granular Access Token with publish permission as GitHub repository secret \`NPM_TOKEN\`."
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing and NPM_TOKEN fallback."
+              {
+                echo "### npm publish failed (\`${PKG_NAME}@${PKG_VERSION}\`)"
+                echo ""
+                echo "Publish failed (OIDC Trusted Publishing did not succeed and \`NPM_TOKEN\` fallback failed). Verify that \`NPM_TOKEN\` has publish permission for \`${PKG_NAME}\` and has not expired, or check your npm Trusted Publisher configuration."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi

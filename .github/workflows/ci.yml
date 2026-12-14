@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('push-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: Typecheck, Build, Test & CLI Pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test
+
+      - name: Verify CLI package tarball
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          (cd packages/cli && npm pack --pack-destination "$TMP_DIR")
+          TMP_DIR="$TMP_DIR" node --input-type=module - <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { readdirSync, readFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const srcPkg = JSON.parse(readFileSync("packages/cli/package.json", "utf8"));
+          const tarballs = readdirSync(process.env.TMP_DIR).filter((f) => f.endsWith(".tgz"));
+          if (tarballs.length !== 1) {
+            throw new Error(`Expected exactly 1 CLI tarball, found ${tarballs.length}: ${tarballs.join(", ")}`);
+          }
+
+          const tarball = join(process.env.TMP_DIR, tarballs[0]);
+          const entries = new Set(
+            execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" }).trim().split("\n"),
+          );
+          for (const required of [
+            "package/package.json",
+            "package/README.md",
+            "package/LICENSE",
+            "package/dist/bin.js",
+            "package/dist/index.js",
+            "package/dist/index.d.ts",
+          ]) {
+            if (!entries.has(required)) {
+              throw new Error(`Packed CLI tarball missing required entry: ${required}`);
+            }
+          }
+
+          const packedPkg = JSON.parse(
+            execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+          );
+          if (packedPkg.name !== srcPkg.name || packedPkg.version !== srcPkg.version) {
+            throw new Error(
+              `Packed manifest mismatch: got ${packedPkg.name}@${packedPkg.version}, expected ${srcPkg.name}@${srcPkg.version}`,
+            );
+          }
+          if (packedPkg.publishConfig?.access !== "public") {
+            throw new Error(`Expected publishConfig.access="public", got ${JSON.stringify(packedPkg.publishConfig)}`);
+          }
+          for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+            const deps = packedPkg[field] ?? {};
+            for (const [dep, spec] of Object.entries(deps)) {
+              if (dep === "@agentchannel/protocol" || String(spec).includes("workspace:")) {
+                throw new Error(`Forbidden workspace runtime dependency in ${field}: ${dep}@${spec}`);
+              }
+            }
+          }
+
+          console.log(`Verified ${packedPkg.name}@${packedPkg.version} tarball (${tarballs[0]}, ${entries.size} entries).`);
+          NODE

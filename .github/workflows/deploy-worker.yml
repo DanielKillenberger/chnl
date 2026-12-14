@@ -1,0 +1,115 @@
+name: Deploy Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/worker/**"
+      - "packages/protocol/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy chnl.dev Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check Cloudflare secrets
+        id: secrets
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          if [ "$HAS_CF_TOKEN" != "true" ]; then
+            MISSING+=("CLOUDFLARE_API_TOKEN")
+          fi
+          if [ "$HAS_CF_ACCOUNT_ID" != "true" ]; then
+            MISSING+=("CLOUDFLARE_ACCOUNT_ID")
+          fi
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            MISSING_LIST="$(printf '%s, ' "${MISSING[@]}" | sed 's/, $//')"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Cloudflare Worker deploy skipped"
+              echo ""
+              echo "Missing GitHub repository secret(s): \`${MISSING_LIST}\`."
+              echo ""
+              echo "Add both \`CLOUDFLARE_API_TOKEN\` (with Workers Scripts Edit + Workers Routes/Custom Domains permissions) and \`CLOUDFLARE_ACCOUNT_ID\` under **Settings -> Secrets and variables -> Actions** to enable automatic \`chnl.dev\` deploys."
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Cannot deploy Worker: missing required GitHub repository secret(s): ${MISSING_LIST}."
+              exit 1
+            fi
+
+            echo "::warning::Skipping chnl.dev Worker deploy on push: missing GitHub repository secret(s): ${MISSING_LIST}."
+            exit 0
+          fi
+
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.secrets.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        if: steps.secrets.outputs.configured == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        if: steps.secrets.outputs.configured == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.secrets.outputs.configured == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        if: steps.secrets.outputs.configured == 'true'
+        run: pnpm typecheck
+
+      - name: Build protocol and worker
+        if: steps.secrets.outputs.configured == 'true'
+        run: |
+          pnpm --filter @agentchannel/protocol build
+          pnpm --filter @agentchannel/worker build
+
+      - name: Test worker
+        if: steps.secrets.outputs.configured == 'true'
+        run: pnpm --filter @agentchannel/worker test
+
+      - name: Deploy Worker to chnl.dev
+        if: steps.secrets.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @agentchannel/worker exec wrangler deploy
+          {
+            echo "### Deployed Cloudflare Worker"
+            echo ""
+            echo "- Target: \`chnl.dev\` (\`agentchannel-relay\`)"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
