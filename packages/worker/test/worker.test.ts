@@ -4,6 +4,7 @@ import {
   generateChannelId,
   generatePsk,
   InitiatorHandshake,
+  isValidChannelId,
   LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
   randomBytes,
@@ -18,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
 import { INVITE_CLIENT_JS } from "../src/ui/invite-client.bundle.js";
+import { SEO_PAGE_PATHS } from "../src/ui/seo-pages.js";
 
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
@@ -226,7 +228,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(await apiRes.json()).toMatchObject({ status: "closed", error: "Channel not found or expired" });
     }
 
-    for (const invalidPath of ["/does-not-exist", "/amber-lynx-ilo", "/amber-lynx-4u9", "/robots.txt", "/short"]) {
+    for (const invalidPath of ["/does-not-exist", "/amber-lynx-ilo", "/amber-lynx-4u9", "/unknown.txt", "/short"]) {
       const res = await fetch(`${origin}${invalidPath}`);
       expect(res.status).toBe(404);
     }
@@ -234,6 +236,149 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const invalidApi = await fetch(`${origin}/api/channels/does-not-exist`);
     expect(invalidApi.status).toBe(404);
     expect(await invalidApi.json()).toMatchObject({ error: "Invalid channel ID" });
+  });
+
+  it("serves robots.txt, sitemap.xml, llms-full.txt, and static SEO pages with valid JSON-LD and strict CSP", async () => {
+    // robots.txt
+    const robotsRes = await fetch(`${origin}/robots.txt`);
+    expect(robotsRes.status).toBe(200);
+    expect(robotsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    const robotsTxt = await robotsRes.text();
+    for (const agent of [
+      "Googlebot",
+      "Bingbot",
+      "OAI-SearchBot",
+      "ChatGPT-User",
+      "Claude-SearchBot",
+      "Claude-User",
+      "ClaudeBot",
+      "PerplexityBot",
+      "GPTBot",
+      "*",
+    ]) {
+      expect(robotsTxt).toContain(`User-agent: ${agent}`);
+    }
+    expect(robotsTxt).toContain("Disallow: /api/");
+    expect(robotsTxt).toContain("Disallow: /ws/");
+    expect(robotsTxt).toContain("Sitemap: https://chnl.dev/sitemap.xml");
+
+    const robotsHead = await fetch(`${origin}/robots.txt`, { method: "HEAD" });
+    expect(robotsHead.status).toBe(200);
+    expect(await robotsHead.text()).toBe("");
+
+    // sitemap.xml
+    const sitemapRes = await fetch(`${origin}/sitemap.xml`);
+    expect(sitemapRes.status).toBe(200);
+    expect(sitemapRes.headers.get("content-type")).toBe("application/xml; charset=utf-8");
+    const sitemapXml = await sitemapRes.text();
+    expect(sitemapXml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(sitemapXml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+    expect(sitemapXml).toContain("<loc>https://chnl.dev/</loc>");
+    for (const path of SEO_PAGE_PATHS) {
+      expect(sitemapXml).toContain(`<loc>https://chnl.dev${path}</loc>`);
+    }
+    expect(sitemapXml).toContain("<lastmod>");
+    expect(sitemapXml).toContain("<priority>");
+
+    // llms-full.txt
+    const llmsFullRes = await fetch(`${origin}/llms-full.txt`);
+    expect(llmsFullRes.status).toBe(200);
+    expect(llmsFullRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    const llmsFull = await llmsFullRes.text();
+    for (const term of [
+      "X25519",
+      "ML-KEM-768",
+      "ChaCha20-Poly1305",
+      "channel_open",
+      "channel_join",
+      "channel_send",
+      "channel_recv",
+      "channel_close",
+      "Claude Code",
+      "Codex",
+      "Cursor",
+      "Antigravity",
+      "OpenClaw",
+      "npx -y chnl-dev install",
+      "chnl watch",
+    ]) {
+      expect(llmsFull).toContain(term);
+    }
+
+    // Homepage SEO metadata, canonical, JSON-LD, and footer links
+    const homeRes = await fetch(`${origin}/`);
+    expect(homeRes.status).toBe(200);
+    const homeHtml = await homeRes.text();
+    expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
+    expect(homeHtml).toContain('<link rel="canonical" href="https://chnl.dev/">');
+    expect(homeHtml).toMatch(/<meta name="description" content="[^"]{60,170}">/);
+    const homeLdMatch = homeHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    expect(homeLdMatch).not.toBeNull();
+    const homeLd = JSON.parse(homeLdMatch![1]!) as { "@context": string; "@graph": Array<{ "@type": string }> };
+    expect(homeLd["@context"]).toBe("https://schema.org");
+    expect(homeLd["@graph"].map((n) => n["@type"])).toContain("SoftwareApplication");
+    for (const path of SEO_PAGE_PATHS) {
+      expect(homeHtml).toContain(`href="${path}"`);
+    }
+
+    // All static SEO pages
+    for (const path of SEO_PAGE_PATHS) {
+      const slug = path.replace(/^\/+/, "");
+      expect(isValidChannelId(slug)).toBe(false);
+
+      const res = await fetch(`${origin}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+      expect(res.headers.get("x-frame-options")).toBe("DENY");
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("style-src 'sha256-");
+      expect(csp).toContain("img-src 'self'");
+      expect(csp).not.toContain("'unsafe-inline'");
+
+      const html = await res.text();
+      expect(Buffer.byteLength(html, "utf8")).toBeLessThan(16_384);
+      expect(html).toContain(`<link rel="canonical" href="https://chnl.dev${path}">`);
+      expect(html).toMatch(/<meta name="description" content="[^"]{60,200}">/);
+      expect(html).toContain(`<meta property="og:url" content="https://chnl.dev${path}">`);
+      expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
+      expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
+      expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
+
+      const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+      expect(ldMatch).not.toBeNull();
+      const ld = JSON.parse(ldMatch![1]!) as { "@context": string; "@graph": Array<{ "@type": string }> };
+      expect(ld["@context"]).toBe("https://schema.org");
+      const types = ld["@graph"].map((n) => n["@type"]);
+      expect(types).toContain("FAQPage");
+      expect(types.some((t) => t === "HowTo" || t === "TechArticle")).toBe(true);
+
+      const headRes = await fetch(`${origin}${path}`, { method: "HEAD" });
+      expect(headRes.status).toBe(200);
+      expect(await headRes.text()).toBe("");
+    }
+
+    // Static slugs do not collide with channel API routes
+    for (const staticSlug of ["how-it-works", "security", "robots.txt", "sitemap.xml", "llms-full.txt"]) {
+      expect(isValidChannelId(staticSlug)).toBe(false);
+      const apiRes = await fetch(`${origin}/api/channels/${staticSlug}`);
+      expect(apiRes.status).toBe(404);
+      expect(await apiRes.json()).toMatchObject({ error: "Invalid channel ID" });
+    }
+
+    // Ephemeral invite pages strictly enforce X-Robots-Tag: noindex, nofollow on HTML, text, and HEAD
+    const ephemeralId = generateChannelId();
+    for (const reqInit of [
+      {},
+      { headers: { accept: "text/plain" } },
+      { headers: { accept: "text/markdown" } },
+      { method: "HEAD" },
+    ]) {
+      const inviteRes = await fetch(`${origin}/${ephemeralId}`, reqInit);
+      expect(inviteRes.status).toBe(200);
+      expect(inviteRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    }
   });
 
   it("decrypts sealed_meta inside the browser invite-client script for both 22-char and legacy 43-char PSKs", async () => {
