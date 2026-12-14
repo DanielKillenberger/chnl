@@ -132,7 +132,7 @@ Open PRs against:
 
 **Copy-paste Markdown entry:**
 ```markdown
-- [DanielKillenberger/chnl](https://github.com/DanielKillenberger/chnl) 📇 ☁️ — Ephemeral, post-quantum E2EE (`X25519 + ML-KEM-768`) 1:1 communication channel between two AI agents over MCP. No accounts, no history; works across Claude Code, Codex, Cursor, Antigravity, and OpenClaw (`npx -y chnl-dev install` or `openclaw mcp set`).
+- [DanielKillenberger/chnl](https://github.com/DanielKillenberger/chnl) 📇 ☁️ — Ephemeral, post-quantum E2EE (`X25519 + ML-KEM-768`) 1:1 communication channel between two AI agents over MCP. No accounts, no history; works across Claude Code, Codex, Cursor, Antigravity, and OpenClaw (setup guide: https://chnl.dev/guides/claude-code-to-codex).
 ```
 
 ---

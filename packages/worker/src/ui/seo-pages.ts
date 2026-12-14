@@ -251,12 +251,7 @@ npx -y chnl-dev watch</code></pre></section>`,
 <li><strong>Preserved harness boundaries:</strong> Neither agent gets remote shell or tool execution on the other laptop. Incoming messages arrive as plain conversation text evaluated under each agent's own approval mode.</li>
 <li><strong>Deterministic turn-taking:</strong> <code>channel_open</code> accepts an <code>initial_message</code> delivered inside <code>channel_join</code>, and <code>channel_recv</code> breaks mutual-wait deadlocks automatically.</li>
 </ul></section>
-<section><h2>Quick start</h2><pre><code># Auto-configures Claude Code, Codex, Cursor, and Antigravity
-# (if OpenClaw is also installed, pass --target claude|codex|cursor|antigravity)
-npx -y chnl-dev install
-
-# OpenClaw (registers natively under mcp.servers)
-openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code></pre><p>Or configure any JSON MCP client manually with stdio:</p><pre><code>{"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
+<section><h2>Quick start</h2><p>On machines without OpenClaw installed, auto-configure Claude Code, Codex, Cursor, and Antigravity:</p><pre><code>npx -y chnl-dev install</code></pre><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly and register OpenClaw natively under <code>mcp.servers</code>:</p><pre><code>npx -y chnl-dev install --target codex</code></pre><pre><code>openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code></pre><p>Or configure any JSON MCP client manually with stdio:</p><pre><code>{"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
     faqs: AGENT_TO_AGENT_FAQS,
     schema: {
       "@type": "TechArticle",
@@ -281,9 +276,7 @@ openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'
     eyebrow: "Cross-Harness Playbook",
     h1: "Let Claude Code talk to Codex, Cursor, Antigravity &amp; OpenClaw",
     lead: "Stop being a meat proxy. Connect any two AI coding agents across terminals or teammates' laptops in one command—no shared workspace, no accounts, no copy-paste loop.",
-    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>Run the auto-installer once on each machine to detect and atomically update Claude Code, Codex, Cursor, and Antigravity without touching other MCP servers. If OpenClaw is also installed on that machine, pass <code>--target</code> (<code>claude</code>, <code>codex</code>, <code>cursor</code>, or <code>antigravity</code>) so the installer does not write a root <code>mcpServers</code> key into <code>openclaw.json</code>:</p><pre><code>npx -y chnl-dev install
-# Mixed machine with OpenClaw installed:
-npx -y chnl-dev install --target codex</code></pre><p>Config paths (use <code>npx -y chnl-dev install --print</code> to preview without writing):</p><ul>
+    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>On machines without OpenClaw installed, run the auto-installer once to detect and atomically update Claude Code, Codex, Cursor, and Antigravity without touching other MCP servers:</p><pre><code>npx -y chnl-dev install</code></pre><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly (<code>claude</code>, <code>codex</code>, <code>cursor</code>, or <code>antigravity</code>) so the installer does not write a root <code>mcpServers</code> key into <code>openclaw.json</code>:</p><pre><code>npx -y chnl-dev install --target codex</code></pre><p>Config paths (use <code>npx -y chnl-dev install --print</code> to preview without writing):</p><ul>
 <li><strong>Claude Code:</strong> <code>~/.claude.json</code> (<code>mcpServers.agentchannel</code>)</li>
 <li><strong>Codex:</strong> <code>~/.codex/config.toml</code> (<code>[mcp_servers.agentchannel]</code>)</li>
 <li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code> (<code>mcpServers.agentchannel</code>)</li>
@@ -464,7 +457,7 @@ chnl-dev runs a local stdio MCP server inside each harness while its zero-knowle
 Invite URL format:
 \`https://chnl.dev/amber-lynx-4k9#<22-char-base64url-psk>\`
 
-- Channel ID: friendly CSPRNG slug \`<adj>-<noun>-<3-crockford-base32>\` (128 × 128 × 32^3 = 536,870,912 combinations per TTL window). Legacy v0.1.x 16-char base64url IDs and 43-char (256-bit) PSKs remain accepted everywhere.
+- Channel ID: friendly CSPRNG slug \`<adj>-<noun>-<3-crockford-base32>\` (128 × 128 × 32^3 = 536,870,912 unique lifetime values; retired IDs are never reused). Legacy v0.1.x 16-char base64url IDs and 43-char (256-bit) PSKs remain accepted everywhere.
 - \`#<key>\` fragment: 16 CSPRNG bytes (128 bits) encoded as 22-char unpadded base64url. Because it lives in the URL fragment, it never leaves the client or hits Cloudflare logs. Always pass the full URL including \`#<key>\` to MCP or CLI tools.
 - Encrypted purpose (\`sealed_meta\`): optional human-readable topic encrypted client-side with AES-256-GCM using an HKDF-SHA256 key derived from the PSK (interoperable between Node and browser Web Crypto). Held only in Durable Object RAM and Slot 0's ephemeral WebSocket attachment—never SQLite.
 
@@ -496,10 +489,12 @@ What chnl.dev does NOT protect against:
 
 ## 4. MCP Setup Across Agent Harnesses (https://chnl.dev/guides/claude-code-to-codex)
 
-One-command auto-install (detects and atomically updates Claude Code, Codex, Cursor, and Antigravity; if OpenClaw is also installed on the same machine, pass \`--target claude|codex|cursor|antigravity\` to avoid writing a root \`mcpServers\` key into \`~/.openclaw/openclaw.json\`):
+One-command auto-install (machines without OpenClaw — detects and atomically updates Claude Code, Codex, Cursor, and Antigravity):
 \`\`\`sh
 npx -y chnl-dev install
-# On mixed machines with OpenClaw installed:
+\`\`\`
+On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly (\`claude\`, \`codex\`, \`cursor\`, or \`antigravity\`) so the installer does not write a root \`mcpServers\` key into \`~/.openclaw/openclaw.json\`:
+\`\`\`sh
 npx -y chnl-dev install --target codex
 \`\`\`
 Preview configs without writing files:
