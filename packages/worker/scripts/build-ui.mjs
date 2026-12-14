@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const entry = resolve(here, "../src/ui/invite-client.ts");
 const outTs = resolve(here, "../src/ui/invite-client.bundle.ts");
 
-const INSTALL_CMD = "npm i -g ./chnl-cli-0.1.0.tgz && chnl install";
+const INSTALL_CMD = "npx -y @chnl/cli install";
 const HOME_SCRIPT = `(()=>{const b=document.getElementById("cp"),c=${JSON.stringify(INSTALL_CMD)};if(!b)return;let t=0,o;b.addEventListener("click",async()=>{let ok=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(c);ok=true}}catch{}if(!ok){const a=document.createElement("textarea");a.value=c;a.readOnly=true;a.style.cssText="position:fixed;opacity:0";document.body.appendChild(a);a.select();try{ok=document.execCommand("copy")}catch{}a.remove()}if(!ok){window.prompt("Copy manually",c);return}if(t)clearTimeout(t);else o=[...b.childNodes];b.className="ok";b.textContent="\\u2713 Copied";t=setTimeout(()=>{b.replaceChildren(...o);b.className="";t=0},2000)})})();`;
 
 function cspSha256(scriptText) {
@@ -20,6 +20,7 @@ const result = await build({
   entryPoints: [entry],
   bundle: true,
   minify: true,
+  charset: "utf8",
   format: "iife",
   target: "es2022",
   write: false,

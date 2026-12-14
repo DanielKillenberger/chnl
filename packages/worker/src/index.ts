@@ -10,7 +10,10 @@ import {
   HOME_SCRIPT_HASH,
   INVITE_SCRIPT_HASH,
   renderHomePage,
+  renderHomeText,
   renderInvitePage,
+  renderInviteText,
+  renderLlmsTxt,
   renderNotFoundPage,
 } from "./ui/pages.js";
 
@@ -35,8 +38,62 @@ const BASE_HTML_HEADERS: Record<string, string> = {
   "x-frame-options": "DENY",
 };
 
-function htmlHeaders(csp: string): Record<string, string> {
-  return { ...BASE_HTML_HEADERS, "content-security-policy": csp };
+function htmlHeaders(csp: string, varyAccept = false): Record<string, string> {
+  return {
+    ...BASE_HTML_HEADERS,
+    "content-security-policy": csp,
+    ...(varyAccept ? { vary: "Accept" } : {}),
+  };
+}
+
+function textHeaders(mediaType: "text/plain" | "text/markdown", varyAccept = true): Record<string, string> {
+  return {
+    "content-type": `${mediaType}; charset=utf-8`,
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    ...(varyAccept ? { vary: "Accept" } : {}),
+  };
+}
+
+function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/plain" | null {
+  if (!accept) return null;
+  let htmlQ = 0;
+  let textType: "text/markdown" | "text/plain" | null = null;
+  let textQ = 0;
+
+  for (const rawPart of accept.split(",")) {
+    const parts = rawPart.trim().split(";");
+    const media = parts[0]?.trim().toLowerCase();
+    if (!media) continue;
+
+    let q = 1;
+    let valid = true;
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i]!.trim();
+      const eq = param.indexOf("=");
+      if (eq === -1) continue;
+      if (param.slice(0, eq).trim().toLowerCase() !== "q") continue;
+      const val = param.slice(eq + 1).trim();
+      if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) {
+        valid = false;
+        break;
+      }
+      q = Number(val);
+    }
+    if (!valid || q <= 0) continue;
+
+    if (media === "text/html") {
+      if (q > htmlQ) htmlQ = q;
+    } else if (media === "text/markdown" || media === "text/plain") {
+      if (q > textQ) {
+        textQ = q;
+        textType = media;
+      }
+    }
+  }
+
+  return textType && textQ > htmlQ ? textType : null;
 }
 
 const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
@@ -188,10 +245,28 @@ export default {
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
     }
 
+    if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "HEAD" ? null : renderLlmsTxt(), {
+        status: 200,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "public, max-age=300",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
+      const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (textType) {
+        return new Response(request.method === "HEAD" ? null : renderHomeText(), {
+          status: 200,
+          headers: textHeaders(textType, true),
+        });
+      }
       return new Response(request.method === "HEAD" ? null : renderHomePage(), {
         status: 200,
-        headers: htmlHeaders(HOME_CSP),
+        headers: htmlHeaders(HOME_CSP, true),
       });
     }
 
@@ -230,9 +305,17 @@ export default {
 
     const inviteMatch = /^\/([A-Za-z0-9_-]{16})$/.exec(pathname);
     if (inviteMatch && (request.method === "GET" || request.method === "HEAD")) {
-      return new Response(request.method === "HEAD" ? null : renderInvitePage(), {
+      const channelId = inviteMatch[1]!;
+      const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (textType) {
+        return new Response(request.method === "HEAD" ? null : renderInviteText(channelId, url.origin), {
+          status: 200,
+          headers: textHeaders(textType, true),
+        });
+      }
+      return new Response(request.method === "HEAD" ? null : renderInvitePage(channelId), {
         status: 200,
-        headers: htmlHeaders(INVITE_CSP),
+        headers: htmlHeaders(INVITE_CSP, true),
       });
     }
 

@@ -9,8 +9,15 @@ interface ChannelStatus {
 }
 
 const d = document;
-const INSTALL_CMD = "npm i -g ./chnl-cli-0.1.0.tgz && chnl install";
-const MCP_CONFIG = '{"mcpServers":{"agentchannel":{"command":"chnl","args":["mcp"]}}}';
+const NPX = "npx -y @chnl/cli";
+const INSTALL_CMD = `${NPX} install`;
+const MCP_CONFIG = '{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}';
+const now = Date.now;
+const setT = setTimeout;
+const clrT = clearTimeout;
+const set = (el: Element, t: string) => {
+  el.textContent = t;
+};
 
 function fromB64Url(s: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) throw 0;
@@ -22,15 +29,17 @@ async function unsealPurpose(psk: Uint8Array, sealed: string): Promise<string> {
   if (raw.length < 30) throw 0;
   const tag = new TextEncoder().encode("ac-v1-meta");
   const cs = crypto.subtle;
-  const baseKey = await cs.importKey("raw", psk, "HKDF", false, ["deriveKey"]);
+  const HKDF = "HKDF";
+  const AES = "AES-GCM";
+  const baseKey = await cs.importKey("raw", psk, HKDF, false, ["deriveKey"]);
   const aesKey = await cs.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: tag },
+    { name: HKDF, hash: "SHA-256", salt: new Uint8Array(), info: tag },
     baseKey,
-    { name: "AES-GCM", length: 256 },
+    { name: AES, length: 256 },
     false,
     ["decrypt"],
   );
-  const pt = await cs.decrypt({ name: "AES-GCM", iv: raw.subarray(0, 12), additionalData: tag }, aesKey, raw.subarray(12));
+  const pt = await cs.decrypt({ name: AES, iv: raw.subarray(0, 12), additionalData: tag }, aesKey, raw.subarray(12));
   const obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(pt)) as { p?: unknown };
   const p = typeof obj.p === "string" ? obj.p.trim() : "";
   if (!p) throw 0;
@@ -56,11 +65,11 @@ async function init(): Promise<void> {
 
   const end = (reason: string, sub?: string) => {
     ended = true;
-    clearTimeout(tickTimer);
+    clrT(tickTimer);
     d.body.className = "ended";
-    stateEl.textContent = reason;
-    statusEl.textContent = sub ?? "Invite unavailable.";
-    purposeEl.textContent = "Ask for a fresh link";
+    set(stateEl, reason);
+    set(statusEl, sub ?? "Invite unavailable.");
+    set(purposeEl, "Ask for a fresh link");
   };
 
   let psk: Uint8Array | null = null;
@@ -75,16 +84,16 @@ async function init(): Promise<void> {
 
   // Strictly rebuild canonical invite URL from validated origin, channelId, and fragment.
   const url = `${l.origin}/${channelId}#${frag}`;
-  const cli = `chnl join '${url}'`;
+  const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP? ${INSTALL_CMD} or TTY: ${cli}`,
+    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP yet? Run: ${INSTALL_CMD} — or CLI: ${cli}`,
     cli,
     MCP_CONFIG,
     url,
   ];
 
-  q<HTMLElement>("code").textContent = `${l.host}/${channelId.slice(0, 10)}…#••••`;
+  set(q("code"), `${l.host}/${channelId.slice(0, 10)}…#••••`);
 
   const copyText = async (text: string): Promise<boolean> => {
     try {
@@ -108,15 +117,15 @@ async function init(): Promise<void> {
   };
 
   const flash = async (btn: HTMLButtonElement, text: string) => {
-    if (ended || btn.disabled || (expiresMs !== null && Date.now() >= expiresMs)) return;
+    if (ended || btn.disabled || (expiresMs !== null && now() >= expiresMs)) return;
     if (!(await copyText(text)) || ended) return;
     restore?.();
     const original = [...btn.childNodes];
     btn.className = "ok";
-    btn.textContent = btn === btns[0] ? "✓ Paste into your agent" : "✓ Copied";
-    const t = setTimeout(() => restore?.(), 2000);
+    set(btn, btn === btns[0] ? "✓ Paste into your agent" : "✓ Copied");
+    const t = setT(() => restore?.(), 2000);
     restore = () => {
-      clearTimeout(t);
+      clrT(t);
       btn.replaceChildren(...original);
       btn.className = "";
       restore = null;
@@ -133,12 +142,12 @@ async function init(): Promise<void> {
 
   const tick = () => {
     if (ended || expiresMs === null) return;
-    const s = Math.ceil((expiresMs - Date.now()) / 1000);
+    const s = Math.ceil((expiresMs - now()) / 1000);
     if (s <= 0) return end("Channel expired");
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    ttlEl.textContent = h > 0 ? `${h}h ${m}m left` : `${m}:${String(s % 60).padStart(2, "0")} left`;
-    tickTimer = setTimeout(tick, 1000);
+    const h = (s / 3600) | 0;
+    const m = ((s % 3600) / 60) | 0;
+    set(ttlEl, h > 0 ? `${h}h ${m}m left` : `${m}:${String(s % 60).padStart(2, "0")} left`);
+    tickTimer = setT(tick, 1000);
   };
 
   try {
@@ -150,18 +159,15 @@ async function init(): Promise<void> {
     expiresMs = data.expires_at ? Date.parse(data.expires_at) : null;
 
     if (!res.ok || data.status === "closed") return end("Channel closed");
-    if (expiresMs !== null && !(expiresMs > Date.now())) return end("Channel expired");
+    if (expiresMs !== null && !(expiresMs > now())) return end("Channel expired");
 
     if (data.status === "active") {
-      stateEl.textContent = "Channel full";
+      set(stateEl, "Channel full");
       stateEl.dataset.f = "1";
-      statusEl.textContent = "2 agents already connected.";
+      set(statusEl, "2 agents already connected.");
       btns.forEach((b) => {
         b.disabled = true;
       });
-    } else {
-      stateEl.textContent = "Channel live";
-      statusEl.textContent = "Waiting for your agent";
     }
 
     tick();
@@ -169,18 +175,18 @@ async function init(): Promise<void> {
     if (data.sealed_meta && crypto.subtle) {
       try {
         const purpose = await unsealPurpose(psk, data.sealed_meta);
-        if (!ended) purposeEl.textContent = purpose;
+        if (!ended) set(purposeEl, purpose);
       } catch {
         if (!ended) {
-          stateEl.textContent = "Key mismatch";
-          statusEl.textContent = "Could not decrypt — #key may be wrong.";
+          set(stateEl, "Key mismatch");
+          set(statusEl, "Could not decrypt — #key may be wrong.");
         }
       }
     }
   } catch {
     if (ended) return;
-    ttlEl.textContent = "Offline";
-    statusEl.textContent = "Relay unreachable — copy still works.";
+    set(ttlEl, "Offline");
+    set(statusEl, "Relay unreachable — copy still works.");
   }
 }
 

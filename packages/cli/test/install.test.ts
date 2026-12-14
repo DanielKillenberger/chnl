@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseDurationMinutes, runInstall } from "../src/index.js";
+import { parseDurationMinutes, resolveMcpInvocation, runInstall } from "../src/index.js";
 
 describe("CLI install and config helpers", () => {
   const dirs: string[] = [];
@@ -83,5 +84,93 @@ describe("CLI install and config helpers", () => {
 
     runInstall({ homeDir: home, target: "claude" });
     expect(statSync(join(home, ".claude.json")).mode & 0o777).toBe(0o600);
+  });
+
+  it("resolves npx vs global vs local MCP invocations cleanly", () => {
+    expect(
+      resolveMcpInvocation({}, { moduleDir: "/tmp/local/dist", env: { npm_command: "exec" }, hasLocalBin: true }),
+    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/home/u/.npm/_npx/abc123/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+      ),
+    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/home/u/.cache/pnpm/dlx/xyz/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+      ),
+    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/usr/local/lib/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+      ),
+    ).toEqual({ command: "chnl", args: ["mcp"] });
+
+    expect(
+      resolveMcpInvocation({}, { moduleDir: "/repo/packages/cli/dist", env: {}, hasLocalBin: true }),
+    ).toEqual({ command: process.execPath, args: ["/repo/packages/cli/dist/bin.js", "mcp"] });
+
+    // End-to-end runInstall --print under npx env
+    const prevNpmCmd = process.env.npm_command;
+    process.env.npm_command = "exec";
+    try {
+      const res = runInstall({ printOnly: true, homeDir: makeTempHome() });
+      expect(res.output).toContain('"command": "npx"');
+      expect(res.output).toContain('"@chnl/cli"');
+    } finally {
+      if (prevNpmCmd === undefined) {
+        delete process.env.npm_command;
+      } else {
+        process.env.npm_command = prevNpmCmd;
+      }
+    }
+  });
+
+  it("packs @chnl/cli for public npm publish with dist, README, LICENSE, and zero workspace:* runtime deps", () => {
+    const cliDir = resolve(import.meta.dirname, "..");
+    const outDir = makeTempHome();
+    execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
+
+    const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
+    const tarball = join(outDir, `chnl-cli-${pkgJson.version}.tgz`);
+    const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
+      .trim()
+      .split("\n");
+
+    expect(entries).toContain("package/package.json");
+    expect(entries).toContain("package/README.md");
+    expect(entries).toContain("package/LICENSE");
+    expect(entries).toContain("package/dist/bin.js");
+    expect(entries).toContain("package/dist/index.js");
+    expect(entries).toContain("package/dist/index.d.ts");
+
+    const packedPkg = JSON.parse(
+      execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+    ) as {
+      name: string;
+      publishConfig?: { access?: string };
+      files?: string[];
+      keywords?: string[];
+      bin?: Record<string, string>;
+      dependencies?: Record<string, string>;
+    };
+
+    expect(packedPkg.name).toBe("@chnl/cli");
+    expect(packedPkg.publishConfig?.access).toBe("public");
+    expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
+    expect(packedPkg.keywords?.length).toBeGreaterThan(0);
+    expect(packedPkg.bin).toEqual({ chnl: "./dist/bin.js", agentchannel: "./dist/bin.js" });
+
+    const runtimeDeps = packedPkg.dependencies ?? {};
+    expect(Object.keys(runtimeDeps)).not.toContain("@agentchannel/protocol");
+    for (const versionSpec of Object.values(runtimeDeps)) {
+      expect(versionSpec).not.toContain("workspace:");
+    }
   });
 });

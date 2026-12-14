@@ -21,6 +21,7 @@ export {
 } from "./config.js";
 export {
   detectHarnesses,
+  resolveMcpInvocation,
   runInstall,
   type HarnessTarget,
   type InstallOptions,

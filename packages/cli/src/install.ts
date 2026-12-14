@@ -26,15 +26,37 @@ export interface InstallResult {
   readonly output: string;
 }
 
-function resolveMcpInvocation(options: InstallOptions): { command: string; args: string[] } {
+const EPHEMERAL_EXEC_PATH_RE = /(?:^|\/)(?:_npx|dlx|bunx-[^/]+)(?:\/|$)|\/pnpm\/dlx\//;
+const GLOBAL_PKG_PATH_RE = /\/node_modules\/@chnl\/cli(?:\/|$)/;
+
+export function resolveMcpInvocation(
+  options: InstallOptions = {},
+  runtime?: { moduleDir?: string; env?: NodeJS.ProcessEnv; hasLocalBin?: boolean },
+): { command: string; args: string[] } {
   if (options.command) {
     return { command: options.command, args: options.args ?? ["mcp"] };
   }
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidateBin = resolve(here, "bin.js");
-  if (existsSync(candidateBin)) {
+  const env = runtime?.env ?? process.env;
+  const rawDir = runtime?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const normalizedDir = rawDir.replace(/\\/g, "/");
+
+  if (
+    env.npm_command === "exec" ||
+    env.npm_lifecycle_event === "npx" ||
+    EPHEMERAL_EXEC_PATH_RE.test(normalizedDir)
+  ) {
+    return { command: "npx", args: ["-y", "@chnl/cli", "mcp"] };
+  }
+
+  if (GLOBAL_PKG_PATH_RE.test(normalizedDir)) {
+    return { command: "chnl", args: ["mcp"] };
+  }
+
+  const candidateBin = resolve(rawDir, "bin.js");
+  if (runtime?.hasLocalBin ?? existsSync(candidateBin)) {
     return { command: process.execPath, args: [candidateBin, "mcp"] };
   }
+
   return { command: "chnl", args: ["mcp"] };
 }
 
