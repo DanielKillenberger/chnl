@@ -14,7 +14,7 @@ import { ProtocolError } from "./errors.js";
 import { PSK_BYTES } from "./url.js";
 
 export const MAX_PURPOSE_BYTES = 512;
-export const MAX_SEALED_META_CHARS = 2048;
+export const MAX_SEALED_META_CHARS = 1500;
 
 const META_INFO = utf8Encode("ac-v1-meta");
 const META_AAD = utf8Encode("ac-v1-meta");

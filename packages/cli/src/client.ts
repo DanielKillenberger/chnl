@@ -103,6 +103,7 @@ export class ChannelPeer extends EventEmitter {
   private ws: WebSocket;
   private psk: Uint8Array | null;
   private initiatorHs: InitiatorHandshake | null = null;
+  private pendingClientHello: Uint8Array | null = null;
   private responderHs: ResponderHandshake | null = null;
   private responderStage: "await_hello" | "await_ready" | "done" = "await_hello";
   private session: ChannelSession | null = null;
@@ -127,6 +128,7 @@ export class ChannelPeer extends EventEmitter {
     ws: WebSocket;
     psk: Uint8Array;
     initiatorHs?: InitiatorHandshake;
+    pendingClientHello?: Uint8Array;
     responderHs?: ResponderHandshake;
   }) {
     super();
@@ -139,6 +141,7 @@ export class ChannelPeer extends EventEmitter {
     this.ws = params.ws;
     this.psk = params.psk;
     this.initiatorHs = params.initiatorHs ?? null;
+    this.pendingClientHello = params.pendingClientHello ?? null;
     this.responderHs = params.responderHs ?? null;
 
     this.connectedPromise = new Promise<void>((resolve, reject) => {
@@ -209,9 +212,11 @@ export class ChannelPeer extends EventEmitter {
       ws,
       psk,
       initiatorHs,
+      pendingClientHello: clientHello,
     });
 
-    ws.send(clientHello, { binary: true });
+    // Hold ClientHello locally until the relay signals that Slot 1 has attached (0x00),
+    // allowing the Durable Object to hibernate with zero handshake bytes stored on Cloudflare.
     return peer;
   }
 
@@ -482,8 +487,15 @@ export class ChannelPeer extends EventEmitter {
     try {
       if (this.state === "waiting") {
         if (this.role === "initiator" && this.initiatorHs) {
+          if (frame.length === 1 && frame[0] === 0x00 && this.pendingClientHello) {
+            const hello = this.pendingClientHello;
+            this.pendingClientHello = null;
+            this.ws.send(hello, { binary: true });
+            return;
+          }
           const { readyFrame, session } = this.initiatorHs.processServerHello(frame);
           this.initiatorHs = null;
+          this.pendingClientHello = null;
           this.session = session;
           zeroBytes(this.psk);
           this.psk = null;
@@ -591,6 +603,8 @@ export class ChannelPeer extends EventEmitter {
 
     this.initiatorHs?.destroy();
     this.initiatorHs = null;
+    zeroBytes(this.pendingClientHello);
+    this.pendingClientHello = null;
     this.responderHs?.destroy();
     this.responderHs = null;
     this.session?.close();

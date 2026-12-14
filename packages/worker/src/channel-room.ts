@@ -5,9 +5,11 @@ export type ChannelStatus = "uninitialized" | "waiting" | "active" | "closed";
 export const DEFAULT_TTL_SECONDS = 1800;
 export const MIN_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 86400;
-export const MAX_SEALED_META_CHARS = 2048;
+export const MAX_SEALED_META_CHARS = 1500;
 export const MAX_HANDSHAKE_BUFFER_BYTES = 8 * 1024;
 export const MAX_RELAY_FRAME_BYTES = 900 * 1024;
+
+export const FRAME_PEER_JOINED = 0x00;
 
 export const WS_CLOSE_BINARY_ONLY = 4003;
 export const WS_CLOSE_NOT_FOUND = 4004;
@@ -16,8 +18,6 @@ export const WS_CLOSE_CHANNEL_FULL = 4009;
 export const WS_CLOSE_CHANNEL_CLOSED = 4010;
 
 const KEY_META = "meta";
-const KEY_SEALED_META = "sealed_meta";
-const KEY_PENDING_HELLO = "pending_hello";
 
 interface InitRequestBody {
   ttl_seconds: number;
@@ -32,6 +32,7 @@ interface ChannelMetaRecord {
 
 interface SocketAttachment {
   slot: 0 | 1;
+  sm?: string;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -56,10 +57,16 @@ function safeCloseSocket(ws: WebSocket | null, code: number, reason: string): vo
 }
 
 export class ChannelRoom extends DurableObject<unknown> {
-  // Cached in memory while awake; hydrated from DO state on hibernation wake.
-  // Chat/data frames are NEVER persisted — relayed directly between hibernatable WebSockets.
+  // Pure relay-generated lifecycle metadata (status, expiresAt, slot flags) is stored in
+  // KEY_META so hibernation and retired-ID checks survive wakeups.
+  // ZERO peer-supplied bytes (messages, ClientHello, or sealed_meta) are ever written to SQLite:
+  // - Chat/data frames are forwarded directly between hibernatable WebSockets.
+  // - pendingHello lives strictly in V8 RAM and is zeroed on forward/close.
+  // - sealedMeta lives in V8 RAM and (while Slot 0 is connected) on Slot 0's ephemeral
+  //   WebSocket attachment so it survives hibernation and vanishes when Slot 0 closes.
   private meta: ChannelMetaRecord | null | undefined = undefined;
-  private sealedMeta: string | null | undefined = undefined;
+  private sealedMeta: string | null = null;
+  private pendingHello: Uint8Array | null = null;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -86,68 +93,67 @@ export class ChannelRoom extends DurableObject<unknown> {
       return;
     }
     if (Date.now() >= meta.expiresAt) {
-      await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "ttl_expired", true);
+      await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "ttl_expired");
       return;
     }
 
     if (typeof message === "string") {
-      await this.teardown(WS_CLOSE_BINARY_ONLY, "binary_frames_only", false);
+      await this.teardown(WS_CLOSE_BINARY_ONLY, "binary_frames_only");
       return;
     }
 
     const bytes = new Uint8Array(message);
     if (bytes.byteLength === 0 || bytes.byteLength > MAX_RELAY_FRAME_BYTES) {
-      await this.teardown(1009, "frame_too_large", false);
+      await this.teardown(1009, "frame_too_large");
       return;
     }
 
     const attachment = ws.deserializeAttachment() as SocketAttachment | null;
     if (!attachment || (attachment.slot !== 0 && attachment.slot !== 1)) {
-      await this.teardown(1011, "invalid_slot", false);
+      await this.teardown(1011, "invalid_slot");
       return;
     }
 
     const otherSlot: 0 | 1 = attachment.slot === 0 ? 1 : 0;
-    const peers = this.ctx.getWebSockets(`slot:${otherSlot}`);
-    const peer = peers[0] ?? null;
+    const peer = this.ctx.getWebSockets(`slot:${otherSlot}`)[0] ?? null;
 
     if (peer) {
       try {
         peer.send(bytes);
       } catch {
-        await this.teardown(1011, "peer_send_failed", false);
+        await this.teardown(1011, "peer_send_failed");
       }
       return;
     }
 
-    // One-shot bounded handshake buffer when Slot 0 sends ClientHello before Slot 1 attaches.
+    // RAM-only one-shot bounded handshake buffer if Slot 0 sends ClientHello eagerly
+    // before Slot 1 attaches (never written to SQLite).
     if (attachment.slot === 0 && !meta.everAttached[1]) {
-      const existingHello = await this.ctx.storage.get<ArrayBuffer>(KEY_PENDING_HELLO);
-      if (existingHello !== undefined) {
-        await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "handshake_buffer_full", false);
+      if (this.pendingHello !== null) {
+        await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "handshake_buffer_full");
         return;
       }
       if (bytes.byteLength > MAX_HANDSHAKE_BUFFER_BYTES) {
-        await this.teardown(1009, "handshake_frame_too_large", false);
+        await this.teardown(1009, "handshake_frame_too_large");
         return;
       }
-      await this.ctx.storage.put(KEY_PENDING_HELLO, message.slice(0));
+      this.pendingHello = new Uint8Array(bytes);
       return;
     }
 
-    await this.teardown(1000, "peer_disconnected", false);
+    await this.teardown(1000, "peer_disconnected");
   }
 
   override async webSocketClose(): Promise<void> {
-    await this.teardown(1000, "peer_disconnected", false);
+    await this.teardown(1000, "peer_disconnected");
   }
 
   override async webSocketError(): Promise<void> {
-    await this.teardown(1011, "peer_error", false);
+    await this.teardown(1011, "peer_error");
   }
 
   override async alarm(): Promise<void> {
-    await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "ttl_expired", true);
+    await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "ttl_expired");
   }
 
   private async loadMeta(): Promise<ChannelMetaRecord | null> {
@@ -159,13 +165,16 @@ export class ChannelRoom extends DurableObject<unknown> {
     return this.meta;
   }
 
-  private async loadSealedMeta(): Promise<string | null> {
-    if (this.sealedMeta !== undefined) {
+  private getEphemeralSealedMeta(): string | null {
+    if (this.sealedMeta) {
       return this.sealedMeta;
     }
-    const stored = await this.ctx.storage.get<string>(KEY_SEALED_META);
-    this.sealedMeta = stored ?? null;
-    return this.sealedMeta;
+    const slot0 = this.ctx.getWebSockets("slot:0")[0];
+    if (!slot0) {
+      return null;
+    }
+    const att = slot0.deserializeAttachment() as SocketAttachment | null;
+    return typeof att?.sm === "string" && att.sm.length > 0 ? att.sm : null;
   }
 
   private async saveMeta(record: ChannelMetaRecord): Promise<void> {
@@ -180,7 +189,7 @@ export class ChannelRoom extends DurableObject<unknown> {
       (meta.status === "waiting" || meta.status === "active") &&
       Date.now() >= meta.expiresAt
     ) {
-      await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "ttl_expired", true);
+      await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "ttl_expired");
       return this.meta ?? null;
     }
     return meta;
@@ -232,11 +241,9 @@ export class ChannelRoom extends DurableObject<unknown> {
       everAttached: [false, false],
     };
 
+    // Only relay-generated lifecycle metadata touches DO storage (zero peer bytes).
     await this.saveMeta(record);
     this.sealedMeta = sealedMeta;
-    if (sealedMeta) {
-      await this.ctx.storage.put(KEY_SEALED_META, sealedMeta);
-    }
     await this.ctx.storage.setAlarm(expiresAt);
 
     return jsonResponse(
@@ -259,7 +266,7 @@ export class ChannelRoom extends DurableObject<unknown> {
         expires_at: new Date(meta.expiresAt).toISOString(),
       });
     }
-    const sealedMeta = await this.loadSealedMeta();
+    const sealedMeta = this.getEphemeralSealedMeta();
     return jsonResponse({
       status: meta.status,
       expires_at: new Date(meta.expiresAt).toISOString(),
@@ -310,17 +317,33 @@ export class ChannelRoom extends DurableObject<unknown> {
     }
 
     this.ctx.acceptWebSocket(server, [`slot:${slot}`]);
-    server.serializeAttachment({ slot } satisfies SocketAttachment);
+    const attachment: SocketAttachment =
+      slot === 0 && this.sealedMeta ? { slot, sm: this.sealedMeta } : { slot };
+    server.serializeAttachment(attachment);
 
     if (slot === 1) {
-      const pendingHello = await this.ctx.storage.get<ArrayBuffer>(KEY_PENDING_HELLO);
-      if (pendingHello !== undefined) {
-        await this.ctx.storage.delete(KEY_PENDING_HELLO);
+      if (this.pendingHello !== null) {
+        const hello = this.pendingHello;
+        this.pendingHello = null;
         try {
-          server.send(pendingHello);
+          server.send(hello);
         } catch {
-          await this.teardown(1011, "forward_failed", false);
+          hello.fill(0);
+          await this.teardown(1011, "forward_failed");
           return new Response(null, { status: 101, webSocket: client });
+        }
+        hello.fill(0);
+      } else {
+        // Notify Slot 0 that Slot 1 is attached so initiator can send ClientHello now
+        // (supports hibernation while waiting with zero handshake bytes stored on Cloudflare).
+        const slot0 = this.ctx.getWebSockets("slot:0")[0];
+        if (slot0) {
+          try {
+            slot0.send(new Uint8Array([FRAME_PEER_JOINED]));
+          } catch {
+            await this.teardown(1011, "notify_failed");
+            return new Response(null, { status: 101, webSocket: client });
+          }
         }
       }
     }
@@ -328,29 +351,31 @@ export class ChannelRoom extends DurableObject<unknown> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private async teardown(code: number, reason: string, wipeAll: boolean): Promise<void> {
+  private async teardown(code: number, reason: string): Promise<void> {
     const meta = await this.loadMeta();
+
+    if (this.pendingHello) {
+      this.pendingHello.fill(0);
+      this.pendingHello = null;
+    }
+    this.sealedMeta = null;
 
     for (const ws of this.ctx.getWebSockets()) {
       safeCloseSocket(ws, code, reason);
     }
 
-    this.sealedMeta = null;
-
-    if (wipeAll) {
-      // TTL expired: wipe all DO SQLite state completely so zero data remains.
-      this.meta = null;
-      await this.ctx.storage.deleteAll();
-      return;
+    try {
+      await this.ctx.storage.deleteAlarm();
+    } catch {
+      // Ignore if no alarm was scheduled.
     }
 
     if (!meta || meta.status === "closed") {
       return;
     }
 
-    // Channel closed before TTL: immediately shred sealed_meta and any buffered hello,
-    // keeping only a minimal closed marker until the scheduled TTL alarm runs deleteAll().
-    await this.ctx.storage.delete([KEY_SEALED_META, KEY_PENDING_HELLO]);
+    // Retain ONLY the minimal retired-ID status marker so a closed or expired channel ID
+    // can never be re-initialized. Zero peer-supplied data exists in storage.
     await this.saveMeta({
       ...meta,
       status: "closed",
