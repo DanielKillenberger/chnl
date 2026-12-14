@@ -95,6 +95,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeRes.status).toBe(200);
     expect(homeRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(homeRes.headers.get("vary")).toBe("Accept");
+    const homeCsp = homeRes.headers.get("content-security-policy") ?? "";
+    expect(homeCsp).toContain("script-src 'sha256-");
+    expect(homeCsp).toContain("style-src 'sha256-");
+    expect(homeCsp).not.toContain("'unsafe-inline'");
     const homeHtml = await homeRes.text();
     expect(homeHtml).toContain("npx -y @chnl/cli install");
     expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
@@ -117,8 +121,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const inviteCsp = inviteRes.headers.get("content-security-policy") ?? "";
     expect(inviteCsp).toContain("default-src 'none'");
     expect(inviteCsp).toContain("script-src 'sha256-");
-    expect(inviteCsp).not.toContain("script-src 'unsafe-inline'");
+    expect(inviteCsp).toContain("style-src 'sha256-");
+    expect(inviteCsp).not.toContain("'unsafe-inline'");
     expect(inviteCsp).toContain("connect-src 'self'");
+
+    const notFoundRes = await fetch(`${origin}/does-not-exist`);
+    expect(notFoundRes.status).toBe(404);
+    const notFoundCsp = notFoundRes.headers.get("content-security-policy") ?? "";
+    expect(notFoundCsp).toContain("style-src 'sha256-");
+    expect(notFoundCsp).not.toContain("'unsafe-inline'");
 
     const inviteHtml = await inviteRes.text();
     const inviteBytes = Buffer.byteLength(inviteHtml, "utf8");
@@ -190,6 +201,12 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     });
     expect(homePlainBeatsWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
 
+    // Non-matching media parameter (charset=iso-8859-1) does not match UTF-8 HTML
+    const homeIsoWildcard = await fetch(`${origin}/`, {
+      headers: { accept: "text/plain;q=0.5, text/*;charset=iso-8859-1;q=0.9" },
+    });
+    expect(homeIsoWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
     const homeQZero = await fetch(`${origin}/`, { headers: { accept: "text/plain;q=0" } });
     expect(homeQZero.headers.get("content-type")).toBe("text/html; charset=utf-8");
 
@@ -198,6 +215,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       headers: { accept: "text/plain;q=0.1, text/*;q=0.8" },
     });
     expect(inviteWildcard.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const inviteIsoWildcard = await fetch(`${origin}/${fakeId}`, {
+      headers: { accept: "text/plain;q=0.5, text/*;charset=iso-8859-1;q=0.9" },
+    });
+    expect(inviteIsoWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
 
     const invitePlain = await fetch(`${origin}/${fakeId}`, { headers: { accept: "text/plain" } });
     expect(invitePlain.status).toBe(200);

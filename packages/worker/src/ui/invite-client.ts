@@ -85,7 +85,6 @@ async function init(): Promise<void> {
     if (ended) return false;
     const ta = d.body.appendChild(d.createElement("textarea"));
     ta.value = text;
-    ta.style.cssText = "position:fixed;opacity:0";
     ta.select();
     let ok = false;
     try {

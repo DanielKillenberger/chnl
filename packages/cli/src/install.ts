@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHomeDir } from "./config.js";
@@ -30,6 +30,15 @@ const EPHEMERAL_EXEC_PATH_RE =
   /(?:\/_npx\/|\/pnpm\/dlx\/|\/bunx-[^/]+\/).*\/node_modules\/@chnl\/cli(?:\/|$)/;
 const GLOBAL_PKG_PATH_RE = /\/node_modules\/@chnl\/cli(?:\/|$)/;
 
+function isExecutable(filePath: string): boolean {
+  try {
+    accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: NodeJS.ProcessEnv): boolean {
   const pathVar = env.PATH ?? env.Path;
   if (!pathVar) return false;
@@ -44,9 +53,15 @@ function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: Nod
   const binNames = process.platform === "win32" ? ["chnl.cmd", "chnl.exe", "chnl"] : ["chnl"];
   for (const dir of pathVar.split(delimiter)) {
     if (!dir) continue;
+    const normBinDir = resolve(dir).replace(/\\/g, "/");
     for (const binName of binNames) {
       const binPath = join(dir, binName);
-      if (!existsSync(binPath)) continue;
+      if (!isExecutable(binPath)) continue;
+      // Ignore temporary project-local node_modules/.bin entries prepended by npm/pnpm scripts
+      if (normBinDir.endsWith("/node_modules/.bin")) {
+        return false;
+      }
+      // First executable found on PATH wins; if it shadows our binary, do not register bare "chnl"
       try {
         if (realpathSync(binPath) === realCandidate) {
           return true;
@@ -54,15 +69,12 @@ function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: Nod
       } catch {
         // Fall through to prefix match for Windows shims
       }
-      const normBinDir = resolve(dir).replace(/\\/g, "/");
       const normParent = resolve(dir, "..").replace(/\\/g, "/");
-      if (
+      return (
         normalizedDir.startsWith(`${normBinDir}/node_modules/@chnl/cli`) ||
         normalizedDir.startsWith(`${normParent}/lib/node_modules/@chnl/cli`) ||
         normalizedDir.startsWith(`${normParent}/node_modules/@chnl/cli`)
-      ) {
-        return true;
-      }
+      );
     }
   }
   return false;

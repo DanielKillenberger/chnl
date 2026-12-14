@@ -113,6 +113,7 @@ describe("CLI install and config helpers", () => {
     mkdirSync(fakeGlobalPkgDist, { recursive: true });
     const fakeGlobalBinJs = join(fakeGlobalPkgDist, "bin.js");
     writeFileSync(fakeGlobalBinJs, "#!/usr/bin/env node\n", "utf8");
+    chmodSync(fakeGlobalBinJs, 0o755);
     symlinkSync(fakeGlobalBinJs, join(fakeGlobalBinDir, "chnl"));
 
     expect(
@@ -121,6 +122,45 @@ describe("CLI install and config helpers", () => {
         { moduleDir: fakeGlobalPkgDist, env: { PATH: fakeGlobalBinDir }, hasLocalBin: true },
       ),
     ).toEqual({ command: "chnl", args: ["mcp"] });
+
+    // Shadowed earlier executable on PATH keeps absolute bin.js invocation
+    const shadowBinDir = join(makeTempHome(), "bin");
+    mkdirSync(shadowBinDir, { recursive: true });
+    const shadowBin = join(shadowBinDir, "chnl");
+    writeFileSync(shadowBin, "#!/bin/sh\necho other\n", "utf8");
+    chmodSync(shadowBin, 0o755);
+    expect(
+      resolveMcpInvocation(
+        {},
+        {
+          moduleDir: fakeGlobalPkgDist,
+          env: { PATH: `${shadowBinDir}:${fakeGlobalBinDir}` },
+          hasLocalBin: true,
+        },
+      ),
+    ).toEqual({ command: process.execPath, args: [fakeGlobalBinJs, "mcp"] });
+
+    // Project-local install even when node_modules/.bin is temporarily on PATH keeps absolute bin.js
+    const fakeProjectRoot = makeTempHome();
+    const fakeProjectBinDir = join(fakeProjectRoot, "node_modules", ".bin");
+    const fakeProjectPkgDist = join(fakeProjectRoot, "node_modules", "@chnl", "cli", "dist");
+    mkdirSync(fakeProjectBinDir, { recursive: true });
+    mkdirSync(fakeProjectPkgDist, { recursive: true });
+    const fakeProjectBinJs = join(fakeProjectPkgDist, "bin.js");
+    writeFileSync(fakeProjectBinJs, "#!/usr/bin/env node\n", "utf8");
+    chmodSync(fakeProjectBinJs, 0o755);
+    symlinkSync(fakeProjectBinJs, join(fakeProjectBinDir, "chnl"));
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        {
+          moduleDir: fakeProjectPkgDist,
+          env: { PATH: `${fakeProjectBinDir}:${fakeGlobalBinDir}` },
+          hasLocalBin: true,
+        },
+      ),
+    ).toEqual({ command: process.execPath, args: [fakeProjectBinJs, "mcp"] });
 
     // Project-local install (not on PATH) retains absolute bin.js invocation
     expect(

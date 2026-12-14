@@ -8,7 +8,10 @@ import {
 import { FixedWindowRateLimiter } from "./rate-limit.js";
 import {
   HOME_SCRIPT_HASH,
+  HOME_STYLE_HASH,
   INVITE_SCRIPT_HASH,
+  INVITE_STYLE_HASH,
+  NOT_FOUND_STYLE_HASH,
   renderHomePage,
   renderHomeText,
   renderInvitePage,
@@ -59,8 +62,17 @@ function textHeaders(mediaType: "text/plain" | "text/markdown", varyAccept = tru
 interface MediaRange {
   readonly type: string;
   readonly subtype: string;
+  readonly paramCount: number;
   readonly q: number;
   readonly order: number;
+}
+
+function unquoteParam(val: string): string {
+  const trimmed = val.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, "$1");
+  }
+  return trimmed;
 }
 
 function parseAcceptRanges(accept: string): MediaRange[] {
@@ -78,20 +90,47 @@ function parseAcceptRanges(accept: string): MediaRange[] {
 
     let q = 1;
     let valid = true;
+    let seenQ = false;
+    let paramCount = 0;
     for (let i = 1; i < parts.length; i++) {
       const param = parts[i]!.trim();
+      if (!param) continue;
       const eq = param.indexOf("=");
-      if (eq === -1) continue;
-      if (param.slice(0, eq).trim().toLowerCase() !== "q") continue;
-      const val = param.slice(eq + 1).trim();
-      if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) {
-        valid = false;
-        break;
+      if (eq === -1) {
+        if (!seenQ) {
+          valid = false;
+          break;
+        }
+        continue;
       }
-      q = Number(val);
+      const key = param.slice(0, eq).trim().toLowerCase();
+      const val = param.slice(eq + 1).trim();
+      if (key === "q") {
+        if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) {
+          valid = false;
+          break;
+        }
+        q = Number(val);
+        seenQ = true;
+        continue;
+      }
+      if (!seenQ) {
+        // Offered representations are UTF-8 with no other media parameters.
+        if (key === "charset") {
+          const cs = unquoteParam(val).toLowerCase();
+          if (cs !== "utf-8" && cs !== "utf8") {
+            valid = false;
+            break;
+          }
+          paramCount++;
+        } else {
+          valid = false;
+          break;
+        }
+      }
     }
     if (!valid) continue;
-    ranges.push({ type, subtype, q, order: order++ });
+    ranges.push({ type, subtype, paramCount, q, order: order++ });
   }
   return ranges;
 }
@@ -105,15 +144,16 @@ function qualityForRepresentation(
   let bestQ = 0;
   let bestOrder = Number.MAX_SAFE_INTEGER;
   for (const r of ranges) {
-    let spec = 0;
+    let baseSpec = 0;
     if (r.type === type && r.subtype === subtype) {
-      spec = 3;
+      baseSpec = 3;
     } else if (r.type === type && r.subtype === "*") {
-      spec = 2;
+      baseSpec = 2;
     } else if (r.type === "*" && r.subtype === "*") {
-      spec = 1;
+      baseSpec = 1;
     }
-    if (spec === 0) continue;
+    if (baseSpec === 0) continue;
+    const spec = baseSpec * 10 + r.paramCount;
     if (spec > bestSpec || (spec === bestSpec && r.q > bestQ)) {
       bestSpec = spec;
       bestQ = r.q;
@@ -151,10 +191,9 @@ function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/
   return bestType && bestQ > html.q ? bestType : null;
 }
 
-const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const NOT_FOUND_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src ${HOME_STYLE_HASH}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src ${INVITE_STYLE_HASH}; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const NOT_FOUND_CSP = `default-src 'none'; style-src ${NOT_FOUND_STYLE_HASH}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 const JSON_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
