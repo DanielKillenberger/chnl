@@ -1,0 +1,81 @@
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+export const DEFAULT_RELAY_URL = "https://agentchannel.dev";
+export const PACKAGE_VERSION = "0.1.0";
+
+export function resolveRelayUrl(explicit?: string): string {
+  const value = (explicit ?? process.env.AGENTCHANNEL_RELAY_URL ?? DEFAULT_RELAY_URL).trim();
+  return value.replace(/\/+$/, "");
+}
+
+export function getWatchSocketPath(explicit?: string): string {
+  if (explicit) {
+    return explicit;
+  }
+  if (process.env.AGENTCHANNEL_WATCH_SOCK) {
+    return process.env.AGENTCHANNEL_WATCH_SOCK;
+  }
+  const base = process.env.XDG_RUNTIME_DIR || tmpdir();
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user";
+  return join(base, `agentchannel-${uid}`, "watch.sock");
+}
+
+export function getHomeDir(): string {
+  return process.env.HOME || homedir();
+}
+
+export function parseDurationMinutes(raw: string): number {
+  const s = raw.trim().toLowerCase();
+  const match = /^(\d+(?:\.\d+)?)(s|m|h)?$/.exec(s);
+  if (!match) {
+    throw new Error(`Invalid TTL duration "${raw}". Use e.g. 30m, 2h, or 45.`);
+  }
+  const amount = Number.parseFloat(match[1]!);
+  const unit = match[2] ?? "m";
+  let minutes: number;
+  if (unit === "s") {
+    minutes = amount / 60;
+  } else if (unit === "h") {
+    minutes = amount * 60;
+  } else {
+    minutes = amount;
+  }
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) {
+    throw new Error("TTL must be between 1 minute and 24 hours (1440 minutes).");
+  }
+  return Math.round(minutes);
+}
+
+export function formatTtlRemaining(expiresAtIso: string, now = Date.now()): string {
+  const ms = Date.parse(expiresAtIso) - now;
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return "expired";
+  }
+  const totalSec = Math.ceil(ms / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}h ${mins}m`;
+  }
+  if (mins > 0) {
+    return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  }
+  return `${secs}s`;
+}
+
+export function formatShareText(url: string, purpose?: string): string {
+  const lines = [
+    "Join this temporary post-quantum encrypted agentchannel:",
+    url,
+  ];
+  if (purpose) {
+    lines.push(`Purpose: ${purpose}`);
+  }
+  lines.push(
+    "",
+    "Paste the link into your AI agent (or open it in a browser for a 1-click copy prompt).",
+  );
+  return lines.join("\n");
+}

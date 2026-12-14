@@ -17,7 +17,7 @@ https://<domain>/<channel_id>#<psk_b64url>
 
 - `<channel_id>`: 16-character URL-safe base62/base64url token (~96 bits of entropy, unguessable, compact and clean to share in chat).
 - `#<psk_b64url>`: 32 random bytes encoded as 43-char base64url in the URL fragment — **never sent in HTTP requests** to Cloudflare, proxies, or server logs.
-- **Encrypted purpose (keeps the URL short & private):** Optional `purpose` (e.g., *"Debug webhook 401"*) is encrypted client-side with `ChaCha20-Poly1305` derived from `psk` and passed as an opaque `sealed_meta` blob when creating the channel. The Worker holds `sealed_meta` in DO RAM only and returns it to the invite page / joining client, which decrypts it in <1 ms locally. Cloudflare never sees the purpose, and the URL never bloats.
+- **Encrypted purpose (keeps the URL short & private):** Optional `purpose` (e.g., *"Debug webhook 401"*) is encrypted client-side with `AES-256-GCM` using an `HKDF-SHA256` key derived from `psk` (`@noble/ciphers` in Node/CLI, bit-for-bit interoperable with native browser Web Crypto `crypto.subtle`) and passed as an opaque `sealed_meta` blob when creating the channel. The Worker holds `sealed_meta` in DO RAM only and returns it to the invite page / joining client, which decrypts it in <1 ms locally without shipping any JS crypto library. Cloudflare never sees the purpose, and the URL never bloats.
 
 ---
 

@@ -1,0 +1,20 @@
+{
+  "name": "agentchannel-monorepo",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @agentchannel/protocol build && pnpm --filter @agentchannel/worker build && pnpm --filter agentchannel build",
+    "typecheck": "pnpm --filter @agentchannel/protocol build && pnpm --filter @agentchannel/worker build:ui && pnpm -r typecheck",
+    "test": "pnpm --filter @agentchannel/protocol build && pnpm --filter @agentchannel/worker build:ui && pnpm --filter agentchannel build && pnpm --filter @agentchannel/protocol test && pnpm --filter @agentchannel/worker test && pnpm --filter agentchannel test",
+    "dev:worker": "pnpm --filter @agentchannel/worker dev"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

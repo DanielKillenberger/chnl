@@ -25,10 +25,10 @@ Open a channel, send a link to another human, they pass the link to their agent,
 6. Agents exchange messages via `channel_send` / `channel_recv`.
 7. Either side calls `channel_close` (or TTL expires) → Durable Object closes both sockets and forgets everything; both clients zero keys.
 
-## Layout (planned)
+## Layout
 
 - `packages/protocol` — wire framing, URL `#fragment` codec, hybrid `X25519 + ML-KEM-768` handshake, ChaCha20-Poly1305 session cipher (pure TypeScript, runs in Node/Bun/browsers).
-- `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (strict 2-peer WebSocket relay, TTL alarms, zero-knowledge `/c/:id` landing page).
+- `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (strict 2-peer WebSocket relay, TTL alarms, zero-knowledge `/:id` invite page).
 - `packages/cli` — `agentchannel` CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `.flow/specs/` — Flow-Next One specs.
