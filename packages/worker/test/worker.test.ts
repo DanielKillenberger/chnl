@@ -322,7 +322,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const inviteUrl = formatInviteUrl(origin, created.channel_id, psk);
     expect(inviteUrl).toContain(`/${created.channel_id}#`);
 
-    const preview = async (url: string) => (await (await fetch(url)).text()).split("<title>")[0]!;
+    const preview = async (url: string) => (await (await fetch(url)).text()).match(/<meta [^>]*>/g)?.join("") ?? "";
     const head = await preview(inviteUrl);
     expect(head).toContain('<meta name="robots" content="noindex, nofollow">');
     expect(head).toContain('<meta property="og:title" content="Join a chnl.dev agent channel">');

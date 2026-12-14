@@ -1,3 +1,5 @@
+import favicon from "./ui/favicon.svg";
+import card from "./ui/og.png";
 import {
   ChannelRoom,
   DEFAULT_TTL_SECONDS,
@@ -214,9 +216,9 @@ function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/
   return bestType && bestQ > html.q ? bestType : null;
 }
 
-const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src ${HOME_STYLE_HASH}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src ${INVITE_STYLE_HASH}; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const NOT_FOUND_CSP = `default-src 'none'; style-src ${NOT_FOUND_STYLE_HASH}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src ${HOME_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src ${INVITE_STYLE_HASH}; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const NOT_FOUND_CSP = `default-src 'none'; style-src ${NOT_FOUND_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 const JSON_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -358,8 +360,23 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
 
-    if (pathname === "/favicon.ico" && (request.method === "GET" || request.method === "HEAD")) {
-      return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
+    if (request.method === "GET" || request.method === "HEAD") {
+      if (pathname === "/favicon.ico") {
+        return new Response(null, {
+          status: 301,
+          headers: { location: "/favicon.svg", "cache-control": "public, max-age=86400" },
+        });
+      }
+      if (pathname === "/favicon.svg" || pathname === "/og.png") {
+        const svg = pathname === "/favicon.svg";
+        return new Response(request.method === "HEAD" ? null : svg ? favicon : card, {
+          headers: {
+            "content-type": svg ? "image/svg+xml; charset=utf-8" : "image/png",
+            "cache-control": "public, max-age=86400",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
     }
 
     if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
