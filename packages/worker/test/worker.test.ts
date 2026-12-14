@@ -103,8 +103,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(inviteRes.status).toBe(200);
     expect(inviteRes.headers.get("cache-control")).toBe("no-store");
     expect(inviteRes.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(inviteRes.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(inviteRes.headers.get("content-security-policy")).toContain("connect-src 'self'");
+    const inviteCsp = inviteRes.headers.get("content-security-policy") ?? "";
+    expect(inviteCsp).toContain("default-src 'none'");
+    expect(inviteCsp).toContain("script-src 'sha256-");
+    expect(inviteCsp).not.toContain("script-src 'unsafe-inline'");
+    expect(inviteCsp).toContain("connect-src 'self'");
 
     const inviteHtml = await inviteRes.text();
     const inviteBytes = Buffer.byteLength(inviteHtml, "utf8");

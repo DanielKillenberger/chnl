@@ -5,7 +5,7 @@ export const MIN_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 86400;
 export const MAX_SEALED_META_CHARS = 2048;
 export const MAX_HANDSHAKE_BUFFER_BYTES = 8 * 1024;
-export const MAX_RELAY_FRAME_BYTES = 300 * 1024;
+export const MAX_RELAY_FRAME_BYTES = 600 * 1024;
 
 export const WS_CLOSE_BINARY_ONLY = 4003;
 export const WS_CLOSE_NOT_FOUND = 4004;

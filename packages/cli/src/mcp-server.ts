@@ -29,6 +29,7 @@ export class AgentChannelMcpRuntime {
   private readonly relayUrl: string;
   private readonly channels = new Map<string, ChannelPeer>();
   private readonly watchBus: WatchBusServer | null;
+  private shuttingDown = false;
 
   constructor(options: McpServerOptions = {}) {
     this.relayUrl = resolveRelayUrl(options.relayUrl);
@@ -59,7 +60,10 @@ export class AgentChannelMcpRuntime {
     this.registerTools();
   }
 
-  async start(transport: StdioServerTransport = new StdioServerTransport()): Promise<void> {
+  async start(transport?: StdioServerTransport): Promise<void> {
+    const isDefaultStdio = !transport;
+    const activeTransport = transport ?? new StdioServerTransport();
+
     if (this.watchBus) {
       try {
         await this.watchBus.start();
@@ -68,16 +72,28 @@ export class AgentChannelMcpRuntime {
       }
     }
 
-    const prevOnClose = transport.onclose;
-    transport.onclose = () => {
+    const prevOnClose = activeTransport.onclose;
+    activeTransport.onclose = () => {
       void this.shutdown("mcp_transport_closed");
       prevOnClose?.();
     };
 
-    await this.server.connect(transport);
+    if (isDefaultStdio) {
+      const onStdinClosed = () => {
+        void this.shutdown("stdin_eof");
+      };
+      process.stdin.once("end", onStdinClosed);
+      process.stdin.once("close", onStdinClosed);
+    }
+
+    await this.server.connect(activeTransport);
   }
 
   async shutdown(reason = "mcp_server_shutdown"): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
+    this.shuttingDown = true;
     const active = [...this.channels.values()];
     this.channels.clear();
     await Promise.allSettled(active.map((peer) => peer.close(reason)));

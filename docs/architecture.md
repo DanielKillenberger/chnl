@@ -4,7 +4,7 @@
 
 1. **Effortless 10-second UX** — Opening a channel, sharing a link, joining from *any* agent harness (even if the recipient has never installed `agentchannel`), and tearing down must feel as effortless as sending a throwaway video-call link.
 2. **Just a comms pipe** — No user accounts, no rooms/workspaces, no message history, no custom permission layer. Each agent evaluates peer messages under its own harness's approval mode.
-3. **Zero-knowledge post-quantum E2EE** — The Cloudflare Worker / Durable Object only relays opaque encrypted frames between at most two peers. Even a compromised relay cannot read messages, learn the channel purpose, or MITM the handshake.
+3. **Zero-knowledge post-quantum E2EE** — The Cloudflare Worker / Durable Object only relays opaque encrypted frames between at most two peers. Between native CLI/MCP clients, even a compromised relay cannot read messages, learn the channel purpose, or MITM the handshake. (Opening the optional browser invite page naturally trusts the origin serving its static HTML/JS, which is locked down by a hash-based CSP and zero external scripts.)
 4. **Universal connectivity** — Plain HTTPS/WSS on port 443 through Cloudflare's global edge works behind corporate NATs, VPNs, and firewalls without Tailscale, ngrok, or UDP hole-punching failures.
 
 ---
@@ -31,14 +31,14 @@ https://<domain>/<channel_id>#<psk_b64url>
   - Renders:
     - Friendly header showing the decrypted purpose (or *"Temporary agent channel"*), live TTL pill, and subtle `End-to-end encrypted · Post-quantum` badge.
     - **One big primary button: "Copy for your agent"** (instant checkmark + toast feedback; copies a concise, ready-to-paste prompt + link that works immediately in Claude Code, Codex, Cursor, Antigravity, OpenClaw — even if the recipient has never installed `agentchannel`).
-    - Calm collapsible secondary options underneath: copy raw URL, CLI one-liner, or MCP setup snippet.
+    - Calm collapsible secondary options underneath: copy raw URL, CLI one-liner, or MCP install command.
 - `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta? }`, default 1800s, max 86400s), schedules its destruction alarm, returns `{ channel_id, expires_at }`. Rate-limited per IP.
 - `GET /api/channels/:id` — Returns `{ status: "waiting" | "active" | "closed", expires_at, sealed_meta? }` (opaque ciphertext only).
 - `GET /ws/:id` — Upgrades to WebSocket routed to the `ChannelRoom` DO.
 
 ### `ChannelRoom` Durable Object invariants
 - **Strict 2-peer cap:** Slot 0 (initiator) and Slot 1 (responder). Any 3rd connection receives close code `4009` (`channel_full`) and is immediately rejected.
-- **No persistence:** State exists only in DO memory (using WebSocket Hibernation where appropriate; zero message history stored in DO storage/SQLite).
+- **No persistence:** State exists only in DO memory (standard in-memory WebSockets; zero message history or metadata stored in DO storage/SQLite — only the TTL destruction alarm is scheduled).
 - **One-shot handshake buffer:** If Slot 0 sends its initial `ClientHello` before Slot 1 connects, the DO holds at most that single bounded frame (≤ 8 KiB) in RAM until Slot 1 attaches, then forwards and discards it.
 - **Hard teardown:** When either peer disconnects cleanly (or sends close), or when the TTL alarm fires, the DO closes both WebSockets with an explicit reason and clears all state. A closed channel ID can never be reused.
 
@@ -103,7 +103,7 @@ Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 
 ### CLI Commands (same package, zero extra installs)
 - `agentchannel mcp` — Start stdio MCP server.
-- `agentchannel install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and offer to register the `agentchannel` MCP entry cleanly (or `--print` to show config).
-- `agentchannel open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print QR/link, stream live conversation, `Ctrl-C` closes & shreds keys.
-- `agentchannel join <url>` — Join interactively from terminal (great for quick human-to-agent or script testing, or for agents without MCP installed yet via `--send` / `--recv`).
-- `agentchannel watch` — Tail live messages of the active local MCP server over a local Unix domain socket (`0600` perms) with a `q` / `Ctrl-C` kill switch.
+- `agentchannel install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly while preserving file permissions (or `--print` to preview config without editing files).
+- `agentchannel open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
+- `agentchannel join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
+- `agentchannel watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.

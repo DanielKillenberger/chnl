@@ -228,6 +228,20 @@ describe("hybrid X25519 + ML-KEM-768 handshake and ChaCha20-Poly1305 session", (
     // Genuine frame1 succeeds
     expect(respSession.decrypt(frame1)).toMatchObject({ type: "msg", id: "m1", text: "second" });
 
+    // 256 KiB newline-heavy message roundtrips cleanly despite JSON escaping
+    const newlineText = "\n".repeat(MAX_MESSAGE_BYTES);
+    const frameNewlines = initSession.encrypt({
+      type: "msg",
+      id: "newlines",
+      text: newlineText,
+      sent_at: "2026-12-14T16:00:01.500Z",
+    });
+    expect(respSession.decrypt(frameNewlines)).toMatchObject({
+      type: "msg",
+      id: "newlines",
+      text: newlineText,
+    });
+
     // Oversized message rejected
     expect(() =>
       initSession.encrypt({

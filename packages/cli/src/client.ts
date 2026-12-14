@@ -395,26 +395,33 @@ export class ChannelPeer extends EventEmitter {
     const timeoutMs = Math.max(0, Math.round(timeoutSeconds * 1000));
     if (timeoutMs === 0) {
       return {
-        status: this.state,
+        status: this.status,
         ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
         messages: [],
         timed_out: true,
       };
     }
 
-    await new Promise<void>((resolve) => {
-      const onWake = () => {
-        clearTimeout(timer);
-        this.recvWaiters.delete(onWake);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        this.recvWaiters.delete(onWake);
-        resolve();
-      }, timeoutMs);
-      timer.unref();
-      this.recvWaiters.add(onWake);
-    });
+    const deadline = Date.now() + timeoutMs;
+    while (this.unread.length === 0 && this.status !== "closed") {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
+      await new Promise<void>((resolve) => {
+        const onWake = () => {
+          clearTimeout(timer);
+          this.recvWaiters.delete(onWake);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          this.recvWaiters.delete(onWake);
+          resolve();
+        }, remaining);
+        timer.unref();
+        this.recvWaiters.add(onWake);
+      });
+    }
 
     const messages = this.unread.splice(0, this.unread.length);
     const currentState = this.status;
@@ -535,7 +542,7 @@ export class ChannelPeer extends EventEmitter {
       };
       this.unread.push(received);
       this.emit("message", received);
-      this.wakeRecvWaiters();
+      this.wakeOneRecvWaiter();
       return;
     }
 
@@ -562,7 +569,14 @@ export class ChannelPeer extends EventEmitter {
     this.emit("connected", { fingerprint: this.fingerprint });
   }
 
-  private wakeRecvWaiters(): void {
+  private wakeOneRecvWaiter(): void {
+    const first = this.recvWaiters.values().next().value;
+    if (first) {
+      first();
+    }
+  }
+
+  private wakeAllRecvWaiters(): void {
     for (const wake of [...this.recvWaiters]) {
       wake();
     }
@@ -596,14 +610,15 @@ export class ChannelPeer extends EventEmitter {
     if (closeSocket) {
       try {
         if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-          this.ws.close(1000, reason.slice(0, 120));
+          // Never echo caller-supplied close reasons to the relay in plaintext.
+          this.ws.close(1000, "closed");
         }
       } catch {
         // Ignore close error.
       }
     }
 
-    this.wakeRecvWaiters();
+    this.wakeAllRecvWaiters();
     this.emit("closed", { reason });
   }
 }

@@ -13,6 +13,7 @@ export {
   DEFAULT_RELAY_URL,
   formatShareText,
   formatTtlRemaining,
+  getWatchSocketDir,
   getWatchSocketPath,
   PACKAGE_VERSION,
   parseDurationMinutes,

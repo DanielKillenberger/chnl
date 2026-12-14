@@ -1,10 +1,12 @@
-import { createConnection } from "node:net";
+import { existsSync, readdirSync, unlinkSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { ChannelPeer, type ReceivedMessage } from "./client.js";
 import { copyToClipboard } from "./clipboard.js";
 import {
   formatTtlRemaining,
-  getWatchSocketPath,
+  getWatchSocketDir,
   PACKAGE_VERSION,
   parseDurationMinutes,
   resolveRelayUrl,
@@ -198,6 +200,12 @@ async function handleJoin(
     throw new Error("Invalid --timeout value");
   }
 
+  if (sendMsg === undefined && !recvOnce && !process.stdin.isTTY) {
+    throw new Error(
+      'Interactive join requires a TTY. For scripts or agents without MCP, pass --send "<message>" and/or --recv.',
+    );
+  }
+
   const peer = await ChannelPeer.join({ url });
   process.stderr.write(`✓ Connected — ${statusLine(peer)}\n`);
   if (peer.purpose) {
@@ -229,102 +237,154 @@ async function handleJoin(
   await runInteractiveSession(peer);
 }
 
-async function handleWatch(flags: Record<string, string | boolean>): Promise<void> {
-  const socketPath = getWatchSocketPath(typeof flags.socket === "string" ? flags.socket : undefined);
+function discoverWatchSockets(explicit?: string): string[] {
+  const override = explicit ?? process.env.AGENTCHANNEL_WATCH_SOCK;
+  if (override) {
+    return [override];
+  }
+  const dir = getWatchSocketDir();
+  if (!existsSync(dir)) {
+    return [];
+  }
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".sock"))
+    .sort()
+    .map((name) => join(dir, name));
+}
 
-  await new Promise<void>((resolve, reject) => {
+function connectWatchSocket(
+  socketPath: string,
+  pruneStale: boolean,
+): Promise<Socket | null> {
+  return new Promise((resolve) => {
     const socket = createConnection(socketPath);
     socket.setEncoding("utf8");
-
-    socket.once("error", (err) => {
-      reject(
-        new Error(
-          `Could not connect to local agentchannel MCP server at ${socketPath}: ${err.message}`,
-        ),
-      );
-    });
-
-    socket.once("connect", () => {
-      process.stderr.write(
-        `Watching agentchannel MCP server (${socketPath})\nPress q or Ctrl-C to close active channel(s).\n\n`,
-      );
-
-      if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
-        process.stdin.setRawMode(true);
-        process.stdin.resume();
-        process.stdin.setEncoding("utf8");
-        process.stdin.on("data", (key: string) => {
-          if (key === "q" || key === "Q" || key === "\u0003") {
-            socket.write(`${JSON.stringify({ cmd: "close" })}\n`);
-            process.stderr.write("\nSent kill switch to active channel(s).\n");
-            process.stdin.setRawMode(false);
-            socket.end();
-          }
-        });
+    const onConnect = () => {
+      socket.off("error", onError);
+      resolve(socket);
+    };
+    const onError = (err: NodeJS.ErrnoException) => {
+      socket.off("connect", onConnect);
+      socket.destroy();
+      if (pruneStale && (err.code === "ECONNREFUSED" || err.code === "ENOENT")) {
+        try {
+          unlinkSync(socketPath);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
-    });
+      resolve(null);
+    };
+    socket.once("connect", onConnect);
+    socket.once("error", onError);
+  });
+}
 
-    const onSignal = () => {
+function printWatchLine(line: string): void {
+  try {
+    const msg = JSON.parse(line) as
+      | { type: "snapshot"; channels: WatchSnapshotChannel[] }
+      | WatchEvent;
+    if (msg.type === "snapshot") {
+      for (const ch of msg.channels) {
+        const fp = ch.fingerprint ?? ch.status;
+        process.stdout.write(
+          `[active] ${ch.channel_id} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}\n`,
+        );
+      }
+    } else if (msg.type === "channel_open") {
+      process.stdout.write(
+        `[open] ${msg.channel_id} ${msg.public_url}${msg.purpose ? ` (${msg.purpose})` : ""}\n`,
+      );
+    } else if (msg.type === "channel_connected") {
+      process.stdout.write(
+        `[connected] ${msg.channel_id} • PQ E2EE • ${msg.fingerprint ?? "ready"} • TTL ${formatTtlRemaining(msg.expires_at)}\n`,
+      );
+    } else if (msg.type === "message_in") {
+      process.stdout.write(`[${msg.channel_id}] peer> ${msg.text}\n`);
+    } else if (msg.type === "message_out") {
+      process.stdout.write(`[${msg.channel_id}] local> ${msg.text}\n`);
+    } else if (msg.type === "channel_closed") {
+      process.stdout.write(`[closed] ${msg.channel_id} (${msg.reason ?? "closed"})\n`);
+    }
+  } catch {
+    // Ignore unparseable line
+  }
+}
+
+async function handleWatch(flags: Record<string, string | boolean>): Promise<void> {
+  const explicit = typeof flags.socket === "string" ? flags.socket : undefined;
+  const candidates = discoverWatchSockets(explicit);
+  const pruneStale = !explicit && !process.env.AGENTCHANNEL_WATCH_SOCK;
+
+  const connected: Array<{ path: string; socket: Socket }> = [];
+  for (const sockPath of candidates) {
+    const socket = await connectWatchSocket(sockPath, pruneStale);
+    if (socket) {
+      connected.push({ path: sockPath, socket });
+    }
+  }
+
+  if (connected.length === 0) {
+    throw new Error(
+      `No running local agentchannel MCP server found in ${explicit ?? process.env.AGENTCHANNEL_WATCH_SOCK ?? getWatchSocketDir()}.`,
+    );
+  }
+
+  process.stderr.write(
+    `Watching ${connected.length} local agentchannel MCP session(s)\nPress q or Ctrl-C to close active channel(s).\n\n`,
+  );
+
+  const sendKillAll = () => {
+    for (const { socket } of connected) {
       if (!socket.destroyed) {
         socket.write(`${JSON.stringify({ cmd: "close" })}\n`);
         socket.end();
       }
-    };
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
+    }
+  };
 
-    let buf = "";
-    socket.on("data", (chunk: string) => {
-      buf += chunk;
-      let idx: number;
-      while ((idx = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (!line) continue;
-        try {
-          const msg = JSON.parse(line) as
-            | { type: "snapshot"; channels: WatchSnapshotChannel[] }
-            | WatchEvent;
-          if (msg.type === "snapshot") {
-            if (msg.channels.length === 0) {
-              process.stdout.write("No active channels yet — waiting for MCP activity…\n");
-            } else {
-              for (const ch of msg.channels) {
-                const fp = ch.fingerprint ?? ch.status;
-                process.stdout.write(
-                  `[active] ${ch.channel_id} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}\n`,
-                );
+  if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (key: string) => {
+      if (key === "q" || key === "Q" || key === "\u0003") {
+        sendKillAll();
+        process.stderr.write("\nSent kill switch to active channel(s).\n");
+      }
+    });
+  }
+
+  process.once("SIGINT", sendKillAll);
+  process.once("SIGTERM", sendKillAll);
+
+  try {
+    await Promise.all(
+      connected.map(
+        ({ socket }) =>
+          new Promise<void>((resolve) => {
+            let buf = "";
+            socket.on("data", (chunk: string) => {
+              buf += chunk;
+              let idx: number;
+              while ((idx = buf.indexOf("\n")) !== -1) {
+                const line = buf.slice(0, idx).trim();
+                buf = buf.slice(idx + 1);
+                if (line) printWatchLine(line);
               }
-            }
-          } else if (msg.type === "channel_open") {
-            process.stdout.write(
-              `[open] ${msg.channel_id} ${msg.public_url}${msg.purpose ? ` (${msg.purpose})` : ""}\n`,
-            );
-          } else if (msg.type === "channel_connected") {
-            process.stdout.write(
-              `[connected] ${msg.channel_id} • PQ E2EE • ${msg.fingerprint ?? "ready"} • TTL ${formatTtlRemaining(msg.expires_at)}\n`,
-            );
-          } else if (msg.type === "message_in") {
-            process.stdout.write(`[${msg.channel_id}] peer> ${msg.text}\n`);
-          } else if (msg.type === "message_out") {
-            process.stdout.write(`[${msg.channel_id}] local> ${msg.text}\n`);
-          } else if (msg.type === "channel_closed") {
-            process.stdout.write(`[closed] ${msg.channel_id} (${msg.reason ?? "closed"})\n`);
-          }
-        } catch {
-          // Ignore unparseable line
-        }
-      }
-    });
-
-    socket.once("close", () => {
-      if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
-        process.stdin.setRawMode(false);
-        process.stdin.pause();
-      }
-      resolve();
-    });
-  });
+            });
+            socket.once("close", () => resolve());
+            socket.once("error", () => resolve());
+          }),
+      ),
+    );
+  } finally {
+    if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
+      process.stdin.setRawMode(false);
+      process.stdin.pause();
+    }
+  }
 }
 
 export async function runCli(argv: string[]): Promise<number> {

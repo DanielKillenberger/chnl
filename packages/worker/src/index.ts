@@ -6,7 +6,13 @@ import {
   MIN_TTL_SECONDS,
 } from "./channel-room.js";
 import { FixedWindowRateLimiter } from "./rate-limit.js";
-import { renderHomePage, renderInvitePage, renderNotFoundPage } from "./ui/pages.js";
+import {
+  HOME_SCRIPT_HASH,
+  INVITE_SCRIPT_HASH,
+  renderHomePage,
+  renderInvitePage,
+  renderNotFoundPage,
+} from "./ui/pages.js";
 
 export { ChannelRoom };
 
@@ -21,15 +27,22 @@ const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const RATE_WINDOW_MS = 60_000;
 const DEFAULT_RATE_LIMIT = 30;
 
-const HTML_SECURITY_HEADERS: Record<string, string> = {
+const BASE_HTML_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-  "content-security-policy":
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+
+function htmlHeaders(csp: string): Record<string, string> {
+  return { ...BASE_HTML_HEADERS, "content-security-policy": csp };
+}
+
+const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const NOT_FOUND_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const JSON_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -174,7 +187,7 @@ export default {
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
       return new Response(request.method === "HEAD" ? null : renderHomePage(), {
         status: 200,
-        headers: HTML_SECURITY_HEADERS,
+        headers: htmlHeaders(HOME_CSP),
       });
     }
 
@@ -215,14 +228,14 @@ export default {
     if (inviteMatch && (request.method === "GET" || request.method === "HEAD")) {
       return new Response(request.method === "HEAD" ? null : renderInvitePage(), {
         status: 200,
-        headers: HTML_SECURITY_HEADERS,
+        headers: htmlHeaders(INVITE_CSP),
       });
     }
 
     if (request.method === "GET" || request.method === "HEAD") {
       return new Response(request.method === "HEAD" ? null : renderNotFoundPage(), {
         status: 404,
-        headers: HTML_SECURITY_HEADERS,
+        headers: htmlHeaders(NOT_FOUND_CSP),
       });
     }
 

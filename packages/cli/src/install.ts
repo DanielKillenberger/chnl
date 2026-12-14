@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getHomeDir } from "./config.js";
 
@@ -93,8 +93,21 @@ export function detectHarnesses(home = getHomeDir()): HarnessTarget[] {
 
 function atomicWrite(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
+  let mode = 0o600;
+  if (existsSync(filePath)) {
+    try {
+      mode = statSync(filePath).mode & 0o777;
+    } catch {
+      mode = 0o600;
+    }
+  }
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmpPath, content, "utf8");
+  writeFileSync(tmpPath, content, { encoding: "utf8", mode });
+  try {
+    chmodSync(tmpPath, mode);
+  } catch {
+    // Ignore on platforms without POSIX chmod
+  }
   renameSync(tmpPath, filePath);
 }
 
@@ -129,7 +142,8 @@ function upsertCodexToml(filePath: string, relayUrl?: string): void {
   const existing = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
   const block = buildCodexTomlBlock(relayUrl);
   const lines = existing.split(/\r?\n/);
-  const startIdx = lines.findIndex((line) => line.trim() === "[mcp_servers.agentchannel]");
+  const headerRe = /^\s*\[mcp_servers\.agentchannel\]\s*(?:#.*)?$/;
+  const startIdx = lines.findIndex((line) => headerRe.test(line));
 
   let next: string;
   if (startIdx !== -1) {

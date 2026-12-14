@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -67,11 +67,23 @@ describe("CLI install and config helpers", () => {
     });
 
     // Updating a second time with a custom relay replaces the Codex section without duplicating
+    // even if a trailing comment is present, and preserves strict 0600 file permissions.
+    chmodSync(join(home, ".claude.json"), 0o600);
+    writeFileSync(
+      join(home, ".codex", "config.toml"),
+      'model = "gpt-6.2-sol"\n\n[mcp_servers.agentchannel] # managed\ncommand = "npx"\nargs = ["-y", "agentchannel", "mcp"]\n\n[mcp_servers.other]\ncommand = "echo"\n',
+      "utf8",
+    );
+    chmodSync(join(home, ".codex", "config.toml"), 0o600);
     const second = runInstall({ homeDir: home, target: "codex", relayUrl: "https://relay.test" });
     expect(second.updated).toEqual(["codex"]);
     const codexToml = readFileSync(join(home, ".codex", "config.toml"), "utf8");
     expect(codexToml.match(/\[mcp_servers\.agentchannel\]/g)?.length).toBe(1);
     expect(codexToml).toContain("[mcp_servers.other]");
     expect(codexToml).toContain("https://relay.test");
+    expect(statSync(join(home, ".codex", "config.toml")).mode & 0o777).toBe(0o600);
+
+    runInstall({ homeDir: home, target: "claude" });
+    expect(statSync(join(home, ".claude.json")).mode & 0o777).toBe(0o600);
   });
 });

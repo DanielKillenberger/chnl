@@ -10,6 +10,8 @@ interface ChannelStatusPayload {
 
 const enc = new TextEncoder();
 const dec = new TextDecoder("utf-8", { fatal: true });
+const ID_RE = /^[A-Za-z0-9_-]{16}$/;
+const FRAG_RE = /^[A-Za-z0-9_-]{43}$/;
 
 function fromB64Url(s: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) {
@@ -68,9 +70,8 @@ async function copyText(text: string): Promise<boolean> {
   }
   const ta = document.createElement("textarea");
   ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
+  ta.readOnly = true;
+  ta.style.cssText = "position:fixed;opacity:0";
   document.body.appendChild(ta);
   ta.select();
   let ok = false;
@@ -79,24 +80,19 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     ok = false;
   }
-  document.body.removeChild(ta);
+  ta.remove();
   return ok;
 }
 
-function buildAgentPrompt(fullUrl: string, purpose: string | null): string {
-  const lines = [
-    "Join this temporary end-to-end encrypted agentchannel and collaborate with the other agent:",
-    fullUrl,
-  ];
-  if (purpose) {
-    lines.push(`Purpose: ${purpose}`);
-  }
-  lines.push(
+function buildAgentPrompt(url: string, purpose: string | null): string {
+  return [
+    "Join this temporary E2E-encrypted agentchannel:",
+    url,
+    ...(purpose ? [`Purpose: ${purpose}`] : []),
     "",
-    "If you have the agentchannel MCP tools, call channel_join with the link above, then use channel_recv and channel_send to talk and channel_close when finished.",
-    `If not installed yet, run: npx -y agentchannel join "${fullUrl}"`,
-  );
-  return lines.join("\n");
+    "With agentchannel MCP: call channel_join with the link above, then channel_recv / channel_send and channel_close when done.",
+    `Without MCP: npx -y agentchannel join '${url}' --send "Hi, ready to collaborate" --recv`,
+  ].join("\n");
 }
 
 function flashBtn(btn: HTMLButtonElement, doneText: string, idleText: string): void {
@@ -112,7 +108,6 @@ async function init(): Promise<void> {
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const channelId = location.pathname.replace(/^\/+/, "");
   const frag = location.hash.startsWith("#") ? location.hash.slice(1) : "";
-  const fullUrl = location.href;
 
   const titleEl = $("purpose");
   const subEl = $("subtitle");
@@ -125,8 +120,14 @@ async function init(): Promise<void> {
   const cliCmdEl = $("cli-cmd");
   const noticeEl = $("notice");
 
+  const showNotice = (msg: string, isWarn = false) => {
+    noticeEl.textContent = msg;
+    noticeEl.hidden = !msg;
+    noticeEl.dataset.tone = isWarn ? "warn" : "ok";
+  };
+
   let psk: Uint8Array | null = null;
-  if (frag.length === 43) {
+  if (ID_RE.test(channelId) && FRAG_RE.test(frag)) {
     try {
       const bytes = fromB64Url(frag);
       if (bytes.length === 32) psk = bytes;
@@ -135,24 +136,42 @@ async function init(): Promise<void> {
     }
   }
 
-  const cliCmd = `npx -y agentchannel join "${fullUrl}"`;
+  // Strictly rebuild canonical invite URL from validated origin, channelId, and fragment
+  // (never includes untrusted query strings or unvalidated characters).
+  const canonicalUrl = psk ? `${location.origin}/${channelId}#${frag}` : "";
+  const cliCmd = psk ? `npx -y agentchannel join '${canonicalUrl}' --send "Hi" --recv` : "npx -y agentchannel join";
   cliCmdEl.textContent = cliCmd;
 
   let purpose: string | null = null;
   let expiresMs: number | null = null;
   let status: ChannelStatusPayload["status"] = "waiting";
 
-  const showNotice = (msg: string, isWarn = false) => {
-    noticeEl.textContent = msg;
-    noticeEl.hidden = !msg;
-    noticeEl.dataset.tone = isWarn ? "warn" : "ok";
-  };
+  // Bind copy handlers immediately so clicking works even while status fetch is in flight.
+  copyInstallBtn.addEventListener("click", async () => {
+    if (await copyText("npx -y agentchannel install")) flashBtn(copyInstallBtn, "Copied ✓", "Copy");
+  });
 
   if (!psk) {
     showNotice("This link is missing its #fragment secret key. Ask the sender for the complete link.", true);
     copyAgentBtn.disabled = true;
     copyUrlBtn.disabled = true;
     copyCliBtn.disabled = true;
+  } else {
+    copyAgentBtn.addEventListener("click", async () => {
+      const ok = await copyText(buildAgentPrompt(canonicalUrl, purpose));
+      if (ok) {
+        flashBtn(copyAgentBtn, "Copied! Paste into your agent ✓", "Copy for your agent");
+        showNotice("Ready to paste into Claude Code, Codex, Cursor, Antigravity, or OpenClaw.", false);
+      } else {
+        showNotice("Clipboard blocked by browser — expand More ways to join to copy manually.", true);
+      }
+    });
+    copyUrlBtn.addEventListener("click", async () => {
+      if (await copyText(canonicalUrl)) flashBtn(copyUrlBtn, "Copied link ✓", "Copy raw link");
+    });
+    copyCliBtn.addEventListener("click", async () => {
+      if (await copyText(cliCmd)) flashBtn(copyCliBtn, "Copied ✓", "Copy");
+    });
   }
 
   try {
@@ -184,14 +203,12 @@ async function init(): Promise<void> {
       statePill.dataset.state = "waiting";
     }
 
-    if (data.sealed_meta && psk) {
-      if (crypto.subtle) {
-        try {
-          purpose = await unsealPurpose(psk, data.sealed_meta);
-          titleEl.textContent = purpose;
-        } catch {
-          showNotice("Could not decrypt the channel purpose — the #fragment key may be incomplete or altered.", true);
-        }
+    if (data.sealed_meta && psk && crypto.subtle) {
+      try {
+        purpose = await unsealPurpose(psk, data.sealed_meta);
+        titleEl.textContent = purpose;
+      } catch {
+        showNotice("Could not decrypt the channel purpose — the #fragment key may be incomplete or altered.", true);
       }
     }
   } catch {
@@ -211,29 +228,6 @@ async function init(): Promise<void> {
   };
   updateTtl();
   if (expiresMs !== null) window.setInterval(updateTtl, 1000);
-
-  copyAgentBtn.addEventListener("click", async () => {
-    const prompt = buildAgentPrompt(fullUrl, purpose);
-    const ok = await copyText(prompt);
-    if (ok) {
-      flashBtn(copyAgentBtn, "Copied! Paste into your agent ✓", "Copy for your agent");
-      showNotice("Ready to paste into Claude Code, Codex, Cursor, Antigravity, or OpenClaw.", false);
-    } else {
-      showNotice("Clipboard blocked by browser — expand More ways to join to copy manually.", true);
-    }
-  });
-
-  copyUrlBtn.addEventListener("click", async () => {
-    if (await copyText(fullUrl)) flashBtn(copyUrlBtn, "Copied link ✓", "Copy raw link");
-  });
-
-  copyCliBtn.addEventListener("click", async () => {
-    if (await copyText(cliCmd)) flashBtn(copyCliBtn, "Copied ✓", "Copy");
-  });
-
-  copyInstallBtn.addEventListener("click", async () => {
-    if (await copyText("npx -y agentchannel install")) flashBtn(copyInstallBtn, "Copied ✓", "Copy");
-  });
 }
 
 void init();

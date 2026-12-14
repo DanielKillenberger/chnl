@@ -1,5 +1,5 @@
-import { chmodSync, mkdirSync, unlinkSync } from "node:fs";
-import { createServer, type Server, type Socket } from "node:net";
+import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
 
 export type WatchEvent =
@@ -41,9 +41,22 @@ export interface WatchSnapshotChannel {
   expires_at: string;
 }
 
+function isSocketLive(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createConnection(socketPath);
+    const finish = (live: boolean) => {
+      probe.destroy();
+      resolve(live);
+    };
+    probe.once("connect", () => finish(true));
+    probe.once("error", () => finish(false));
+  });
+}
+
 export class WatchBusServer {
   readonly socketPath: string;
   private server: Server | null = null;
+  private ownedSocket = false;
   private readonly clients = new Set<Socket>();
   private readonly onKillRequest: (channelId?: string) => void;
   private readonly getSnapshot: () => WatchSnapshotChannel[];
@@ -66,10 +79,15 @@ export class WatchBusServer {
     } catch {
       // Ignore if platform doesn't support chmod
     }
-    try {
-      unlinkSync(this.socketPath);
-    } catch {
-      // No stale socket
+    if (existsSync(this.socketPath)) {
+      if (await isSocketLive(this.socketPath)) {
+        throw new Error(`Watch socket already active at ${this.socketPath}`);
+      }
+      try {
+        unlinkSync(this.socketPath);
+      } catch {
+        // Race with another cleanup
+      }
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -83,6 +101,7 @@ export class WatchBusServer {
           // Best-effort perms
         }
         this.server = server;
+        this.ownedSocket = true;
         resolve();
       });
     });
@@ -107,10 +126,13 @@ export class WatchBusServer {
       this.server = null;
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
-    try {
-      unlinkSync(this.socketPath);
-    } catch {
-      // Already removed
+    if (this.ownedSocket) {
+      this.ownedSocket = false;
+      try {
+        unlinkSync(this.socketPath);
+      } catch {
+        // Already removed
+      }
     }
   }
 

@@ -9,6 +9,12 @@ export function resolveRelayUrl(explicit?: string): string {
   return value.replace(/\/+$/, "");
 }
 
+export function getWatchSocketDir(): string {
+  const base = process.env.XDG_RUNTIME_DIR || tmpdir();
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user";
+  return join(base, `agentchannel-${uid}`);
+}
+
 export function getWatchSocketPath(explicit?: string): string {
   if (explicit) {
     return explicit;
@@ -16,9 +22,7 @@ export function getWatchSocketPath(explicit?: string): string {
   if (process.env.AGENTCHANNEL_WATCH_SOCK) {
     return process.env.AGENTCHANNEL_WATCH_SOCK;
   }
-  const base = process.env.XDG_RUNTIME_DIR || tmpdir();
-  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user";
-  return join(base, `agentchannel-${uid}`, "watch.sock");
+  return join(getWatchSocketDir(), `mcp-${process.pid}.sock`);
 }
 
 export function getHomeDir(): string {

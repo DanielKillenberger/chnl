@@ -20,9 +20,6 @@ importers:
 
   packages/cli:
     dependencies:
-      '@agentchannel/protocol':
-        specifier: workspace:*
-        version: link:../protocol
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
@@ -33,6 +30,9 @@ importers:
         specifier: ^4.3.6
         version: 4.6.7
     devDependencies:
+      '@agentchannel/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.8

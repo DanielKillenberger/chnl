@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "Ephemeral, post-quantum E2EE communication channel between two AI agents over MCP",
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "bin": {
     "agentchannel": "./dist/bin.js"
   },
@@ -13,17 +16,17 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json --emitDeclarationOnly && node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@agentchannel/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ws": "^8.23.2",
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@agentchannel/protocol": "workspace:*",
     "@types/node": "^22.15.0",
     "@types/ws": "^8.18.1",
     "wrangler": "^4.173.1"

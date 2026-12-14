@@ -254,4 +254,48 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       await initiator.close("test_done");
     }
   }, 15_000);
+
+  it("rejects bare non-TTY join without consuming channel, handles concurrent recv calls, and keeps close reason encrypted", async () => {
+    const initiator = await ChannelPeer.open({
+      relayUrl: origin,
+      purpose: "Edge cases test",
+      ttlMinutes: 10,
+    });
+
+    try {
+      // Bare non-TTY join must reject before connecting so the channel stays waiting
+      await expect(
+        execFileAsync(process.execPath, [binPath, "join", initiator.url], {
+          env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" },
+        }),
+      ).rejects.toThrow(/Interactive join requires a TTY/);
+
+      const responder = await ChannelPeer.join({ url: initiator.url });
+      try {
+        // Two overlapping recv calls: first message wakes one, second keeps waiting for second message
+        const r1 = initiator.recv(5);
+        const r2 = initiator.recv(5);
+        await responder.send("msg-one");
+        const res1 = await r1;
+        expect(res1.messages.map((m) => m.text)).toEqual(["msg-one"]);
+        expect(res1.timed_out).toBe(false);
+
+        await responder.send("msg-two");
+        const res2 = await r2;
+        expect(res2.messages.map((m) => m.text)).toEqual(["msg-two"]);
+        expect(res2.timed_out).toBe(false);
+
+        // Closing with a long multibyte confidential reason delivers it via encrypted envelope cleanly
+        const secretReason = `confidential-🚀-${"x".repeat(150)}`;
+        await responder.close(secretReason);
+        const afterClose = await initiator.recv(5);
+        expect(afterClose.status).toBe("closed");
+        expect(afterClose.closed_reason).toBe(secretReason);
+      } finally {
+        await responder.close("cleanup");
+      }
+    } finally {
+      await initiator.close("cleanup");
+    }
+  }, 15_000);
 });

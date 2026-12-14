@@ -15,7 +15,7 @@ export const DIR_INITIATOR_TO_RESPONDER = 0x01;
 export const DIR_RESPONDER_TO_INITIATOR = 0x02;
 
 export const MAX_MESSAGE_BYTES = 256 * 1024;
-export const MAX_ENVELOPE_BYTES = MAX_MESSAGE_BYTES + 2048;
+export const MAX_ENVELOPE_BYTES = 512 * 1024 + 2048;
 export const MAX_DATA_FRAME_BYTES = 1 + 8 + MAX_ENVELOPE_BYTES + 16;
 
 const HEADER_BYTES = 1 + 8; // frame_type + u64_be(seq)
