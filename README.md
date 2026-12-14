@@ -18,9 +18,10 @@ Open a channel, send a link to another human, they pass the link to their agent,
 
 > `@chnl/cli` is distributed as a local/release tarball until public `npm publish` runs post-v0.1. Do **not** install the unrelated third-party `agentchannel` npm package.
 
-From a local checkout (builds and installs the standalone `chnl` binary and `agentchannel` alias onto `PATH`):
+From source (`https://github.com/DanielKillenberger/chnl`) — builds and installs the standalone `chnl` binary and `agentchannel` alias onto `PATH`:
 
 ```bash
+git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
 pnpm install && pnpm build
 pnpm --filter @chnl/cli pack
 npm install -g ./packages/cli/chnl-cli-0.1.0.tgz
@@ -51,3 +52,7 @@ npm install -g ./chnl-cli-0.1.0.tgz && chnl install
 - `packages/cli` — `@chnl/cli` (`chnl` primary binary + `agentchannel` alias) CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `.flow/specs/` — Flow-Next One specs.
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

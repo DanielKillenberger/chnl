@@ -1,6 +1,12 @@
 {
   "name": "agentchannel-monorepo",
   "private": true,
+  "license": "MIT",
+  "homepage": "https://chnl.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DanielKillenberger/chnl.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.0.0",
