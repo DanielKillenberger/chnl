@@ -29,7 +29,7 @@ class MockSocket {
     return this.attachment;
   }
   send(data: unknown) {
-    this.sent.push(data);
+    this.sent.push(data instanceof Uint8Array ? new Uint8Array(data) : data);
   }
   close(code?: number, reason?: string) {
     this.closed = { code, reason };
@@ -163,6 +163,63 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       expect(serializedStorage).not.toContain(sealed);
       expect(serializedStorage).not.toContain("pending_hello");
       expect(serializedStorage).not.toContain("sealed_meta");
+      expect(putLog.every((entry) => entry.key === "meta")).toBe(true);
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = origWsp;
+      globalThis.Response = origResponse;
+    }
+  });
+
+  it("preserves an eagerly sent ClientHello across hibernation wakeup without writing to SQLite", async () => {
+    const { ctx, putLog } = makeMockState();
+    const room = new ChannelRoom(ctx, {});
+
+    const createdPairs: Array<[MockSocket, MockSocket]> = [];
+    const origWsp = (globalThis as Record<string, unknown>).WebSocketPair;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0: MockSocket;
+      1: MockSocket;
+      constructor() {
+        const a = new MockSocket();
+        const b = new MockSocket();
+        this[0] = a;
+        this[1] = b;
+        createdPairs.push([a, b]);
+      }
+    };
+    const origResponse = globalThis.Response;
+    (globalThis as Record<string, unknown>).Response = class MockResponse extends origResponse {
+      webSocket?: unknown;
+      constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+        this.webSocket = init?.webSocket;
+      }
+    };
+
+    try {
+      await room.fetch(
+        new Request("https://channel/init", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ttl_seconds: 300 }),
+        }),
+      );
+      await room.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
+      const slot0Server = createdPairs[0]![1];
+
+      const eagerHello = new Uint8Array([0x01, 0xaa, 0xbb, 0xcc, 0xdd]);
+      await room.webSocketMessage(slot0Server as unknown as WebSocket, eagerHello.buffer);
+
+      // Simulate hibernation wake with a brand-new ChannelRoom instance
+      const wokenRoom = new ChannelRoom(ctx, {});
+      await wokenRoom.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
+      const slot1Server = createdPairs[1]![1];
+
+      // Slot 1 receives the eager ClientHello, Slot 0 does NOT get a stray 0x00, and hello is cleared
+      expect(slot1Server.sent).toHaveLength(1);
+      expect(new Uint8Array(slot1Server.sent[0] as Uint8Array)).toEqual(eagerHello);
+      expect(slot0Server.sent).toHaveLength(0);
+      expect((slot0Server.deserializeAttachment() as { hello?: unknown })?.hello).toBeUndefined();
       expect(putLog.every((entry) => entry.key === "meta")).toBe(true);
     } finally {
       (globalThis as Record<string, unknown>).WebSocketPair = origWsp;

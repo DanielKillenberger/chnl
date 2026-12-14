@@ -76,6 +76,11 @@ describe("sealed_meta client-side purpose encryption", () => {
     expect(sealed).not.toContain("Stripe");
     expect(unsealMeta(psk, sealed)).toBe("Debug Stripe webhook 401 🔐");
 
+    // Worst-case 512-byte JSON-escaped purpose fits within MAX_SEALED_META_CHARS (4200)
+    const escapedPurpose = `${"\u0000".repeat(510)}ab`;
+    const sealedMax = sealMeta(psk, escapedPurpose);
+    expect(unsealMeta(psk, sealedMax)).toBe(escapedPurpose);
+
     expect(() => unsealMeta(wrongPsk, sealed)).toThrow(ProtocolError);
 
     const bytes = fromBase64Url(sealed);

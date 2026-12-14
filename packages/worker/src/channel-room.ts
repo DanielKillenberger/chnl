@@ -5,7 +5,7 @@ export type ChannelStatus = "uninitialized" | "waiting" | "active" | "closed";
 export const DEFAULT_TTL_SECONDS = 1800;
 export const MIN_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 86400;
-export const MAX_SEALED_META_CHARS = 1500;
+export const MAX_SEALED_META_CHARS = 4200;
 export const MAX_HANDSHAKE_BUFFER_BYTES = 8 * 1024;
 export const MAX_RELAY_FRAME_BYTES = 900 * 1024;
 
@@ -33,6 +33,7 @@ interface ChannelMetaRecord {
 interface SocketAttachment {
   slot: 0 | 1;
   sm?: string;
+  hello?: Uint8Array;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -66,7 +67,6 @@ export class ChannelRoom extends DurableObject<unknown> {
   //   WebSocket attachment so it survives hibernation and vanishes when Slot 0 closes.
   private meta: ChannelMetaRecord | null | undefined = undefined;
   private sealedMeta: string | null = null;
-  private pendingHello: Uint8Array | null = null;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -126,10 +126,11 @@ export class ChannelRoom extends DurableObject<unknown> {
       return;
     }
 
-    // RAM-only one-shot bounded handshake buffer if Slot 0 sends ClientHello eagerly
-    // before Slot 1 attaches (never written to SQLite).
+    // Ephemeral connection-scoped one-shot handshake buffer if Slot 0 sends ClientHello
+    // eagerly before Slot 1 attaches (stored on Slot 0's WebSocket attachment so it survives
+    // hibernation and vanishes when Slot 0 closes; never written to SQLite).
     if (attachment.slot === 0 && !meta.everAttached[1]) {
-      if (this.pendingHello !== null) {
+      if (attachment.hello !== undefined) {
         await this.teardown(WS_CLOSE_TTL_OR_PROTOCOL, "handshake_buffer_full");
         return;
       }
@@ -137,7 +138,10 @@ export class ChannelRoom extends DurableObject<unknown> {
         await this.teardown(1009, "handshake_frame_too_large");
         return;
       }
-      this.pendingHello = new Uint8Array(bytes);
+      ws.serializeAttachment({
+        ...attachment,
+        hello: new Uint8Array(bytes),
+      } satisfies SocketAttachment);
       return;
     }
 
@@ -322,28 +326,33 @@ export class ChannelRoom extends DurableObject<unknown> {
     server.serializeAttachment(attachment);
 
     if (slot === 1) {
-      if (this.pendingHello !== null) {
-        const hello = this.pendingHello;
-        this.pendingHello = null;
+      const slot0 = this.ctx.getWebSockets("slot:0")[0];
+      const slot0Att = slot0 ? (slot0.deserializeAttachment() as SocketAttachment | null) : null;
+      const bufferedHello = slot0Att?.hello;
+
+      if (bufferedHello !== undefined) {
+        const helloCopy = new Uint8Array(bufferedHello);
+        // Immediately clear buffered hello from Slot 0's attachment
+        slot0!.serializeAttachment({
+          slot: 0,
+          ...(slot0Att?.sm ? { sm: slot0Att.sm } : {}),
+        } satisfies SocketAttachment);
         try {
-          server.send(hello);
+          server.send(helloCopy);
         } catch {
-          hello.fill(0);
+          helloCopy.fill(0);
           await this.teardown(1011, "forward_failed");
           return new Response(null, { status: 101, webSocket: client });
         }
-        hello.fill(0);
-      } else {
+        helloCopy.fill(0);
+      } else if (slot0) {
         // Notify Slot 0 that Slot 1 is attached so initiator can send ClientHello now
         // (supports hibernation while waiting with zero handshake bytes stored on Cloudflare).
-        const slot0 = this.ctx.getWebSockets("slot:0")[0];
-        if (slot0) {
-          try {
-            slot0.send(new Uint8Array([FRAME_PEER_JOINED]));
-          } catch {
-            await this.teardown(1011, "notify_failed");
-            return new Response(null, { status: 101, webSocket: client });
-          }
+        try {
+          slot0.send(new Uint8Array([FRAME_PEER_JOINED]));
+        } catch {
+          await this.teardown(1011, "notify_failed");
+          return new Response(null, { status: 101, webSocket: client });
         }
       }
     }
@@ -354,13 +363,14 @@ export class ChannelRoom extends DurableObject<unknown> {
   private async teardown(code: number, reason: string): Promise<void> {
     const meta = await this.loadMeta();
 
-    if (this.pendingHello) {
-      this.pendingHello.fill(0);
-      this.pendingHello = null;
-    }
     this.sealedMeta = null;
 
     for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.serializeAttachment(null);
+      } catch {
+        // Best-effort clear before close
+      }
       safeCloseSocket(ws, code, reason);
     }
 
