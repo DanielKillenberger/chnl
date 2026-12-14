@@ -8,6 +8,7 @@ import card from "./ui/og.png";
 import {
   ChannelRoom,
   DEFAULT_TTL_SECONDS,
+  MAX_CREATE_BODY_BYTES,
   MAX_SEALED_META_CHARS,
   MAX_TTL_SECONDS,
   MIN_TTL_SECONDS,
@@ -257,6 +258,78 @@ function getRoomStub(env: Env, channelId: string): DurableObjectStub {
   return env.CHANNEL_ROOM.get(doId);
 }
 
+async function readRequestTextBounded(
+  request: Request,
+  maxBytes: number,
+): Promise<
+  | { status: "ok"; text: string }
+  | { status: "too_large" }
+  | { status: "invalid_length" }
+  | { status: "invalid_utf8" }
+> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const trimmed = contentLengthHeader.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { status: "invalid_length" };
+    }
+    const declared = Number(trimmed);
+    if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+      try {
+        await request.body?.cancel();
+      } catch {
+        // Ignore body cancellation errors
+      }
+      return { status: "too_large" };
+    }
+    if (declared === 0) {
+      return { status: "ok", text: "" };
+    }
+  }
+
+  if (!request.body) {
+    return { status: "ok", text: "" };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { status: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(combined);
+    return { status: "ok", text };
+  } catch {
+    return { status: "invalid_utf8" };
+  }
+}
+
 async function handleCreateChannel(request: Request, env: Env): Promise<Response> {
   const limit = getRateLimit(env);
   const check = rateLimiter.check(getClientIp(request), limit, RATE_WINDOW_MS);
@@ -269,19 +342,25 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
   }
 
   let body: { ttl_seconds?: unknown; sealed_meta?: unknown; id_format?: unknown } = {};
-  const contentLength = request.headers.get("content-length");
-  if (contentLength !== "0") {
-    const raw = await request.text();
-    if (raw.trim().length > 0) {
-      try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          return jsonResponse({ error: "Body must be a JSON object" }, 400);
-        }
-        body = parsed as { ttl_seconds?: unknown; sealed_meta?: unknown };
-      } catch {
-        return jsonResponse({ error: "Invalid JSON body" }, 400);
+  const bodyRead = await readRequestTextBounded(request, MAX_CREATE_BODY_BYTES);
+  if (bodyRead.status === "too_large") {
+    return jsonResponse({ error: `Request body exceeds ${MAX_CREATE_BODY_BYTES} byte limit` }, 413);
+  }
+  if (bodyRead.status === "invalid_length") {
+    return jsonResponse({ error: "Invalid Content-Length header" }, 400);
+  }
+  if (bodyRead.status === "invalid_utf8") {
+    return jsonResponse({ error: "Request body must be valid UTF-8" }, 400);
+  }
+  if (bodyRead.text.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(bodyRead.text) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return jsonResponse({ error: "Body must be a JSON object" }, 400);
       }
+      body = parsed as { ttl_seconds?: unknown; sealed_meta?: unknown; id_format?: unknown };
+    } catch {
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
     }
   }
 

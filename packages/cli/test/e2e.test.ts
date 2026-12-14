@@ -137,6 +137,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
         role: string;
         purpose: string | null;
         fingerprint: string;
+        fingerprint_hex: string;
         status: string;
         peer_connected: boolean;
         messages: Array<{ text: string }>;
@@ -155,6 +156,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       expect(joinRes.messages).toEqual([]);
       expect(joinRes.next_action).toContain("Send the first message now with channel_send");
       expect(joinRes.fingerprint).toBeTruthy();
+      expect(joinRes.fingerprint_hex).toMatch(/^[0-9a-f]{16}$/);
 
       // 3. Agent B sends 2 messages BEFORE Agent A calls channel_recv (proves unread buffering + delivery acks)
       const sendB1 = parseToolJson<{ message_id: string; delivered: boolean }>(
@@ -178,6 +180,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
         peer_joined: boolean;
         peer_connected: boolean;
         fingerprint: string;
+        fingerprint_hex: string;
         messages: Array<{ id: string; text: string }>;
         timed_out: boolean;
       }>(
@@ -190,6 +193,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       expect(recvA.peer_joined).toBe(true);
       expect(recvA.peer_connected).toBe(true);
       expect(recvA.fingerprint).toBe(joinRes.fingerprint);
+      expect(recvA.fingerprint_hex).toBe(joinRes.fingerprint_hex);
       expect(recvA.timed_out).toBe(false);
       expect(recvA.messages.map((m) => m.text)).toEqual([
         "First buffered message",

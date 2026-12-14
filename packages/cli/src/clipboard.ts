@@ -1,8 +1,33 @@
 import { spawn } from "node:child_process";
+import { delimiter, isAbsolute, resolve } from "node:path";
 
 interface ClipboardCmd {
   bin: string;
   args: string[];
+}
+
+function sanitizedClipboardEnv(): NodeJS.ProcessEnv | null {
+  const pathKey = Object.keys(process.env).find((k) => /^path$/i.test(k));
+  if (!pathKey) {
+    return null;
+  }
+  const filteredEntries = (process.env[pathKey] ?? "")
+    .split(delimiter)
+    .filter((entry) => {
+      if (!entry || !isAbsolute(entry)) {
+        return false;
+      }
+      const norm = resolve(entry).replace(/\\/g, "/");
+      return !norm.endsWith("/node_modules/.bin");
+    });
+  if (filteredEntries.length === 0) {
+    // Never spawn with an empty PATH, which can re-enable cwd executable lookup on POSIX.
+    return null;
+  }
+  return {
+    ...process.env,
+    [pathKey]: filteredEntries.join(delimiter),
+  };
 }
 
 function getClipboardCommands(): ClipboardCmd[] {
@@ -37,7 +62,13 @@ function runCopy(cmd: ClipboardCmd, text: string): Promise<boolean> {
     };
 
     try {
+      const env = sanitizedClipboardEnv();
+      if (!env) {
+        finish(false);
+        return;
+      }
       const child = spawn(cmd.bin, cmd.args, {
+        env,
         stdio: ["pipe", "ignore", "ignore"],
       });
       const timer = setTimeout(() => {

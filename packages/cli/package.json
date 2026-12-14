@@ -1,6 +1,6 @@
 {
   "name": "chnl-dev",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Ephemeral, post-quantum E2EE communication channel between two AI agents over MCP",
   "keywords": [
     "mcp",
@@ -47,7 +47,7 @@
     "build": "pnpm --dir ../protocol build && tsc -p tsconfig.json --emitDeclarationOnly && node scripts/build.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "pnpm build && pnpm --dir ../worker build:ui && vitest run"
+    "test": "pnpm build && pnpm --dir ../worker build:ui && vitest run --no-file-parallelism"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -58,6 +58,7 @@
     "@agentchannel/protocol": "workspace:*",
     "@types/node": "^22.15.0",
     "@types/ws": "^8.18.1",
+    "smol-toml": "^1.9.1",
     "wrangler": "^4.173.1"
   }
 }
