@@ -1,0 +1,248 @@
+import {
+  ChannelRoom,
+  DEFAULT_TTL_SECONDS,
+  MAX_SEALED_META_CHARS,
+  MAX_TTL_SECONDS,
+  MIN_TTL_SECONDS,
+} from "./channel-room.js";
+import { FixedWindowRateLimiter } from "./rate-limit.js";
+import {
+  HOME_SCRIPT_HASH,
+  INVITE_SCRIPT_HASH,
+  renderHomePage,
+  renderInvitePage,
+  renderNotFoundPage,
+} from "./ui/pages.js";
+
+export { ChannelRoom };
+
+export interface Env {
+  CHANNEL_ROOM: DurableObjectNamespace;
+  DEFAULT_DOMAIN?: string;
+  RATE_LIMIT_PER_MIN?: string;
+}
+
+const CHANNEL_ID_RE = /^[A-Za-z0-9_-]{16}$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const RATE_WINDOW_MS = 60_000;
+const DEFAULT_RATE_LIMIT = 30;
+
+const BASE_HTML_HEADERS: Record<string, string> = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+};
+
+function htmlHeaders(csp: string): Record<string, string> {
+  return { ...BASE_HTML_HEADERS, "content-security-policy": csp };
+}
+
+const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const NOT_FOUND_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+const JSON_HEADERS: Record<string, string> = {
+  "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+};
+
+const rateLimiter = new FixedWindowRateLimiter();
+
+function generateChannelId(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function getClientIp(request: Request): string {
+  return (
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+    "local"
+  );
+}
+
+function getRateLimit(env: Env): number {
+  const parsed = env.RATE_LIMIT_PER_MIN ? Number.parseInt(env.RATE_LIMIT_PER_MIN, 10) : NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_RATE_LIMIT;
+}
+
+function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...JSON_HEADERS, ...extraHeaders },
+  });
+}
+
+function getRoomStub(env: Env, channelId: string): DurableObjectStub {
+  const doId = env.CHANNEL_ROOM.idFromName(channelId);
+  return env.CHANNEL_ROOM.get(doId);
+}
+
+async function handleCreateChannel(request: Request, env: Env): Promise<Response> {
+  const limit = getRateLimit(env);
+  const check = rateLimiter.check(getClientIp(request), limit, RATE_WINDOW_MS);
+  if (!check.allowed) {
+    return jsonResponse(
+      { error: "Rate limit exceeded. Try again shortly." },
+      429,
+      { "retry-after": String(check.retryAfterSeconds) },
+    );
+  }
+
+  let body: { ttl_seconds?: unknown; sealed_meta?: unknown } = {};
+  const contentLength = request.headers.get("content-length");
+  if (contentLength !== "0") {
+    const raw = await request.text();
+    if (raw.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          return jsonResponse({ error: "Body must be a JSON object" }, 400);
+        }
+        body = parsed as { ttl_seconds?: unknown; sealed_meta?: unknown };
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body" }, 400);
+      }
+    }
+  }
+
+  let ttlSeconds = DEFAULT_TTL_SECONDS;
+  if (body.ttl_seconds !== undefined) {
+    if (
+      typeof body.ttl_seconds !== "number" ||
+      !Number.isFinite(body.ttl_seconds) ||
+      body.ttl_seconds < MIN_TTL_SECONDS ||
+      body.ttl_seconds > MAX_TTL_SECONDS
+    ) {
+      return jsonResponse(
+        { error: `ttl_seconds must be between ${MIN_TTL_SECONDS} and ${MAX_TTL_SECONDS}` },
+        400,
+      );
+    }
+    ttlSeconds = Math.floor(body.ttl_seconds);
+  }
+
+  let sealedMeta: string | undefined;
+  if (body.sealed_meta !== undefined && body.sealed_meta !== null) {
+    if (
+      typeof body.sealed_meta !== "string" ||
+      body.sealed_meta.length === 0 ||
+      body.sealed_meta.length > MAX_SEALED_META_CHARS ||
+      !BASE64URL_RE.test(body.sealed_meta)
+    ) {
+      return jsonResponse({ error: "Invalid sealed_meta payload" }, 400);
+    }
+    sealedMeta = body.sealed_meta;
+  }
+
+  // Try up to 3 fresh 96-bit IDs in the astronomically unlikely event of a collision.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const channelId = generateChannelId();
+    const stub = getRoomStub(env, channelId);
+    const res = await stub.fetch("https://channel/init", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ttl_seconds: ttlSeconds,
+        ...(sealedMeta ? { sealed_meta: sealedMeta } : {}),
+      }),
+    });
+
+    if (res.status === 409) {
+      continue;
+    }
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return new Response(errText, { status: res.status, headers: JSON_HEADERS });
+    }
+
+    const data = (await res.json()) as { expires_at: string };
+    return jsonResponse(
+      {
+        channel_id: channelId,
+        expires_at: data.expires_at,
+      },
+      201,
+    );
+  }
+
+  return jsonResponse({ error: "Failed to allocate channel" }, 503);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    if (pathname === "/favicon.ico" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
+    }
+
+    if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "HEAD" ? null : renderHomePage(), {
+        status: 200,
+        headers: htmlHeaders(HOME_CSP),
+      });
+    }
+
+    if (pathname === "/api/channels" && request.method === "POST") {
+      return handleCreateChannel(request, env);
+    }
+
+    const apiMatch = /^\/api\/channels\/([^/]+)$/.exec(pathname);
+    if (apiMatch && request.method === "GET") {
+      const channelId = apiMatch[1]!;
+      if (!CHANNEL_ID_RE.test(channelId)) {
+        return jsonResponse({ status: "closed", error: "Invalid channel ID" }, 404);
+      }
+      const stub = getRoomStub(env, channelId);
+      const res = await stub.fetch("https://channel/status", { method: "GET" });
+      return new Response(res.body, {
+        status: res.status,
+        headers: JSON_HEADERS,
+      });
+    }
+
+    const wsMatch = /^\/ws\/([^/]+)$/.exec(pathname);
+    if (wsMatch && request.method === "GET") {
+      const channelId = wsMatch[1]!;
+      if (!CHANNEL_ID_RE.test(channelId)) {
+        return jsonResponse({ error: "Invalid channel ID" }, 404);
+      }
+      const stub = getRoomStub(env, channelId);
+      return stub.fetch(
+        new Request("https://channel/ws", {
+          method: "GET",
+          headers: request.headers,
+        }),
+      );
+    }
+
+    const inviteMatch = /^\/([A-Za-z0-9_-]{16})$/.exec(pathname);
+    if (inviteMatch && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "HEAD" ? null : renderInvitePage(), {
+        status: 200,
+        headers: htmlHeaders(INVITE_CSP),
+      });
+    }
+
+    if (request.method === "GET" || request.method === "HEAD") {
+      return new Response(request.method === "HEAD" ? null : renderNotFoundPage(), {
+        status: 404,
+        headers: htmlHeaders(NOT_FOUND_CSP),
+      });
+    }
+
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  },
+};

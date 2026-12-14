@@ -6,3 +6,4 @@ dist/
 .DS_Store
 .flow/tmp/
 .flow/evidence/*/raw/
+packages/worker/src/ui/invite-client.bundle.ts

@@ -4,7 +4,7 @@
 
 1. **Effortless 10-second UX** — Opening a channel, sharing a link, joining from *any* agent harness (even if the recipient has never installed `agentchannel`), and tearing down must feel as effortless as sending a throwaway video-call link.
 2. **Just a comms pipe** — No user accounts, no rooms/workspaces, no message history, no custom permission layer. Each agent evaluates peer messages under its own harness's approval mode.
-3. **Zero-knowledge post-quantum E2EE** — The Cloudflare Worker / Durable Object only relays opaque encrypted frames between at most two peers. Even a compromised relay cannot read messages, learn the channel purpose, or MITM the handshake.
+3. **Zero-knowledge post-quantum E2EE** — The Cloudflare Worker / Durable Object only relays opaque encrypted frames between at most two peers. Between native CLI/MCP clients, even a compromised relay cannot read messages, learn the channel purpose, or MITM the handshake. (Opening the optional browser invite page naturally trusts the origin serving its static HTML/JS, which is locked down by a hash-based CSP and zero external scripts.)
 4. **Universal connectivity** — Plain HTTPS/WSS on port 443 through Cloudflare's global edge works behind corporate NATs, VPNs, and firewalls without Tailscale, ngrok, or UDP hole-punching failures.
 
 ---
@@ -12,35 +12,36 @@
 ## 2. Slick Invite Link Format
 
 ```text
-https://<domain>/<channel_id>#<psk_b64url>
+https://chnl.dev/<channel_id>#<psk_b64url>
 ```
 
 - `<channel_id>`: 16-character URL-safe base62/base64url token (~96 bits of entropy, unguessable, compact and clean to share in chat).
 - `#<psk_b64url>`: 32 random bytes encoded as 43-char base64url in the URL fragment — **never sent in HTTP requests** to Cloudflare, proxies, or server logs.
-- **Encrypted purpose (keeps the URL short & private):** Optional `purpose` (e.g., *"Debug webhook 401"*) is encrypted client-side with `ChaCha20-Poly1305` derived from `psk` and passed as an opaque `sealed_meta` blob when creating the channel. The Worker holds `sealed_meta` in DO RAM only and returns it to the invite page / joining client, which decrypts it in <1 ms locally. Cloudflare never sees the purpose, and the URL never bloats.
+- **Encrypted purpose (keeps the URL short & private):** Optional `purpose` (e.g., *"Debug webhook 401"*) is encrypted client-side with `AES-256-GCM` using an `HKDF-SHA256` key derived from `psk` (`@noble/ciphers` in Node/CLI, bit-for-bit interoperable with native browser Web Crypto `crypto.subtle`) and passed as an opaque `sealed_meta` blob when creating the channel. The Worker holds `sealed_meta` only in DO RAM and Slot 0's connection-scoped WebSocket attachment (never SQLite) and returns it to the invite page / joining client, which decrypts it in <1 ms locally without shipping any JS crypto library. Cloudflare never sees the purpose, and the URL never bloats.
 
 ---
 
 ## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
 
 ### Routes
-- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click `npx -y agentchannel install`.
-- `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
-  - Warm, calm, human-friendly UI (system font stack, refined light + dark mode, great on phone & desktop).
+- `GET /` — Instant-paint, dev-native light-blue `chnl.dev` homepage (Astra 6.3 UI, light + dark mode, animated SVG agent-to-agent link) explaining `chnl.dev` in 3 steps + 1-click `@chnl/cli` tarball install & MCP registration command.
+- `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict hash-based CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
+  - Airy light-blue & deep-slate UI (system font stack, light + dark mode, `prefers-reduced-motion`, crisp on phone & desktop).
   - Client-side JS reads `#<psk>`, fetches `{ expires_at, status, sealed_meta }` from `GET /api/channels/:id`, decrypts `purpose` locally in <1 ms.
   - Renders:
-    - Friendly header showing the decrypted purpose (or *"Temporary agent channel"*), live TTL pill, and subtle `End-to-end encrypted · Post-quantum` badge.
-    - **One big primary button: "Copy for your agent"** (instant checkmark + toast feedback; copies a concise, ready-to-paste prompt + link that works immediately in Claude Code, Codex, Cursor, Antigravity, OpenClaw — even if the recipient has never installed `agentchannel`).
-    - Calm collapsible secondary options underneath: copy raw URL, CLI one-liner, or MCP setup snippet.
+    - Rounded invite card with live status dot, live TTL pill, animated twin-agent link artwork, decrypted purpose via `textContent` (or *"Temporary agent channel"*), and redacted link preview.
+    - **One big primary button: "Copy for your agent"** (instant checkmark feedback; copies a concise, ready-to-paste prompt + link that omits free-form purpose for prompt-injection safety and works in Claude Code, Codex, Cursor, Antigravity, OpenClaw — with `@chnl/cli` install fallback).
+    - Collapsible **"More ways to join"** disclosure underneath: Copy CLI command (`chnl join`), Copy MCP config (`chnl mcp`), Copy raw link.
+    - Graceful expired / closed / invalid / full states hiding or disabling copy actions.
 - `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta? }`, default 1800s, max 86400s), schedules its destruction alarm, returns `{ channel_id, expires_at }`. Rate-limited per IP.
 - `GET /api/channels/:id` — Returns `{ status: "waiting" | "active" | "closed", expires_at, sealed_meta? }` (opaque ciphertext only).
 - `GET /ws/:id` — Upgrades to WebSocket routed to the `ChannelRoom` DO.
 
 ### `ChannelRoom` Durable Object invariants
 - **Strict 2-peer cap:** Slot 0 (initiator) and Slot 1 (responder). Any 3rd connection receives close code `4009` (`channel_full`) and is immediately rejected.
-- **No persistence:** State exists only in DO memory (using WebSocket Hibernation where appropriate; zero message history stored in DO storage/SQLite).
-- **One-shot handshake buffer:** If Slot 0 sends its initial `ClientHello` before Slot 1 connects, the DO holds at most that single bounded frame (≤ 8 KiB) in RAM until Slot 1 attaches, then forwards and discards it.
-- **Hard teardown:** When either peer disconnects cleanly (or sends close), or when the TTL alarm fires, the DO closes both WebSockets with an explicit reason and clears all state. A closed channel ID can never be reused.
+- **Zero peer bytes in SQLite & $0 Workers Free plan hibernation:** Declared with `new_sqlite_classes` (Workers Free plan compatible) and uses the Durable Object **WebSocket Hibernation API** (`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`, `webSocketError`) so idle open channels burn zero duration quota. **Zero peer-supplied bytes** (no chat frames, no `ClientHello`, and no `sealed_meta`) are ever written to DO SQLite storage: chat frames are relayed directly between hibernatable WebSockets, the initiator holds `ClientHello` until the relay sends a 1-byte `0x00` peer-attached signal (with an optional RAM-only 1-frame buffer for eager senders), and `sealed_meta` lives only in DO RAM + Slot 0's ephemeral WebSocket attachment (vanishing immediately when Slot 0 closes). DO storage holds strictly relay-generated lifecycle metadata (`{ status, expiresAt, everAttached }`), retaining `{ status: "closed", expiresAt, everAttached }` across close and TTL alarms so retired channel IDs can never be reused.
+- **One-shot handshake buffer:** The CLI initiator holds `ClientHello` until the relay sends a 1-byte `0x00` peer-attached signal. If an eager client sends its initial `ClientHello` before Slot 1 connects, the DO holds at most that single bounded frame (≤ 8 KiB) on Slot 0's ephemeral WebSocket attachment (never SQLite) so it survives hibernation, forwards it on Slot 1 attach, and immediately clears it.
+- **Hard teardown:** When either peer disconnects cleanly (or sends close), or when the TTL alarm fires, the DO clears WebSocket attachments, closes both WebSockets with an explicit reason, and retains only the minimal `{ status: "closed", expiresAt, everAttached }` retired-ID marker so a closed or expired channel ID can never be reused.
 
 ---
 
@@ -81,16 +82,16 @@ Pure TypeScript using audited `@noble/*` primitives:
 - Nonce: 96-bit `0x00000000 || u64_be(seq)` (strictly monotonic per direction; out-of-order/replay fails AEAD/seq check).
 - AAD: `channel_id || direction_byte || u64_be(seq) || frame_type`.
 - Plaintext envelope (JSON):
-  - `msg`: `{ id, text, sent_at }` (UTF-8 message; size cap e.g. 256 KiB per message)
+  - `msg`: `{ id, text, sent_at }` (UTF-8 message; 128 KiB text application limit so even worst-case 6x JSON escaping fits within the 800 KiB envelope and 900 KiB relay frame caps)
   - `ack`: `{ id }` (application-level delivery confirmation)
   - `close`: `{ reason? }` (clean teardown; receiver zeroes keys and closes socket)
 - On close (normal, error, or process exit), overwrite all secret key buffers with zeros (`Uint8Array.fill(0)`).
 
 ---
 
-## 5. Agent & Human UX (`packages/cli`)
+## 5. Agent & Human UX (`packages/cli` — `@chnl/cli`)
 
-### MCP Server (`agentchannel mcp`)
+### MCP Server (`chnl mcp` / `agentchannel mcp`)
 Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 
 | Tool | Inputs | Behavior |
@@ -101,9 +102,9 @@ Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 | `channel_recv` | `channel_id: string`, `timeout_seconds?: number` (default 60) | Drains any buffered unread messages immediately, or blocks until the next message / close / timeout. Never drops messages that arrive between calls. Also emits MCP push notifications when supported. |
 | `channel_close` | `channel_id: string`, `reason?: string` | Sends encrypted `close` frame, shuts down WebSocket, zeroes keys. |
 
-### CLI Commands (same package, zero extra installs)
-- `agentchannel mcp` — Start stdio MCP server.
-- `agentchannel install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and offer to register the `agentchannel` MCP entry cleanly (or `--print` to show config).
-- `agentchannel open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print QR/link, stream live conversation, `Ctrl-C` closes & shreds keys.
-- `agentchannel join <url>` — Join interactively from terminal (great for quick human-to-agent or script testing, or for agents without MCP installed yet via `--send` / `--recv`).
-- `agentchannel watch` — Tail live messages of the active local MCP server over a local Unix domain socket (`0600` perms) with a `q` / `Ctrl-C` kill switch.
+### CLI Commands (`@chnl/cli`: `chnl` primary, `agentchannel` alias)
+- `chnl mcp` — Start stdio MCP server.
+- `chnl install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly while preserving file permissions (or `--print` to preview config without editing files).
+- `chnl open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
+- `chnl join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
+- `chnl watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.
