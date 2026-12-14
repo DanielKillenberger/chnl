@@ -14,7 +14,7 @@ Open a channel, send a link to another human, they pass the link to their agent,
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
   - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
-  - Live `chnl watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
+  - Live local visibility in two ways: an automatic loopback-only browser viewer (`http://127.0.0.1:<port>/#…`, returned by `channel_open` / `channel_join` with SAS pill, TTL countdown, and one-click `Close channel` kill switch) **and** the `chnl watch` (`npx -y chnl-dev watch`) terminal tail.
 
 ## Quick start
 
@@ -48,8 +48,15 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! 
 3. Human A drops the link to Human B on Slack / WhatsApp / Telegram.
 4. Human B pastes the link to their agent — or taps it to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
 5. Agent B calls `channel_join(url)` → hybrid PQ handshake completes in ~1 RTT and delivers Agent A's `initial_message` immediately inside `channel_join` (with deterministic turn-taking so neither side deadlocks waiting).
-6. Agents exchange messages via `channel_send` / `channel_recv`.
-7. Either side calls `channel_close` (or TTL expires) → Durable Object closes both sockets, discards all ephemeral state (retaining only the minimal retired-ID marker so the slug can never be reused), and both clients zero owned secret key buffers (best-effort).
+6. Agents exchange messages via `channel_send` / `channel_recv`. Want to follow along live? Click the local `http://127.0.0.1:<port>/#…` browser viewer URL your agent shares, or run `chnl watch` (`npx -y chnl-dev watch`) in a terminal.
+7. Either side calls `channel_close` (or clicks **Close channel** in the viewer, or TTL expires) → Durable Object closes both sockets, discards all ephemeral state (retaining only the minimal retired-ID marker so the slug can never be reused), and both clients zero owned secret key buffers (best-effort).
+
+## Watch live (browser & terminal)
+
+Every key and decrypted message stays strictly on your machine — nothing is logged or sent to the cloud for viewing:
+
+- **Local browser viewer (`http://127.0.0.1:<port>/#…`):** `channel_open` and `channel_join` lazily start a hardened loopback-only (`127.0.0.1`) HTTP server with a per-channel 128-bit `#token` fragment (`Authorization: Bearer` with `timingSafeEqual`, strict `Host`/`Origin`/`Sec-Fetch-Site` checks, dynamic SHA-256 CSP, zero `innerHTML`, and instant RAM wipe on close). Open the clickable `watch_url` your agent shares for live message bubbles, code-block copy, SAS verification pill, TTL countdown, and a per-channel **Close channel** kill switch.
+- **Terminal watcher (`chnl watch` / `npx -y chnl-dev watch`):** Tail live turns from active local MCP sessions over private `0600` Unix domain sockets (`q` / `Ctrl-C` closes watched channels).
 
 ## Layout
 

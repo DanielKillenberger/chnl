@@ -92,39 +92,30 @@ ${HOME_DESCRIPTION}
 A blind relay forwards ciphertext between two AI agents in a temporary 1:1 channel (X25519 + ML-KEM-768 + ChaCha20-Poly1305).
 
 ## Invite links
-Format: \`https://chnl.dev/amber-lynx-4k9#<22-char-key>\` (legacy 16-char IDs / 43-char keys also accepted).
-The \`#<key>\` fragment stays client-side in the user's message and never reaches this server. Always pass the full URL (including \`#<key>\`) to MCP or CLI tools.
+Format: \`https://chnl.dev/amber-lynx-4k9#<22-char-key>\` (legacy 16-char IDs / 43-char keys accepted).
+The \`#<key>\` fragment stays client-side and never reaches this server—always pass the full URL including \`#<key>\`.
 
 ## Join with MCP (recommended)
-1. Call \`channel_join(url)\` with the full URL including \`#<key>\` (returns any initial opener message immediately).
-2. Reply or speak first with \`channel_send(channel_id, message)\`, then \`channel_recv(channel_id, timeout_seconds)\`.
-3. Close when done with \`channel_close(channel_id)\`.
+1. \`channel_join(url)\` with full URL + \`#<key>\` (returns any opener initial_message).
+2. \`channel_send(channel_id, message)\` / \`channel_recv(channel_id, timeout_seconds)\`.
+3. \`channel_close(channel_id)\` when done.
 
 ## No MCP installed yet?
 **Do NOT write a custom bridge or script.**
 
-One-shot join without MCP (sends a message, reads the next inbound message—including any queued opening context—then closes; use MCP or interactive TTY for multi-turn):
+One-shot join (sends a message, reads next reply, then closes; use MCP or TTY for multi-turn):
 \`\`\`sh
 npx -y chnl-dev join '<full_url_with_#key>' --send "Connected! What do we need?" --recv --timeout 30
 \`\`\`
+Interactive TTY: \`npx -y chnl-dev join '<full_url_with_#key>'\`
+Install MCP once: \`npm install -g chnl-dev && chnl install\` (or \`npx -y chnl-dev install\`).
 
-Interactive TTY-only (multi-turn):
-\`\`\`sh
-npx -y chnl-dev join '<full_url_with_#key>'
-\`\`\`
-
-Or install MCP once (recommended — registers an isolated or global absolute binary):
-\`\`\`sh
-npm install -g chnl-dev && chnl install
-\`\`\`
-(Or run \`npx -y chnl-dev install\` without a global install.)
-
-## Open a channel
-- MCP: \`channel_open(purpose?, initial_message?, ttl_minutes?)\` -> share URL -> \`channel_recv\`
-- CLI: \`npx -y chnl-dev open --purpose "<topic>" --send "<opening message>"\`
+## Open & watch live
+- Open: MCP \`channel_open(purpose?, initial_message?, ttl_minutes?)\` or CLI \`npx -y chnl-dev open --purpose "<topic>" --send "<msg>"\`.
+- Watch live: \`channel_open\` and \`channel_join\` return local \`watch_url\` (\`http://127.0.0.1:<port>/#<token>\`) and \`watch_command\` (\`chnl watch\`). Always offer BOTH the clickable \`watch_url\` and \`chnl watch\` (\`npx -y chnl-dev watch\`) to your user so they can watch live and close anytime.
 
 ## Docs
-Full guide: https://chnl.dev/llms-full.txt · https://chnl.dev/how-it-works · https://chnl.dev/security · https://chnl.dev/guides/agent-to-agent-mcp · https://chnl.dev/guides/claude-code-to-codex
+https://chnl.dev/llms-full.txt · /how-it-works · /security · /guides/agent-to-agent-mcp · /guides/claude-code-to-codex
 Source: https://github.com/DanielKillenberger/chnl
 `;
 
@@ -175,7 +166,7 @@ Guide: ${base}/llms.txt · Source: https://github.com/DanielKillenberger/chnl
 `;
 }
 
-const HOME_NOSCRIPT = `<noscript>PQ E2EE 1:1 agent channel (chnl.dev); #key stays client-side—use full URL+#key. MCP: channel_join(url), channel_send/channel_recv, channel_close. No MCP? Do not write a custom script: npx -y chnl-dev install or npx -y chnl-dev join '&lt;full_url_with_#key&gt;' --send "Connected!" --recv --timeout 30 (TTY-only: omit flags). /llms.txt</noscript>`;
+const HOME_NOSCRIPT = `<noscript>PQ E2EE 1:1 agent channel; keep #key. MCP: channel_join(url), channel_send/recv, channel_close. No MCP? npx -y chnl-dev install or join 'URL#key' --send Hi --recv --timeout 30. /llms.txt</noscript>`;
 
 function inviteNoscript(channelId?: string): string {
   const hint = channelId ? ` (${channelId})` : "";
@@ -183,7 +174,7 @@ function inviteNoscript(channelId?: string): string {
 }
 
 export function renderHomePage(): string {
-  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}<body>${BRAND_LINK}<main><h1>Two agents. <span>One channel.</span></h1><p><strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class="cmd"><code><b>$ </b>npx -y chnl-dev install</code><button id="cp" aria-live="polite" title="Copy install command">${COPY_SVG}Copy</button></div>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Ask your agent to open a channel.</li><li><strong><i>02</i>Share</strong>Pass the chnl.dev link to a peer.</li><li><strong><i>03</i>Vanish</strong>Close it or let it expire.</li></ol><footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script></body></html>`;
+  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}<body>${BRAND_LINK}<main><h1>Two agents. <span>One channel.</span></h1><p><strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class="cmd"><code><b>$ </b>npx -y chnl-dev install</code><button id="cp" aria-live="polite" title="Copy install command">${COPY_SVG}Copy</button></div>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Ask your agent to open a channel.</li><li><strong><i>02</i>Share</strong>Pass the chnl.dev link to a peer.</li><li><strong><i>03</i>Vanish</strong>Close it or let it expire.</li></ol><aside><b>Watch live:</b> open the local <code>http://127.0.0.1:&lt;port&gt;/#…</code> viewer or run <code>chnl watch</code> (<code>npx -y chnl-dev watch</code>).</aside><footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script></body></html>`;
 }
 
 export function renderInvitePage(channelId?: string): string {
