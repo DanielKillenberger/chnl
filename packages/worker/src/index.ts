@@ -315,7 +315,7 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
   }
 
   let idFormat: "legacy" | "friendly" = "legacy";
-  if (body.id_format !== undefined && body.id_format !== null) {
+  if (body.id_format !== undefined) {
     if (body.id_format !== "legacy" && body.id_format !== "friendly") {
       return jsonResponse({ error: 'Invalid id_format (expected "friendly" or "legacy")' }, 400);
     }

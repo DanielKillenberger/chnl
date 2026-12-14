@@ -45,6 +45,28 @@ const VALUE_FLAGS = new Set([
   "target",
 ]);
 
+const KNOWN_FLAGS = new Set([
+  ...VALUE_FLAGS,
+  "print",
+  "no-copy",
+  "recv",
+  "help",
+  "version",
+]);
+
+function isRecognizedOptionToken(token: string): boolean {
+  if (token === "--" || token === "-h" || token === "-v") {
+    return true;
+  }
+  if (!token.startsWith("--")) {
+    return false;
+  }
+  const body = token.slice(2);
+  const eq = body.indexOf("=");
+  const name = eq === -1 ? body : body.slice(0, eq);
+  return KNOWN_FLAGS.has(name);
+}
+
 function parseFlags(args: string[]): { flags: Record<string, string | boolean>; positional: string[] } {
   const flags: Record<string, string | boolean> = {};
   const positional: string[] = [];
@@ -63,19 +85,17 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
         const key = arg.slice(2);
         const next = args[i + 1];
         if (VALUE_FLAGS.has(key)) {
-          if (next === undefined) {
-            throw new Error(`Missing value for --${key}`);
+          if (next === undefined || isRecognizedOptionToken(next)) {
+            throw new Error(
+              `Missing value for --${key} (use --${key}=<value> if the value matches a CLI option)`,
+            );
           }
           flags[key] = next;
           i++;
         } else if (
           next !== undefined &&
           !next.startsWith("-") &&
-          key !== "print" &&
-          key !== "no-copy" &&
-          key !== "recv" &&
-          key !== "help" &&
-          key !== "version"
+          !KNOWN_FLAGS.has(key)
         ) {
           flags[key] = next;
           i++;

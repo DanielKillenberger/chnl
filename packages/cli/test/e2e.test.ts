@@ -536,14 +536,19 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
         }),
       ).rejects.toThrow(/Interactive join requires a TTY/);
 
-      // Missing value for --send must fail fast before opening/joining
+      // Missing value for --send (at end or followed by another known option) must fail fast
       await expect(
         execFileAsync(process.execPath, [binPath, "open", "--relay", origin, "--send"], {
           env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" },
         }),
       ).rejects.toThrow(/Missing value for --send/);
+      await expect(
+        execFileAsync(process.execPath, [binPath, "join", initiator.url, "--send", "--recv"], {
+          env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" },
+        }),
+      ).rejects.toThrow(/Missing value for --send/);
 
-      // Dash-prefixed --send value must be preserved verbatim (not swallowed as a flag)
+      // Dash-prefixed --send value and --send=<option-like> value must be preserved verbatim
       const dashJoiner = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5 });
       try {
         const dashCli = execFileAsync(
@@ -556,6 +561,20 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
         await dashCli;
       } finally {
         await dashJoiner.close("cleanup");
+      }
+
+      const eqJoiner = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5 });
+      try {
+        const eqCli = execFileAsync(
+          process.execPath,
+          [binPath, "join", eqJoiner.url, "--send=--recv"],
+          { env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" } },
+        );
+        const eqReceived = await eqJoiner.recv(10);
+        expect(eqReceived.messages.map((m) => m.text)).toEqual(["--recv"]);
+        await eqCli;
+      } finally {
+        await eqJoiner.close("cleanup");
       }
 
       const responder = await ChannelPeer.join({ url: initiator.url });

@@ -192,7 +192,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     // Even the maximum-length valid friendly slug (12-12-3 = 29 chars) must stay under 10 KB
     const maxSlugRes = await fetch(`${origin}/aaaaaaaaaaaa-bbbbbbbbbbbb-zzz`);
     expect(maxSlugRes.status).toBe(200);
-    expect(Buffer.byteLength(await maxSlugRes.text(), "utf8")).toBeLessThan(10_240);
+    const maxSlugHtml = await maxSlugRes.text();
+    expect(Buffer.byteLength(maxSlugHtml, "utf8")).toBeLessThan(10_240);
+    // Unquoted SVG attributes must keep a space before `/>` so HTML5 doesn't fold `/` into the value
+    expect(maxSlugHtml).not.toMatch(/=(?!["'])[^\s>]*\/>/);
+    expect(homeHtml).not.toMatch(/=(?!["'])[^\s>]*\/>/);
     expect(inviteHtml).toContain("Copy for your agent");
     expect(inviteHtml).toContain("npx -y chnl-dev install");
     expect(inviteHtml).toContain("npx -y chnl-dev join");
@@ -482,13 +486,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(created.channel_id).toMatch(FRIENDLY_CHANNEL_ID_RE);
     expect(Date.parse(created.expires_at)).toBeGreaterThan(Date.now());
 
-    // Invalid id_format is rejected
-    const badFormat = await fetch(`${origin}/api/channels`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ttl_seconds: 600, id_format: "emoji" }),
-    });
-    expect(badFormat.status).toBe(400);
+    // Invalid and null id_format values are rejected
+    for (const badVal of ["emoji", null]) {
+      const badFormat = await fetch(`${origin}/api/channels`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ttl_seconds: 600, id_format: badVal }),
+      });
+      expect(badFormat.status).toBe(400);
+    }
 
     const inviteUrl = formatInviteUrl(origin, created.channel_id, psk);
     expect(inviteUrl).toContain(`/${created.channel_id}#`);
