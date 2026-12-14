@@ -18,6 +18,7 @@ permissions:
 concurrency:
   group: publish-npm
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
@@ -242,7 +243,7 @@ jobs:
             printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$NPMRC_TMP"
             export NPM_CONFIG_USERCONFIG="$NPMRC_TMP"
             export NODE_AUTH_TOKEN="$NPM_TOKEN"
-            AUTH_MODE="NPM_TOKEN"
+            AUTH_MODE="OIDC Trusted Publishing (with NPM_TOKEN fallback)"
           else
             unset NODE_AUTH_TOKEN || true
             AUTH_MODE="OIDC Trusted Publishing"
@@ -258,7 +259,7 @@ jobs:
               echo "- Commit: \`${GITHUB_SHA}\`"
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            if [ "$AUTH_MODE" = "OIDC Trusted Publishing" ]; then
+            if [ -z "${NPM_TOKEN:-}" ]; then
               echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing (NPM_TOKEN is not set). Configure an npm Trusted Publisher for DanielKillenberger/chnl -> publish-npm.yml, or add an NPM_TOKEN repository secret."
               {
                 echo "### npm publish failed (\`${PKG_NAME}@${PKG_VERSION}\`)"
@@ -269,11 +270,11 @@ jobs:
                 echo "2. **Access token fallback:** Add an npm Granular Access Token with publish permission as GitHub repository secret \`NPM_TOKEN\`."
               } >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} using NPM_TOKEN."
+              echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing and NPM_TOKEN fallback."
               {
                 echo "### npm publish failed (\`${PKG_NAME}@${PKG_VERSION}\`)"
                 echo ""
-                echo "Publish failed while authenticating with \`NPM_TOKEN\`. Verify that the token has publish permission for \`${PKG_NAME}\` and has not expired."
+                echo "Publish failed (OIDC Trusted Publishing did not succeed and \`NPM_TOKEN\` fallback failed). Verify that \`NPM_TOKEN\` has publish permission for \`${PKG_NAME}\` and has not expired, or check your npm Trusted Publisher configuration."
               } >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
