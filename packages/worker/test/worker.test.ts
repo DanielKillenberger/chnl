@@ -94,8 +94,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const homeRes = await fetch(`${origin}/`);
     expect(homeRes.status).toBe(200);
     const homeHtml = await homeRes.text();
-    expect(homeHtml).toContain("npm i -g ./agentchannel-0.1.0.tgz && agentchannel install".replace("&&", "&amp;&amp;"));
+    expect(homeHtml).toContain("npm i -g ./chnl-cli-0.1.0.tgz && chnl install".replace("&&", "&amp;&amp;"));
     expect(homeHtml).not.toContain("npx -y agentchannel");
+    expect(homeHtml).toContain("Two agents.");
     expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
     expect(homeHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
 

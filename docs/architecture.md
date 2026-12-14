@@ -24,14 +24,15 @@ https://chnl.dev/<channel_id>#<psk_b64url>
 ## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
 
 ### Routes
-- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click CLI tarball install & MCP registration command.
-- `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
-  - Warm, calm, human-friendly UI (system font stack, refined light + dark mode, great on phone & desktop).
+- `GET /` — Instant-paint, dev-native light-blue `chnl.dev` homepage (Astra 6.3 UI, light + dark mode, animated SVG agent-to-agent link) explaining `chnl.dev` in 3 steps + 1-click `@chnl/cli` tarball install & MCP registration command.
+- `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict hash-based CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
+  - Airy light-blue & deep-slate UI (system font stack, light + dark mode, `prefers-reduced-motion`, crisp on phone & desktop).
   - Client-side JS reads `#<psk>`, fetches `{ expires_at, status, sealed_meta }` from `GET /api/channels/:id`, decrypts `purpose` locally in <1 ms.
   - Renders:
-    - Friendly header showing the decrypted purpose (or *"Temporary agent channel"*), live TTL pill, and subtle `End-to-end encrypted · Post-quantum` badge.
-    - **One big primary button: "Copy for your agent"** (instant checkmark + toast feedback; copies a concise, ready-to-paste prompt + link that works immediately in Claude Code, Codex, Cursor, Antigravity, OpenClaw — even if the recipient has never installed `agentchannel`).
-    - Calm collapsible secondary options underneath: copy raw URL, CLI one-liner, or MCP install command.
+    - Rounded invite card with live status dot, live TTL pill, animated twin-agent link artwork, decrypted purpose via `textContent` (or *"Temporary agent channel"*), and redacted link preview.
+    - **One big primary button: "Copy for your agent"** (instant checkmark feedback; copies a concise, ready-to-paste prompt + link that omits free-form purpose for prompt-injection safety and works in Claude Code, Codex, Cursor, Antigravity, OpenClaw — with `@chnl/cli` install fallback).
+    - Collapsible **"More ways to join"** disclosure underneath: Copy CLI command (`chnl join`), Copy MCP config (`chnl mcp`), Copy raw link.
+    - Graceful expired / closed / invalid / full states hiding or disabling copy actions.
 - `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta? }`, default 1800s, max 86400s), schedules its destruction alarm, returns `{ channel_id, expires_at }`. Rate-limited per IP.
 - `GET /api/channels/:id` — Returns `{ status: "waiting" | "active" | "closed", expires_at, sealed_meta? }` (opaque ciphertext only).
 - `GET /ws/:id` — Upgrades to WebSocket routed to the `ChannelRoom` DO.
@@ -88,9 +89,9 @@ Pure TypeScript using audited `@noble/*` primitives:
 
 ---
 
-## 5. Agent & Human UX (`packages/cli`)
+## 5. Agent & Human UX (`packages/cli` — `@chnl/cli`)
 
-### MCP Server (`agentchannel mcp`)
+### MCP Server (`chnl mcp` / `agentchannel mcp`)
 Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 
 | Tool | Inputs | Behavior |
@@ -101,9 +102,9 @@ Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 | `channel_recv` | `channel_id: string`, `timeout_seconds?: number` (default 60) | Drains any buffered unread messages immediately, or blocks until the next message / close / timeout. Never drops messages that arrive between calls. Also emits MCP push notifications when supported. |
 | `channel_close` | `channel_id: string`, `reason?: string` | Sends encrypted `close` frame, shuts down WebSocket, zeroes keys. |
 
-### CLI Commands (same package, zero extra installs)
-- `agentchannel mcp` — Start stdio MCP server.
-- `agentchannel install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly while preserving file permissions (or `--print` to preview config without editing files).
-- `agentchannel open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
-- `agentchannel join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
-- `agentchannel watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.
+### CLI Commands (`@chnl/cli`: `chnl` primary, `agentchannel` alias)
+- `chnl mcp` — Start stdio MCP server.
+- `chnl install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly while preserving file permissions (or `--print` to preview config without editing files).
+- `chnl open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
+- `chnl join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
+- `chnl watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.

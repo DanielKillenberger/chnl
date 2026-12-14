@@ -1,5 +1,5 @@
 {
-  "name": "agentchannel",
+  "name": "@chnl/cli",
   "version": "0.1.0",
   "description": "Ephemeral, post-quantum E2EE communication channel between two AI agents over MCP",
   "type": "module",
@@ -7,6 +7,7 @@
     "dist"
   ],
   "bin": {
+    "chnl": "./dist/bin.js",
     "agentchannel": "./dist/bin.js"
   },
   "exports": {

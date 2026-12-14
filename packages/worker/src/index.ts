@@ -39,10 +39,10 @@ function htmlHeaders(csp: string): Record<string, string> {
   return { ...BASE_HTML_HEADERS, "content-security-policy": csp };
 }
 
-const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const NOT_FOUND_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const JSON_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -183,6 +183,10 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+
+    if (pathname === "/favicon.ico" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
+    }
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
       return new Response(request.method === "HEAD" ? null : renderHomePage(), {

@@ -8,8 +8,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const entry = resolve(here, "../src/ui/invite-client.ts");
 const outTs = resolve(here, "../src/ui/invite-client.bundle.ts");
 
-const INSTALL_CMD = "npm i -g ./agentchannel-0.1.0.tgz && agentchannel install";
-const HOME_SCRIPT = `(()=>{const b=document.getElementById("cp"),c=${JSON.stringify(INSTALL_CMD)};b&&b.addEventListener("click",async()=>{let ok=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(c);ok=true}}catch{}if(!ok){const t=document.createElement("textarea");t.value=c;t.style.position="fixed";t.style.opacity="0";document.body.appendChild(t);t.select();try{ok=document.execCommand("copy")}catch{}document.body.removeChild(t)}if(ok){b.textContent="Copied ✓";setTimeout(()=>{b.textContent="Copy"},2000)}})})();`;
+const INSTALL_CMD = "npm i -g ./chnl-cli-0.1.0.tgz && chnl install";
+const HOME_SCRIPT = `(()=>{const b=document.getElementById("cp"),c=${JSON.stringify(INSTALL_CMD)};if(!b)return;let t=0,o;b.addEventListener("click",async()=>{let ok=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(c);ok=true}}catch{}if(!ok){const a=document.createElement("textarea");a.value=c;a.readOnly=true;a.style.cssText="position:fixed;opacity:0";document.body.appendChild(a);a.select();try{ok=document.execCommand("copy")}catch{}a.remove()}if(!ok){window.prompt("Copy manually",c);return}if(t)clearTimeout(t);else o=[...b.childNodes];b.className="ok";b.textContent="\\u2713 Copied";t=setTimeout(()=>{b.replaceChildren(...o);b.className="";t=0},2000)})})();`;
 
 function cspSha256(scriptText) {
   const digest = createHash("sha256").update(scriptText, "utf8").digest("base64");
@@ -21,7 +21,7 @@ const result = await build({
   bundle: true,
   minify: true,
   format: "iife",
-  target: "es2020",
+  target: "es2022",
   write: false,
 });
 

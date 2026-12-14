@@ -35,7 +35,7 @@ function resolveMcpInvocation(options: InstallOptions): { command: string; args:
   if (existsSync(candidateBin)) {
     return { command: process.execPath, args: [candidateBin, "mcp"] };
   }
-  return { command: "agentchannel", args: ["mcp"] };
+  return { command: "chnl", args: ["mcp"] };
 }
 
 function buildJsonMcpEntry(

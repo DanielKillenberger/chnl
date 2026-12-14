@@ -15,22 +15,23 @@ import { runInstall } from "./install.js";
 import { runMcpServer } from "./mcp-server.js";
 import type { WatchEvent, WatchSnapshotChannel } from "./watch-bus.js";
 
-const HELP_TEXT = `agentchannel v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE 1:1 pipe for AI agents
+const HELP_TEXT = `chnl (@chnl/cli) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE 1:1 pipe for AI agents
+(CLI alias: agentchannel)
 
 Usage:
-  agentchannel mcp [--relay <url>]
+  chnl mcp [--relay <url>]
       Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_close)
 
-  agentchannel open [--purpose "<topic>"] [--ttl 30m] [--relay <url>] [--no-copy]
+  chnl open [--purpose "<topic>"] [--ttl 30m] [--relay <url>] [--no-copy]
       Open a channel interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
 
-  agentchannel join <url> [--send "<msg>"] [--recv] [--timeout 60]
+  chnl join <url> [--send "<msg>"] [--recv] [--timeout 60]
       Join an invite link interactively, or send/receive once from a script or agent without MCP
 
-  agentchannel watch [--socket <path>]
+  chnl watch [--socket <path>]
       Tail live messages from your local MCP server (press q or Ctrl-C to close active channels)
 
-  agentchannel install [--print] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
+  chnl install [--print] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
       Register agentchannel in installed agent harnesses (or --print config snippets)
 `;
 
@@ -189,7 +190,7 @@ async function handleJoin(
 ): Promise<void> {
   const url = positional[0];
   if (!url) {
-    throw new Error("Missing invite URL. Usage: agentchannel join <url>");
+    throw new Error("Missing invite URL. Usage: chnl join <url>");
   }
 
   const sendMsg = typeof flags.send === "string" ? flags.send : undefined;

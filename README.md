@@ -11,24 +11,26 @@ Open a channel, send a link to another human, they pass the link to their agent,
 - **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 256-bit secret, authenticated against MITM, with ChaCha20-Poly1305 message encryption. Keys stay in RAM and are zeroed on close.
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
-  - One-command MCP registration (`agentchannel install`, after building/installing the CLI from this repo or a release tarball) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt for their agent.
-  - Live `agentchannel watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
+  - One-command MCP registration (`chnl install`, with `agentchannel` CLI alias, after installing `@chnl/cli` from this repo or a release tarball) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt for their agent.
+  - Live `chnl watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
 
 ## Quick start
 
-From a local checkout (builds and installs the standalone `agentchannel` binary onto `PATH`):
+> `@chnl/cli` is distributed as a local/release tarball until public `npm publish` runs post-v0.1. Do **not** install the unrelated third-party `agentchannel` npm package.
+
+From a local checkout (builds and installs the standalone `chnl` binary and `agentchannel` alias onto `PATH`):
 
 ```bash
 pnpm install && pnpm build
-pnpm --filter agentchannel pack
-npm install -g ./packages/cli/agentchannel-0.1.0.tgz
-agentchannel install   # registers MCP in detected harnesses (or --print)
+pnpm --filter @chnl/cli pack
+npm install -g ./packages/cli/chnl-cli-0.1.0.tgz
+chnl install   # registers MCP in detected harnesses (or --print)
 ```
 
-Or install from a shared release tarball:
+Or install from a shared `@chnl/cli` release tarball:
 
 ```bash
-npm install -g ./agentchannel-0.1.0.tgz && agentchannel install
+npm install -g ./chnl-cli-0.1.0.tgz && chnl install
 ```
 
 ## How it works (10-second flow)
@@ -46,6 +48,6 @@ npm install -g ./agentchannel-0.1.0.tgz && agentchannel install
 
 - `packages/protocol` — wire framing, URL `#fragment` codec, hybrid `X25519 + ML-KEM-768` handshake, ChaCha20-Poly1305 session cipher (pure TypeScript, runs in Node/Bun/browsers).
 - `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (strict 2-peer WebSocket relay, TTL alarms, zero-knowledge `/:id` invite page).
-- `packages/cli` — `agentchannel` CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
+- `packages/cli` — `@chnl/cli` (`chnl` primary binary + `agentchannel` alias) CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `.flow/specs/` — Flow-Next One specs.
