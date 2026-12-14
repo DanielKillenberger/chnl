@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -105,16 +105,35 @@ describe("CLI install and config helpers", () => {
       ),
     ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
 
+    // Confirmed global install (chnl on PATH symlinked to installed package bin.js) -> chnl mcp
+    const fakeGlobalRoot = makeTempHome();
+    const fakeGlobalBinDir = join(fakeGlobalRoot, "bin");
+    const fakeGlobalPkgDist = join(fakeGlobalRoot, "lib", "node_modules", "@chnl", "cli", "dist");
+    mkdirSync(fakeGlobalBinDir, { recursive: true });
+    mkdirSync(fakeGlobalPkgDist, { recursive: true });
+    const fakeGlobalBinJs = join(fakeGlobalPkgDist, "bin.js");
+    writeFileSync(fakeGlobalBinJs, "#!/usr/bin/env node\n", "utf8");
+    symlinkSync(fakeGlobalBinJs, join(fakeGlobalBinDir, "chnl"));
+
     expect(
       resolveMcpInvocation(
         {},
-        { moduleDir: "/usr/local/lib/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+        { moduleDir: fakeGlobalPkgDist, env: { PATH: fakeGlobalBinDir }, hasLocalBin: true },
       ),
     ).toEqual({ command: "chnl", args: ["mcp"] });
 
+    // Project-local install (not on PATH) retains absolute bin.js invocation
     expect(
-      resolveMcpInvocation({}, { moduleDir: "/repo/packages/cli/dist", env: {}, hasLocalBin: true }),
-    ).toEqual({ command: process.execPath, args: ["/repo/packages/cli/dist/bin.js", "mcp"] });
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/app/node_modules/@chnl/cli/dist", env: { PATH: "/usr/bin" }, hasLocalBin: true },
+      ),
+    ).toEqual({ command: process.execPath, args: ["/app/node_modules/@chnl/cli/dist/bin.js", "mcp"] });
+
+    // Local repo checkout under a user directory named "dlx" is not mistaken for pnpm dlx
+    expect(
+      resolveMcpInvocation({}, { moduleDir: "/home/dlx/chnl/packages/cli/dist", env: {}, hasLocalBin: true }),
+    ).toEqual({ command: process.execPath, args: ["/home/dlx/chnl/packages/cli/dist/bin.js", "mcp"] });
 
     // End-to-end runInstall --print under npx env
     const prevNpmCmd = process.env.npm_command;

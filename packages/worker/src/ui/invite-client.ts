@@ -10,8 +10,6 @@ interface ChannelStatus {
 
 const d = document;
 const NPX = "npx -y @chnl/cli";
-const INSTALL_CMD = `${NPX} install`;
-const MCP_CONFIG = '{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}';
 const now = Date.now;
 const setT = setTimeout;
 const clrT = clearTimeout;
@@ -22,28 +20,6 @@ const set = (el: Element, t: string) => {
 function fromB64Url(s: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) throw 0;
   return Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-}
-
-async function unsealPurpose(psk: Uint8Array, sealed: string): Promise<string> {
-  const raw = fromB64Url(sealed);
-  if (raw.length < 30) throw 0;
-  const tag = new TextEncoder().encode("ac-v1-meta");
-  const cs = crypto.subtle;
-  const HKDF = "HKDF";
-  const AES = "AES-GCM";
-  const baseKey = await cs.importKey("raw", psk, HKDF, false, ["deriveKey"]);
-  const aesKey = await cs.deriveKey(
-    { name: HKDF, hash: "SHA-256", salt: new Uint8Array(), info: tag },
-    baseKey,
-    { name: AES, length: 256 },
-    false,
-    ["decrypt"],
-  );
-  const pt = await cs.decrypt({ name: AES, iv: raw.subarray(0, 12), additionalData: tag }, aesKey, raw.subarray(12));
-  const obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(pt)) as { p?: unknown };
-  const p = typeof obj.p === "string" ? obj.p.trim() : "";
-  if (!p) throw 0;
-  return p;
 }
 
 async function init(): Promise<void> {
@@ -63,12 +39,16 @@ async function init(): Promise<void> {
   let tickTimer = 0;
   let restore: (() => void) | null = null;
 
+  const msg = (a: string, b: string) => {
+    set(stateEl, a);
+    set(statusEl, b);
+  };
+
   const end = (reason: string, sub?: string) => {
     ended = true;
     clrT(tickTimer);
     d.body.className = "ended";
-    set(stateEl, reason);
-    set(statusEl, sub ?? "Invite unavailable.");
+    msg(reason, sub ?? "Invite unavailable.");
     set(purposeEl, "Ask for a fresh link");
   };
 
@@ -87,9 +67,9 @@ async function init(): Promise<void> {
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP yet? Run: ${INSTALL_CMD} — or CLI: ${cli}`,
+    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP yet? Run: ${NPX} install — or CLI: ${cli}`,
     cli,
-    MCP_CONFIG,
+    '{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}',
     url,
   ];
 
@@ -132,7 +112,7 @@ async function init(): Promise<void> {
     };
   };
 
-  btns.forEach((btn, i) => {
+  btns.map((btn, i) => {
     btn.onclick = () => {
       void flash(btn, texts[i]!);
     };
@@ -162,25 +142,42 @@ async function init(): Promise<void> {
     if (expiresMs !== null && !(expiresMs > now())) return end("Channel expired");
 
     if (data.status === "active") {
-      set(stateEl, "Channel full");
+      msg("Channel full", "2 agents already connected.");
       stateEl.dataset.f = "1";
-      set(statusEl, "2 agents already connected.");
-      btns.forEach((b) => {
+      btns.map((b) => {
         b.disabled = true;
       });
     }
 
     tick();
 
-    if (data.sealed_meta && crypto.subtle) {
+    const cs = crypto.subtle;
+    if (data.sealed_meta && cs) {
       try {
-        const purpose = await unsealPurpose(psk, data.sealed_meta);
-        if (!ended) set(purposeEl, purpose);
+        const raw = fromB64Url(data.sealed_meta);
+        if (raw.length < 30) throw 0;
+        const tag = new TextEncoder().encode("ac-v1-meta");
+        const HKDF = "HKDF";
+        const AES = "AES-GCM";
+        const baseKey = await cs.importKey("raw", psk, HKDF, false, ["deriveKey"]);
+        const aesKey = await cs.deriveKey(
+          { name: HKDF, hash: "SHA-256", salt: new Uint8Array(), info: tag },
+          baseKey,
+          { name: AES, length: 256 },
+          false,
+          ["decrypt"],
+        );
+        const pt = await cs.decrypt(
+          { name: AES, iv: raw.slice(0, 12), additionalData: tag },
+          aesKey,
+          raw.slice(12),
+        );
+        const obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(pt)) as { p?: unknown };
+        const p = typeof obj.p === "string" ? obj.p.trim() : "";
+        if (!p) throw 0;
+        if (!ended) set(purposeEl, p);
       } catch {
-        if (!ended) {
-          set(stateEl, "Key mismatch");
-          set(statusEl, "Could not decrypt — #key may be wrong.");
-        }
+        if (!ended) msg("Key mismatch", "Could not decrypt — #key may be wrong.");
       }
     }
   } catch {

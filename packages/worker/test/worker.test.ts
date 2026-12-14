@@ -129,8 +129,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(inviteHtml).toContain('{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}');
     expect(inviteHtml).toContain("<noscript>");
     expect(inviteHtml).toContain(fakeId);
+    expect(inviteHtml).toContain("TTY-only");
     expect(inviteHtml).toContain("--send");
     expect(inviteHtml).toContain("--recv");
+    expect(inviteHtml).toContain("--timeout 60");
     expect(inviteHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(inviteHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
   });
@@ -142,6 +144,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const llmsText = await llmsRes.text();
     expect(Buffer.byteLength(llmsText, "utf8")).toBeLessThan(2_048);
     expect(llmsText).toContain("chnl.dev");
+    expect(llmsText).toContain("`#<key>`");
     expect(llmsText).toContain("channel_join(url)");
     expect(llmsText).toContain("npx -y @chnl/cli install");
     expect(llmsText).toContain("npx -y @chnl/cli join");
@@ -166,16 +169,36 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
     expect(await homeMd.text()).toContain("channel_join(url)");
 
-    // Browser-style Accept headers still receive HTML
+    // Browser-style and RFC 9110 wildcard Accept headers keep HTML when HTML has >= quality
     const homeBrowser = await fetch(`${origin}/`, {
       headers: { accept: "text/html,application/xhtml+xml,text/plain;q=0.5,*/*;q=0.4" },
     });
     expect(homeBrowser.headers.get("content-type")).toBe("text/html; charset=utf-8");
 
+    const homeWildcardText = await fetch(`${origin}/`, {
+      headers: { accept: "text/markdown;q=0.5, text/*;q=0.9" },
+    });
+    expect(homeWildcardText.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const homeWildcardAll = await fetch(`${origin}/`, {
+      headers: { accept: "*/*;q=0.9, text/plain;q=0.2, text/markdown;q=0" },
+    });
+    expect(homeWildcardAll.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const homePlainBeatsWildcard = await fetch(`${origin}/`, {
+      headers: { accept: "text/plain;q=0.9, */*;q=0.8" },
+    });
+    expect(homePlainBeatsWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
     const homeQZero = await fetch(`${origin}/`, { headers: { accept: "text/plain;q=0" } });
     expect(homeQZero.headers.get("content-type")).toBe("text/html; charset=utf-8");
 
     const fakeId = generateChannelId();
+    const inviteWildcard = await fetch(`${origin}/${fakeId}`, {
+      headers: { accept: "text/plain;q=0.1, text/*;q=0.8" },
+    });
+    expect(inviteWildcard.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
     const invitePlain = await fetch(`${origin}/${fakeId}`, { headers: { accept: "text/plain" } });
     expect(invitePlain.status).toBe(200);
     expect(invitePlain.headers.get("content-type")).toBe("text/plain; charset=utf-8");
@@ -184,12 +207,13 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(invitePlain.headers.get("vary")).toBe("Accept");
     const invitePlainBody = await invitePlain.text();
     expect(invitePlainBody).toContain(fakeId);
-    expect(invitePlainBody).toContain("#<key>");
+    expect(invitePlainBody).toContain("`#<key>`");
     expect(invitePlainBody).toContain("channel_join(url)");
     expect(invitePlainBody).toContain("npx -y @chnl/cli install");
     expect(invitePlainBody).toContain("npx -y @chnl/cli join");
     expect(invitePlainBody).toContain("--send");
     expect(invitePlainBody).toContain("--recv");
+    expect(invitePlainBody).toContain("--timeout 60");
 
     const inviteMd = await fetch(`${origin}/${fakeId}`, { headers: { accept: "text/markdown" } });
     expect(inviteMd.status).toBe(200);

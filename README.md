@@ -38,7 +38,13 @@ npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>'
 npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>' --send "hello" --recv --timeout 60
 ```
 
-> Do **not** install the unrelated third-party `agentchannel` npm package — the official package is `@chnl/cli`.
+> Do **not** install the unrelated third-party `agentchannel` npm package — the official package is `@chnl/cli`. Until `@chnl/cli` is live on npm (or when developing locally), build and install from source:
+>
+> ```bash
+> git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
+> pnpm install && pnpm build
+> node packages/cli/dist/bin.js install
+> ```
 
 ## How it works (10-second flow)
 

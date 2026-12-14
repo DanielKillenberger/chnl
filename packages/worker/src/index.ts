@@ -56,16 +56,25 @@ function textHeaders(mediaType: "text/plain" | "text/markdown", varyAccept = tru
   };
 }
 
-function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/plain" | null {
-  if (!accept) return null;
-  let htmlQ = 0;
-  let textType: "text/markdown" | "text/plain" | null = null;
-  let textQ = 0;
+interface MediaRange {
+  readonly type: string;
+  readonly subtype: string;
+  readonly q: number;
+  readonly order: number;
+}
 
+function parseAcceptRanges(accept: string): MediaRange[] {
+  const ranges: MediaRange[] = [];
+  let order = 0;
   for (const rawPart of accept.split(",")) {
     const parts = rawPart.trim().split(";");
     const media = parts[0]?.trim().toLowerCase();
     if (!media) continue;
+    const slash = media.indexOf("/");
+    if (slash <= 0 || slash === media.length - 1) continue;
+    const type = media.slice(0, slash).trim();
+    const subtype = media.slice(slash + 1).trim();
+    if (!type || !subtype || (type === "*" && subtype !== "*")) continue;
 
     let q = 1;
     let valid = true;
@@ -81,19 +90,65 @@ function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/
       }
       q = Number(val);
     }
-    if (!valid || q <= 0) continue;
+    if (!valid) continue;
+    ranges.push({ type, subtype, q, order: order++ });
+  }
+  return ranges;
+}
 
-    if (media === "text/html") {
-      if (q > htmlQ) htmlQ = q;
-    } else if (media === "text/markdown" || media === "text/plain") {
-      if (q > textQ) {
-        textQ = q;
-        textType = media;
-      }
+function qualityForRepresentation(
+  ranges: readonly MediaRange[],
+  type: string,
+  subtype: string,
+): { q: number; order: number } {
+  let bestSpec = 0;
+  let bestQ = 0;
+  let bestOrder = Number.MAX_SAFE_INTEGER;
+  for (const r of ranges) {
+    let spec = 0;
+    if (r.type === type && r.subtype === subtype) {
+      spec = 3;
+    } else if (r.type === type && r.subtype === "*") {
+      spec = 2;
+    } else if (r.type === "*" && r.subtype === "*") {
+      spec = 1;
+    }
+    if (spec === 0) continue;
+    if (spec > bestSpec || (spec === bestSpec && r.q > bestQ)) {
+      bestSpec = spec;
+      bestQ = r.q;
+      bestOrder = r.order;
+    }
+  }
+  return { q: bestQ, order: bestOrder };
+}
+
+function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/plain" | null {
+  if (!accept) return null;
+  const ranges = parseAcceptRanges(accept);
+  if (ranges.length === 0) return null;
+
+  const html = qualityForRepresentation(ranges, "text", "html");
+  const md = qualityForRepresentation(ranges, "text", "markdown");
+  const plain = qualityForRepresentation(ranges, "text", "plain");
+
+  let bestType: "text/markdown" | "text/plain" | null = null;
+  let bestQ = 0;
+  let bestOrder = Number.MAX_SAFE_INTEGER;
+
+  for (const [media, res] of [
+    ["text/markdown", md],
+    ["text/plain", plain],
+  ] as const) {
+    if (res.q <= 0) continue;
+    if (res.q > bestQ || (res.q === bestQ && res.order < bestOrder)) {
+      bestQ = res.q;
+      bestOrder = res.order;
+      bestType = media;
     }
   }
 
-  return textType && textQ > htmlQ ? textType : null;
+  return bestType && bestQ > html.q ? bestType : null;
 }
 
 const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;

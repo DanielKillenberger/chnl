@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHomeDir } from "./config.js";
 
@@ -26,8 +26,47 @@ export interface InstallResult {
   readonly output: string;
 }
 
-const EPHEMERAL_EXEC_PATH_RE = /(?:^|\/)(?:_npx|dlx|bunx-[^/]+)(?:\/|$)|\/pnpm\/dlx\//;
+const EPHEMERAL_EXEC_PATH_RE =
+  /(?:\/_npx\/|\/pnpm\/dlx\/|\/bunx-[^/]+\/).*\/node_modules\/@chnl\/cli(?:\/|$)/;
 const GLOBAL_PKG_PATH_RE = /\/node_modules\/@chnl\/cli(?:\/|$)/;
+
+function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: NodeJS.ProcessEnv): boolean {
+  const pathVar = env.PATH ?? env.Path;
+  if (!pathVar) return false;
+
+  let realCandidate: string;
+  try {
+    realCandidate = realpathSync(candidateBin);
+  } catch {
+    realCandidate = candidateBin;
+  }
+
+  const binNames = process.platform === "win32" ? ["chnl.cmd", "chnl.exe", "chnl"] : ["chnl"];
+  for (const dir of pathVar.split(delimiter)) {
+    if (!dir) continue;
+    for (const binName of binNames) {
+      const binPath = join(dir, binName);
+      if (!existsSync(binPath)) continue;
+      try {
+        if (realpathSync(binPath) === realCandidate) {
+          return true;
+        }
+      } catch {
+        // Fall through to prefix match for Windows shims
+      }
+      const normBinDir = resolve(dir).replace(/\\/g, "/");
+      const normParent = resolve(dir, "..").replace(/\\/g, "/");
+      if (
+        normalizedDir.startsWith(`${normBinDir}/node_modules/@chnl/cli`) ||
+        normalizedDir.startsWith(`${normParent}/lib/node_modules/@chnl/cli`) ||
+        normalizedDir.startsWith(`${normParent}/node_modules/@chnl/cli`)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export function resolveMcpInvocation(
   options: InstallOptions = {},
@@ -48,11 +87,11 @@ export function resolveMcpInvocation(
     return { command: "npx", args: ["-y", "@chnl/cli", "mcp"] };
   }
 
-  if (GLOBAL_PKG_PATH_RE.test(normalizedDir)) {
+  const candidateBin = resolve(rawDir, "bin.js");
+  if (GLOBAL_PKG_PATH_RE.test(normalizedDir) && isGlobalBinOnPath(candidateBin, normalizedDir, env)) {
     return { command: "chnl", args: ["mcp"] };
   }
 
-  const candidateBin = resolve(rawDir, "bin.js");
   if (runtime?.hasLocalBin ?? existsSync(candidateBin)) {
     return { command: process.execPath, args: [candidateBin, "mcp"] };
   }
