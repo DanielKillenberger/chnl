@@ -20,7 +20,7 @@ export const MAX_DATA_FRAME_BYTES = 1 + 8 + MAX_ENVELOPE_BYTES + 16;
 
 const HEADER_BYTES = 1 + 8; // frame_type + u64_be(seq)
 const AEAD_TAG_BYTES = 16;
-const MAX_SEQ = 0xfffffffffffffffe; // prevent wraparound
+export const MAX_SEQ = 0xffff_ffff_ffff_ffffn; // exact u64 max to prevent wraparound
 
 export type PeerRole = "initiator" | "responder";
 
@@ -160,7 +160,8 @@ export class ChannelSession {
     if (this.closed) {
       throw new ProtocolError("SESSION_CLOSED", "Cannot encrypt on a closed session");
     }
-    if (this.sendSeq > BigInt(MAX_SEQ)) {
+    if (this.sendSeq > MAX_SEQ) {
+      this.close();
       throw new ProtocolError("SESSION_CLOSED", "Sequence space exhausted");
     }
     const validated = validateEnvelope(envelope);
@@ -185,6 +186,10 @@ export class ChannelSession {
   decrypt(frame: Uint8Array): ChannelEnvelope {
     if (this.closed) {
       throw new ProtocolError("SESSION_CLOSED", "Cannot decrypt on a closed session");
+    }
+    if (this.recvExpectedSeq > MAX_SEQ) {
+      this.close();
+      throw new ProtocolError("SESSION_CLOSED", "Sequence space exhausted");
     }
     if (frame.length < HEADER_BYTES + AEAD_TAG_BYTES || frame.length > MAX_DATA_FRAME_BYTES) {
       throw new ProtocolError("INVALID_FRAME", "Encrypted frame has invalid length");

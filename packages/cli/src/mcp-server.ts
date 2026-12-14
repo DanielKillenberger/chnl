@@ -1,4 +1,4 @@
-import { isValidChannelId } from "@agentchannel/protocol";
+import { isValidChannelId, parseInviteUrl, zeroBytes } from "@agentchannel/protocol";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -12,10 +12,13 @@ import {
 } from "./config.js";
 import { WatchBusServer, type WatchSnapshotChannel } from "./watch-bus.js";
 
+export const DEFAULT_CLOSED_PEER_RETENTION_MS = 10_000;
+
 export interface McpServerOptions {
   relayUrl?: string;
   watchSocketPath?: string;
   enableWatchBus?: boolean;
+  closedPeerRetentionMs?: number;
 }
 
 function jsonToolResult(payload: Record<string, unknown>, isError = false) {
@@ -28,12 +31,19 @@ function jsonToolResult(payload: Record<string, unknown>, isError = false) {
 export class AgentChannelMcpRuntime {
   readonly server: McpServer;
   private readonly relayUrl: string;
+  private readonly closedPeerRetentionMs: number;
   private readonly channels = new Map<string, ChannelPeer>();
+  private readonly pendingChannelIds = new Set<string>();
+  private readonly closedEvictionTimers = new Map<ChannelPeer, NodeJS.Timeout>();
   private readonly watchBus: WatchBusServer | null;
   private shuttingDown = false;
 
   constructor(options: McpServerOptions = {}) {
     this.relayUrl = resolveRelayUrl(options.relayUrl);
+    this.closedPeerRetentionMs = Math.max(
+      0,
+      options.closedPeerRetentionMs ?? DEFAULT_CLOSED_PEER_RETENTION_MS,
+    );
 
     this.server = new McpServer(
       {
@@ -95,6 +105,11 @@ export class AgentChannelMcpRuntime {
       return;
     }
     this.shuttingDown = true;
+    for (const timer of this.closedEvictionTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.closedEvictionTimers.clear();
+    this.pendingChannelIds.clear();
     const active = [...this.channels.values()];
     this.channels.clear();
     await Promise.allSettled(active.map((peer) => peer.close(reason)));
@@ -112,28 +127,69 @@ export class AgentChannelMcpRuntime {
     return this.channels.size;
   }
 
+  private clearEvictionTimer(peer: ChannelPeer): void {
+    const timer = this.closedEvictionTimers.get(peer);
+    if (timer) {
+      clearTimeout(timer);
+      this.closedEvictionTimers.delete(peer);
+    }
+  }
+
+  private deleteChannelIfMatch(channelId: string, peer: ChannelPeer): boolean {
+    this.clearEvictionTimer(peer);
+    if (this.channels.get(channelId) === peer) {
+      this.channels.delete(channelId);
+      return true;
+    }
+    return false;
+  }
+
+  private scheduleClosedEviction(peer: ChannelPeer): void {
+    this.clearEvictionTimer(peer);
+    if (this.channels.get(peer.channelId) !== peer) {
+      peer.clearUnread();
+      return;
+    }
+    if (this.closedPeerRetentionMs === 0) {
+      this.deleteChannelIfMatch(peer.channelId, peer);
+      peer.clearUnread();
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.closedEvictionTimers.delete(peer);
+      this.deleteChannelIfMatch(peer.channelId, peer);
+      peer.clearUnread();
+    }, this.closedPeerRetentionMs);
+    timer.unref();
+    this.closedEvictionTimers.set(peer, timer);
+  }
+
   private getWatchSnapshot(): WatchSnapshotChannel[] {
-    return [...this.channels.values()].map((p) => ({
-      channel_id: p.channelId,
-      status: p.status,
-      ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
-      ...(p.purpose ? { purpose: p.purpose } : {}),
-      expires_at: p.expiresAt,
-    }));
+    return [...this.channels.values()]
+      .filter((p) => p.status !== "closed")
+      .map((p) => ({
+        channel_id: p.channelId,
+        status: p.status,
+        ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
+        ...(p.purpose ? { purpose: p.purpose } : {}),
+        expires_at: p.expiresAt,
+      }));
   }
 
   private async killFromWatch(channelId?: string): Promise<void> {
     if (channelId) {
       const peer = this.channels.get(channelId);
       if (peer) {
+        this.deleteChannelIfMatch(channelId, peer);
         await peer.close("closed_from_watch");
-        this.channels.delete(channelId);
       }
       return;
     }
-    const all = [...this.channels.values()];
-    this.channels.clear();
-    await Promise.allSettled(all.map((p) => p.close("closed_from_watch")));
+    const all = [...this.channels.entries()];
+    for (const [id, peer] of all) {
+      this.deleteChannelIfMatch(id, peer);
+    }
+    await Promise.allSettled(all.map(([, p]) => p.close("closed_from_watch")));
   }
 
   private attachPeerEvents(peer: ChannelPeer): void {
@@ -158,6 +214,7 @@ export class AgentChannelMcpRuntime {
       });
 
       if (this.server.isConnected()) {
+        // M5: Never emit plaintext previews in default MCP logging notifications.
         void this.server
           .sendLoggingMessage({
             level: "info",
@@ -165,8 +222,7 @@ export class AgentChannelMcpRuntime {
             data: {
               event: "message_received",
               channel_id: peer.channelId,
-              message_id: msg.id,
-              preview: msg.text.slice(0, 120),
+              length: Buffer.byteLength(msg.text, "utf8"),
             },
           })
           .catch(() => {});
@@ -190,6 +246,7 @@ export class AgentChannelMcpRuntime {
         ...(reason ? { reason } : {}),
         at: new Date().toISOString(),
       });
+      this.scheduleClosedEviction(peer);
     });
   }
 
@@ -227,12 +284,31 @@ export class AgentChannelMcpRuntime {
       },
       async ({ purpose, initial_message, ttl_minutes }) => {
         try {
+          if (this.shuttingDown) {
+            return jsonToolResult({ error: "MCP server is shutting down" }, true);
+          }
+
           const peer = await ChannelPeer.open({
             relayUrl: this.relayUrl,
             ...(purpose ? { purpose } : {}),
             ...(initial_message !== undefined ? { initialMessage: initial_message } : {}),
             ...(ttl_minutes !== undefined ? { ttlMinutes: ttl_minutes } : {}),
           });
+
+          if (
+            this.shuttingDown ||
+            this.channels.has(peer.channelId) ||
+            this.pendingChannelIds.has(peer.channelId)
+          ) {
+            await peer.close("duplicate_channel_id");
+            return jsonToolResult(
+              {
+                error: `Channel ID "${peer.channelId}" is already active or pending in this MCP session. Close the existing channel or retry.`,
+              },
+              true,
+            );
+          }
+
           this.channels.set(peer.channelId, peer);
           this.attachPeerEvents(peer);
 
@@ -245,15 +321,20 @@ export class AgentChannelMcpRuntime {
             at: new Date().toISOString(),
           });
 
+          const inviteUrl = peer.url;
+          const shareText = formatShareText(inviteUrl, peer.purpose);
+          // L3: Release the full #key invite string from ChannelPeer once handed off.
+          peer.releaseInviteUrl();
+
           // Best-effort clipboard copy so the human can paste right away
-          const copied = await copyToClipboard(peer.url);
+          const copied = await copyToClipboard(inviteUrl);
 
           return jsonToolResult({
             channel_id: peer.channelId,
             role: "opener",
-            url: peer.url,
+            url: inviteUrl,
             expires_at: peer.expiresAt,
-            share_text: formatShareText(peer.url, peer.purpose),
+            share_text: shareText,
             clipboard_copied: copied,
             initial_message_queued: initial_message !== undefined,
             next_action:
@@ -271,7 +352,7 @@ export class AgentChannelMcpRuntime {
       "channel_join",
       {
         description:
-          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, SAS fingerprint, received messages, and deterministic next_action guidance.",
+          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, 32-bit human SAS fingerprint, 64-bit fingerprint_hex, received messages, and deterministic next_action guidance.",
         inputSchema: {
           url: z
             .string()
@@ -288,9 +369,43 @@ export class AgentChannelMcpRuntime {
         },
       },
       async ({ url, initial_wait_ms }) => {
+        let reservedChannelId: string | null = null;
         try {
+          if (this.shuttingDown) {
+            return jsonToolResult({ error: "MCP server is shutting down" }, true);
+          }
+
+          const parsed = parseInviteUrl(url);
+          const candidateId = parsed.channelId;
+          zeroBytes(parsed.psk);
+
+          if (this.channels.has(candidateId) || this.pendingChannelIds.has(candidateId)) {
+            return jsonToolResult(
+              {
+                error: `Channel ID "${candidateId}" is already active or being joined in this MCP session. Close the existing channel first.`,
+              },
+              true,
+            );
+          }
+
+          this.pendingChannelIds.add(candidateId);
+          reservedChannelId = candidateId;
+
           const peer = await ChannelPeer.join({ url });
+
+          if (this.shuttingDown || this.channels.has(peer.channelId)) {
+            await peer.close("duplicate_channel_id");
+            return jsonToolResult(
+              {
+                error: `Channel ID "${peer.channelId}" is already active in this MCP session.`,
+              },
+              true,
+            );
+          }
+
           this.channels.set(peer.channelId, peer);
+          this.pendingChannelIds.delete(candidateId);
+          reservedChannelId = null;
           this.attachPeerEvents(peer);
 
           this.watchBus?.broadcast({
@@ -304,8 +419,9 @@ export class AgentChannelMcpRuntime {
 
           const waitMs = Math.min(5000, Math.max(0, Math.round(initial_wait_ms ?? 1500)));
           const initial = await peer.recv(waitMs / 1000);
-          if (initial.status === "closed" && initial.messages.length === 0) {
-            this.channels.delete(peer.channelId);
+          if (initial.status === "closed" && initial.messages.length === 0 && peer.unreadCount === 0) {
+            this.deleteChannelIfMatch(peer.channelId, peer);
+            peer.clearUnread();
           }
 
           const nextAction =
@@ -320,6 +436,7 @@ export class AgentChannelMcpRuntime {
             role: "joiner",
             purpose: peer.purpose ?? null,
             fingerprint: peer.fingerprint ?? null,
+            fingerprint_hex: peer.sasHex ?? null,
             expires_at: peer.expiresAt,
             status: initial.status,
             peer_connected: initial.peer_connected,
@@ -329,6 +446,10 @@ export class AgentChannelMcpRuntime {
           });
         } catch (err) {
           return jsonToolResult({ error: (err as Error).message }, true);
+        } finally {
+          if (reservedChannelId !== null) {
+            this.pendingChannelIds.delete(reservedChannelId);
+          }
         }
       },
     );
@@ -369,7 +490,7 @@ export class AgentChannelMcpRuntime {
       "channel_recv",
       {
         description:
-          "Receive messages from the peer agent. Returns any unread buffered messages immediately; otherwise blocks up to timeout_seconds until the next message arrives or the channel closes. If the opener has sent nothing yet and the peer connects without speaking within 3 seconds (or immediately when return_on_peer_join is true), returns event: 'peer_joined' so the opener can speak first instead of hanging.",
+          "Receive messages from the peer agent. Returns any unread buffered messages immediately (in bounded batches); otherwise blocks up to timeout_seconds until the next message arrives or the channel closes. If the opener has sent nothing yet and the peer connects without speaking within 3 seconds (or immediately when return_on_peer_join is true), returns event: 'peer_joined' so the opener can speak first instead of hanging.",
         inputSchema: {
           channel_id: channelIdSchema,
           timeout_seconds: z
@@ -395,8 +516,9 @@ export class AgentChannelMcpRuntime {
         const res = await peer.recv(timeout_seconds ?? 60, {
           ...(return_on_peer_join !== undefined ? { returnOnPeerJoin: return_on_peer_join } : {}),
         });
-        if (res.status === "closed" && res.messages.length === 0) {
-          this.channels.delete(channel_id);
+        if (res.status === "closed" && res.messages.length === 0 && peer.unreadCount === 0) {
+          this.deleteChannelIfMatch(channel_id, peer);
+          peer.clearUnread();
         }
         return jsonToolResult({
           channel_id,
@@ -405,6 +527,7 @@ export class AgentChannelMcpRuntime {
           peer_joined: res.peer_joined,
           peer_connected: res.peer_connected,
           ...(res.fingerprint ? { fingerprint: res.fingerprint } : {}),
+          ...(res.fingerprint_hex ? { fingerprint_hex: res.fingerprint_hex } : {}),
           messages: res.messages,
           ...(res.closed_reason ? { closed_reason: res.closed_reason } : {}),
           timed_out: res.timed_out,
@@ -422,7 +545,7 @@ export class AgentChannelMcpRuntime {
       "channel_close",
       {
         description:
-          "Close an active agentchannel cleanly, notify the peer with an encrypted close frame, close the WebSocket, and overwrite all encryption keys in RAM.",
+          "Close an active agentchannel cleanly, notify the peer with an encrypted close frame, close the WebSocket, and perform best-effort zeroization of owned key buffers.",
         inputSchema: {
           channel_id: channelIdSchema,
           reason: z.string().max(256).optional().describe("Optional short reason for closing."),
@@ -433,8 +556,8 @@ export class AgentChannelMcpRuntime {
         if (!peer) {
           return jsonToolResult({ channel_id, status: "closed", note: "Channel already closed or unknown." });
         }
+        this.deleteChannelIfMatch(channel_id, peer);
         await peer.close(reason);
-        this.channels.delete(channel_id);
         return jsonToolResult({
           channel_id,
           status: "closed",

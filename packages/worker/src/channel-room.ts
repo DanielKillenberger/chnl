@@ -6,6 +6,7 @@ export const DEFAULT_TTL_SECONDS = 1800;
 export const MIN_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 86400;
 export const MAX_SEALED_META_CHARS = 4200;
+export const MAX_CREATE_BODY_BYTES = 8 * 1024;
 export const MAX_HANDSHAKE_BUFFER_BYTES = 8 * 1024;
 export const MAX_RELAY_FRAME_BYTES = 900 * 1024;
 

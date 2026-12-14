@@ -16,6 +16,8 @@ import {
   LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_SEQ,
+  normalizeRelayOrigin,
   parseInviteUrl,
   ProtocolError,
   PSK_BYTES,
@@ -125,6 +127,38 @@ describe("invite URL codec", () => {
     expect(() => parseInviteUrl(`ftp://chnl.dev/${channelId}#${frag}`)).toThrow(ProtocolError);
     expect(() => formatInviteUrl("https://chnl.dev", channelId, randomBytes(15))).toThrow(ProtocolError);
     expect(() => formatInviteUrl("https://chnl.dev", "bad-id", psk)).toThrow(ProtocolError);
+  });
+
+  it("enforces https:// by default and permits http:// only for explicit loopback hosts (M3)", () => {
+    const channelId = generateChannelId();
+    const psk = generatePsk();
+    const frag = toBase64Url(psk);
+
+    expect(normalizeRelayOrigin("https://chnl.dev/")).toBe("https://chnl.dev");
+    expect(normalizeRelayOrigin("http://localhost:8787")).toBe("http://localhost:8787");
+    expect(normalizeRelayOrigin("http://127.0.0.1:8787/")).toBe("http://127.0.0.1:8787");
+    expect(normalizeRelayOrigin("http://[::1]:8787")).toBe("http://[::1]:8787");
+
+    expect(parseInviteUrl(`http://localhost:8787/${channelId}#${frag}`).origin).toBe(
+      "http://localhost:8787",
+    );
+    expect(parseInviteUrl(`http://127.0.0.1:8787/${channelId}#${frag}`).origin).toBe(
+      "http://127.0.0.1:8787",
+    );
+    expect(parseInviteUrl(`http://[::1]:8787/${channelId}#${frag}`).origin).toBe(
+      "http://[::1]:8787",
+    );
+
+    for (const badOrigin of [
+      "http://chnl.dev",
+      "http://relay.example.com:8787",
+      "http://127.0.0.2:8787",
+      "http://0.0.0.0:8787",
+      "http://sub.localhost:8787",
+    ]) {
+      expect(() => normalizeRelayOrigin(badOrigin)).toThrow(ProtocolError);
+      expect(() => parseInviteUrl(`${badOrigin}/${channelId}#${frag}`)).toThrow(ProtocolError);
+    }
   });
 });
 
@@ -357,5 +391,46 @@ describe("hybrid X25519 + ML-KEM-768 handshake and ChaCha20-Poly1305 session", (
     expect(isAllZero(recvKey)).toBe(true);
 
     expect(() => session.encrypt({ type: "ack", id: "x" })).toThrow(ProtocolError);
+  });
+
+  it("uses exact bigint MAX_SEQ and cleanly closes the session on sequence exhaustion (L5)", () => {
+    expect(MAX_SEQ).toBe(0xffff_ffff_ffff_ffffn);
+
+    const sendKey = randomBytes(32);
+    const recvKey = randomBytes(32);
+    const sas = { words: "amber-fox", emoji: "🦊🌿🔥🌊", display: "amber-fox 🦊🌿🔥🌊", hex: "0123456789abcdef" };
+    const channelId = generateChannelId();
+
+    const init = new ChannelSession({
+      channelId,
+      role: "initiator",
+      sendKey: new Uint8Array(sendKey),
+      recvKey: new Uint8Array(recvKey),
+      sas,
+    });
+    const resp = new ChannelSession({
+      channelId,
+      role: "responder",
+      sendKey: new Uint8Array(recvKey),
+      recvKey: new Uint8Array(sendKey),
+      sas,
+    });
+
+    // Advance both counters to the exact maximum valid 64-bit sequence number.
+    (init as unknown as { sendSeq: bigint }).sendSeq = MAX_SEQ;
+    (resp as unknown as { recvExpectedSeq: bigint }).recvExpectedSeq = MAX_SEQ;
+
+    const finalFrame = init.encrypt({ type: "ack", id: "last-valid" });
+    expect(init.getSendSeq()).toBe(MAX_SEQ + 1n);
+    expect(resp.decrypt(finalFrame)).toEqual({ type: "ack", id: "last-valid" });
+    expect(resp.getRecvExpectedSeq()).toBe(MAX_SEQ + 1n);
+
+    // Exhausting send sequence closes the session and zeroes its keys.
+    expect(() => init.encrypt({ type: "ack", id: "overflow" })).toThrow(ProtocolError);
+    expect(init.isClosed()).toBe(true);
+
+    // Exhausting receive sequence closes the session as well.
+    expect(() => resp.decrypt(finalFrame)).toThrow(ProtocolError);
+    expect(resp.isClosed()).toBe(true);
   });
 });

@@ -34,6 +34,7 @@ export {
   MAX_DATA_FRAME_BYTES,
   MAX_ENVELOPE_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_SEQ,
   type AckEnvelope,
   type ChannelEnvelope,
   type CloseEnvelope,

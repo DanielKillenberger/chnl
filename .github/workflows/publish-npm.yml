@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: publish-npm
@@ -21,10 +20,19 @@ concurrency:
   queue: max
 
 jobs:
-  publish:
-    name: Publish CLI package to npm
+  build:
+    name: Build, Verify & Pack CLI Tarball
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      should_publish: ${{ steps.version_check.outputs.should_publish }}
+      name: ${{ steps.version_check.outputs.name }}
+      version: ${{ steps.version_check.outputs.version }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,25 +155,29 @@ jobs:
         if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm test
 
-      - name: Verify CLI tarball before publish
+      - name: Pack and verify immutable CLI tarball
+        id: pack
         if: steps.version_check.outputs.should_publish == 'true'
         run: |
           set -euo pipefail
-          TMP_DIR="$(mktemp -d)"
-          trap 'rm -rf "$TMP_DIR"' EXIT
-          (cd packages/cli && npm pack --pack-destination "$TMP_DIR")
-          TMP_DIR="$TMP_DIR" node --input-type=module - <<'NODE'
+          OUT_DIR="${RUNNER_TEMP}/cli-tarball"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          (cd packages/cli && npm pack --pack-destination "$OUT_DIR")
+          OUT_DIR="$OUT_DIR" node --input-type=module - <<'NODE'
           import { execFileSync } from "node:child_process";
-          import { readdirSync, readFileSync } from "node:fs";
+          import { createHash } from "node:crypto";
+          import { appendFileSync, readdirSync, readFileSync } from "node:fs";
           import { join } from "node:path";
 
           const srcPkg = JSON.parse(readFileSync("packages/cli/package.json", "utf8"));
-          const tarballs = readdirSync(process.env.TMP_DIR).filter((f) => f.endsWith(".tgz"));
+          const tarballs = readdirSync(process.env.OUT_DIR).filter((f) => f.endsWith(".tgz"));
           if (tarballs.length !== 1) {
             throw new Error(`Expected exactly 1 CLI tarball, found ${tarballs.length}: ${tarballs.join(", ")}`);
           }
 
-          const tarball = join(process.env.TMP_DIR, tarballs[0]);
+          const tarballName = tarballs[0];
+          const tarball = join(process.env.OUT_DIR, tarballName);
           const entries = new Set(
             execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" }).trim().split("\n"),
           );
@@ -193,6 +205,11 @@ jobs:
           if (packedPkg.publishConfig?.access !== "public") {
             throw new Error(`Expected publishConfig.access="public", got ${JSON.stringify(packedPkg.publishConfig)}`);
           }
+          for (const binName of ["chnl", "chnl-dev", "agentchannel"]) {
+            if (packedPkg.bin?.[binName] !== "dist/bin.js") {
+              throw new Error(`Expected bin.${binName}="dist/bin.js", got ${JSON.stringify(packedPkg.bin)}`);
+            }
+          }
           for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
             const deps = packedPkg[field] ?? {};
             for (const [dep, spec] of Object.entries(deps)) {
@@ -202,11 +219,59 @@ jobs:
             }
           }
 
-          console.log(`Verified ${packedPkg.name}@${packedPkg.version} tarball (${tarballs[0]}, ${entries.size} entries).`);
+          const sha256 = createHash("sha256").update(readFileSync(tarball)).digest("hex");
+          const outFile = process.env.GITHUB_OUTPUT;
+          appendFileSync(outFile, `tarball_name=${tarballName}\n`, "utf8");
+          appendFileSync(outFile, `tarball_sha256=${sha256}\n`, "utf8");
+          console.log(`Verified ${packedPkg.name}@${packedPkg.version} tarball (${tarballName}, sha256=${sha256}, ${entries.size} entries).`);
           NODE
 
-      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+      - name: Upload verified CLI tarball
         if: steps.version_check.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-tarball
+          path: ${{ runner.temp }}/cli-tarball/*.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish Verified Tarball via OIDC
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Download verified CLI tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-tarball
+          path: ${{ runner.temp }}/cli-tarball
+
+      - name: Verify downloaded tarball digest
+        env:
+          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          TARBALL_PATH="${RUNNER_TEMP}/cli-tarball/${TARBALL_NAME}"
+          test -f "$TARBALL_PATH"
+          ACTUAL_SHA256="$(sha256sum "$TARBALL_PATH" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Downloaded tarball digest mismatch: got ${ACTUAL_SHA256}, expected ${EXPECTED_SHA256}."
+            exit 1
+          fi
+          echo "Verified tarball SHA-256: ${ACTUAL_SHA256}"
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
         run: |
           set -euo pipefail
           CURRENT_NPM="$(npm -v)"
@@ -220,62 +285,27 @@ jobs:
           fi
           echo "Using npm $(npm -v)"
 
-      - name: Publish to npm
-        if: steps.version_check.outputs.should_publish == 'true'
-        working-directory: packages/cli
+      - name: Publish verified tarball to npm via OIDC
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          PKG_NAME: ${{ steps.version_check.outputs.name }}
-          PKG_VERSION: ${{ steps.version_check.outputs.version }}
+          PKG_NAME: ${{ needs.build.outputs.name }}
+          PKG_VERSION: ${{ needs.build.outputs.version }}
+          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
-          NPMRC_TMP=""
-          cleanup() {
-            if [ -n "$NPMRC_TMP" ]; then
-              rm -f "$NPMRC_TMP"
-            fi
-          }
-          trap cleanup EXIT
-
-          if [ -n "${NPM_TOKEN:-}" ]; then
-            NPMRC_TMP="$(mktemp)"
-            chmod 600 "$NPMRC_TMP"
-            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$NPMRC_TMP"
-            export NPM_CONFIG_USERCONFIG="$NPMRC_TMP"
-            export NODE_AUTH_TOKEN="$NPM_TOKEN"
-            AUTH_MODE="OIDC Trusted Publishing (with NPM_TOKEN fallback)"
-          else
-            unset NODE_AUTH_TOKEN || true
-            AUTH_MODE="OIDC Trusted Publishing"
-          fi
-
-          echo "Publishing ${PKG_NAME}@${PKG_VERSION} via ${AUTH_MODE}..."
-          if npm publish --access public --provenance; then
+          unset NODE_AUTH_TOKEN || true
+          TARBALL_PATH="${RUNNER_TEMP}/cli-tarball/${TARBALL_NAME}"
+          echo "Publishing verified tarball ${PKG_NAME}@${PKG_VERSION} (${TARBALL_NAME}) via OIDC Trusted Publishing..."
+          if npm publish "$TARBALL_PATH" --access public --provenance; then
             {
               echo "### Published to npm"
               echo ""
               echo "- Package: \`${PKG_NAME}@${PKG_VERSION}\`"
-              echo "- Auth: ${AUTH_MODE} (with provenance)"
+              echo "- Artifact: \`${TARBALL_NAME}\` (\`sha256:${TARBALL_SHA256}\`)"
+              echo "- Auth: OIDC Trusted Publishing (with provenance)"
               echo "- Commit: \`${GITHUB_SHA}\`"
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            if [ -z "${NPM_TOKEN:-}" ]; then
-              echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing (NPM_TOKEN is not set). Configure an npm Trusted Publisher for DanielKillenberger/chnl -> publish-npm.yml, or add an NPM_TOKEN repository secret."
-              {
-                echo "### npm publish failed (\`${PKG_NAME}@${PKG_VERSION}\`)"
-                echo ""
-                echo "\`NPM_TOKEN\` is not configured and OIDC Trusted Publishing did not succeed. Enable publishing with either option:"
-                echo ""
-                echo "1. **OIDC Trusted Publishing (recommended):** On npmjs.com -> package **Settings** -> **Trusted Publishers**, add GitHub Actions for \`DanielKillenberger/chnl\` with workflow \`publish-npm.yml\`. *(For a brand-new package name's first publish, npm requires an initial manual publish or \`NPM_TOKEN\` before Trusted Publishers can be attached.)*"
-                echo "2. **Access token fallback:** Add an npm Granular Access Token with publish permission as GitHub repository secret \`NPM_TOKEN\`."
-              } >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing and NPM_TOKEN fallback."
-              {
-                echo "### npm publish failed (\`${PKG_NAME}@${PKG_VERSION}\`)"
-                echo ""
-                echo "Publish failed (OIDC Trusted Publishing did not succeed and \`NPM_TOKEN\` fallback failed). Verify that \`NPM_TOKEN\` has publish permission for \`${PKG_NAME}\` and has not expired, or check your npm Trusted Publisher configuration."
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
+            echo "::error::Failed to publish ${PKG_NAME}@${PKG_VERSION} via OIDC Trusted Publishing. Verify npm Trusted Publisher settings for DanielKillenberger/chnl -> publish-npm.yml."
             exit 1
           fi

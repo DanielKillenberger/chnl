@@ -74,7 +74,7 @@ async function init(): Promise<void> {
   const texts = [
     `Join via channel_join(${url}), channel_send/channel_recv, channel_close. No MCP? No custom scripts: ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
     cli,
-    '{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}',
+    '{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}',
     url,
   ];
 

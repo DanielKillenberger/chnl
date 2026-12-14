@@ -200,7 +200,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(inviteHtml).toContain("Copy for your agent");
     expect(inviteHtml).toContain("npx -y chnl-dev install");
     expect(inviteHtml).toContain("npx -y chnl-dev join");
-    expect(inviteHtml).toContain('{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}');
+    expect(inviteHtml).toContain(
+      '{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}',
+    );
     expect(inviteHtml).toContain("<noscript>");
     expect(inviteHtml).toContain(fakeId);
     expect(inviteHtml).toContain("TTY-only");
@@ -534,6 +536,41 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       body: JSON.stringify({ ttl_seconds: 10 }),
     });
     expect(badTtl.status).toBe(400);
+
+    // M7: Oversized POST /api/channels body rejected with 413 both with Content-Length and chunked stream
+    const oversizedJson = JSON.stringify({ ttl_seconds: 300, sealed_meta: "a".repeat(9_000) });
+    const tooLargeFixed = await fetch(`${origin}/api/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: oversizedJson,
+    });
+    expect(tooLargeFixed.status).toBe(413);
+
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = new Uint8Array(3_000).fill(0x61); // 'a'
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const tooLargeStreamed = await fetch(`${origin}/api/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: chunkedStream,
+      // @ts-expect-error Node undici requires duplex for ReadableStream request bodies
+      duplex: "half",
+    });
+    expect(tooLargeStreamed.status).toBe(413);
+
+    // Invalid UTF-8 rejected cleanly with 400
+    const badUtf8 = await fetch(`${origin}/api/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: new Uint8Array([0xff, 0xfe, 0xfd]),
+    });
+    expect(badUtf8.status).toBe(400);
   });
 
   it("relays PQ-encrypted frames between 2 peers, buffers ClientHello, rejects 3rd peer with 4009, and shreds on teardown", async () => {

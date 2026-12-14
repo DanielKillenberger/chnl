@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { ChannelPeer, type ReceivedMessage } from "./client.js";
+import { ChannelPeer } from "./client.js";
 import { copyToClipboard } from "./clipboard.js";
 import {
   formatTtlRemaining,
@@ -13,7 +13,15 @@ import {
 } from "./config.js";
 import { runInstall } from "./install.js";
 import { runMcpServer } from "./mcp-server.js";
-import type { WatchEvent, WatchSnapshotChannel } from "./watch-bus.js";
+import { sanitizeTerminalText } from "./terminal.js";
+import {
+  assertSafeOwnedSocket,
+  assertSafeWatchDir,
+  type WatchEvent,
+  type WatchSnapshotChannel,
+} from "./watch-bus.js";
+
+const MAX_WATCH_CLIENT_LINE_BYTES = 1_048_576;
 
 const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE 1:1 pipe for AI agents
 (CLI alias: agentchannel)
@@ -134,7 +142,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     closing = true;
     rl.close();
     await peer.close(reason);
-    process.stderr.write("\nChannel closed. Keys shredded from RAM.\n");
+    process.stderr.write("\nChannel closed. Owned key buffers zeroed.\n");
   };
 
   process.once("SIGINT", () => {
@@ -151,19 +159,24 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     }
   });
 
-  peer.on("message", (msg: ReceivedMessage) => {
-    process.stdout.write(`peer> ${msg.text}\n`);
-  });
+  // Consume each message once from unread so interactive CLI never accumulates memory.
+  const flushUnreadToStdout = () => {
+    for (const msg of peer.drainUnread()) {
+      process.stdout.write(`peer> ${sanitizeTerminalText(msg.text)}\n`);
+    }
+  };
 
+  peer.on("message", flushUnreadToStdout);
   // Drain any messages that arrived in the same read as handshake completion before the listener attached.
-  for (const msg of peer.drainUnread()) {
-    process.stdout.write(`peer> ${msg.text}\n`);
-  }
+  flushUnreadToStdout();
 
   const closedDone = new Promise<void>((resolve) => {
     peer.once("closed", ({ reason }: { reason?: string }) => {
+      flushUnreadToStdout();
       if (!closing) {
-        process.stderr.write(`\nChannel ended (${reason ?? "closed"}). Keys shredded.\n`);
+        process.stderr.write(
+          `\nChannel ended (${sanitizeTerminalText(reason ?? "closed")}). Owned key buffers zeroed.\n`,
+        );
         rl.close();
       }
       resolve();
@@ -186,7 +199,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
         }
       },
       (err: Error) => {
-        process.stderr.write(`  ! ${err.message}\n`);
+        process.stderr.write(`  ! ${sanitizeTerminalText(err.message)}\n`);
       },
     );
   });
@@ -214,20 +227,22 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
     ttlMinutes,
   });
 
-  const copied = noCopy ? false : await copyToClipboard(peer.url);
+  const inviteUrl = peer.url;
+  peer.releaseInviteUrl();
+  const copied = noCopy ? false : await copyToClipboard(inviteUrl);
 
   process.stderr.write(`\nagentchannel open • ${peer.channelId}\n`);
   if (peer.purpose) {
-    process.stderr.write(`Purpose: ${peer.purpose}\n`);
+    process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
   }
   if (initialMessage !== undefined) {
     process.stderr.write("Queued initial message (will send encrypted as soon as peer joins)\n");
   }
-  process.stdout.write(`${peer.url}\n`);
+  process.stdout.write(`${inviteUrl}\n`);
   process.stderr.write(
     `${copied ? "✓ Link copied to clipboard" : "Share the link above"} • TTL ${formatTtlRemaining(peer.expiresAt)}\n`,
   );
-  process.stderr.write("Waiting for peer to join… (Ctrl-C to cancel & shred keys)\n");
+  process.stderr.write("Waiting for peer to join… (Ctrl-C to cancel & zero key buffers)\n");
 
   await runInteractiveSession(peer);
 }
@@ -258,7 +273,7 @@ async function handleJoin(
   const peer = await ChannelPeer.join({ url });
   process.stderr.write(`✓ Connected — ${statusLine(peer)}\n`);
   if (peer.purpose) {
-    process.stderr.write(`Purpose: ${peer.purpose}\n`);
+    process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
   }
 
   // Non-interactive script/agent mode (--send and/or --recv)
@@ -291,22 +306,29 @@ const MCP_SOCK_RE = /^mcp-\d+\.sock$/;
 function discoverWatchSockets(explicit?: string): string[] {
   const override = explicit ?? process.env.AGENTCHANNEL_WATCH_SOCK;
   if (override) {
+    assertSafeWatchDir(dirname(override));
+    assertSafeOwnedSocket(override);
     return [override];
   }
   const dir = getWatchSocketDir();
-  if (!existsSync(dir)) {
-    return [];
+  try {
+    lstatSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+      return [];
+    }
+    throw err;
   }
+  assertSafeWatchDir(dir);
   const results: string[] = [];
   for (const name of readdirSync(dir).sort()) {
     if (!MCP_SOCK_RE.test(name)) continue;
     const full = join(dir, name);
     try {
-      if (lstatSync(full).isSocket()) {
-        results.push(full);
-      }
+      assertSafeOwnedSocket(full);
+      results.push(full);
     } catch {
-      // Ignore vanished entries
+      // Ignore vanished or non-owned entries
     }
   }
   return results;
@@ -330,35 +352,45 @@ function connectWatchSocket(socketPath: string): Promise<Socket | null> {
   });
 }
 
-function printWatchLine(line: string): void {
+export function formatWatchLine(line: string): string | null {
   try {
     const msg = JSON.parse(line) as
       | { type: "snapshot"; channels: WatchSnapshotChannel[] }
       | WatchEvent;
     if (msg.type === "snapshot") {
-      for (const ch of msg.channels) {
-        const fp = ch.fingerprint ?? ch.status;
-        process.stdout.write(
-          `[active] ${ch.channel_id} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}\n`,
-        );
-      }
-    } else if (msg.type === "channel_open") {
-      process.stdout.write(
-        `[open] ${msg.channel_id} ${msg.public_url}${msg.purpose ? ` (${msg.purpose})` : ""}\n`,
-      );
-    } else if (msg.type === "channel_connected") {
-      process.stdout.write(
-        `[connected] ${msg.channel_id} • PQ E2EE • ${msg.fingerprint ?? "ready"} • TTL ${formatTtlRemaining(msg.expires_at)}\n`,
-      );
-    } else if (msg.type === "message_in") {
-      process.stdout.write(`[${msg.channel_id}] peer> ${msg.text}\n`);
-    } else if (msg.type === "message_out") {
-      process.stdout.write(`[${msg.channel_id}] local> ${msg.text}\n`);
-    } else if (msg.type === "channel_closed") {
-      process.stdout.write(`[closed] ${msg.channel_id} (${msg.reason ?? "closed"})\n`);
+      const lines = msg.channels.map((ch) => {
+        const fp = sanitizeTerminalText(ch.fingerprint ?? ch.status);
+        return `[active] ${sanitizeTerminalText(ch.channel_id)} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}`;
+      });
+      return lines.length > 0 ? `${lines.join("\n")}\n` : null;
+    }
+    if (msg.type === "channel_open") {
+      const purpose = msg.purpose ? ` (${sanitizeTerminalText(msg.purpose)})` : "";
+      return `[open] ${sanitizeTerminalText(msg.channel_id)} ${sanitizeTerminalText(msg.public_url)}${purpose}\n`;
+    }
+    if (msg.type === "channel_connected") {
+      const fp = sanitizeTerminalText(msg.fingerprint ?? "ready");
+      return `[connected] ${sanitizeTerminalText(msg.channel_id)} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(msg.expires_at)}\n`;
+    }
+    if (msg.type === "message_in") {
+      return `[${sanitizeTerminalText(msg.channel_id)}] peer> ${sanitizeTerminalText(msg.text)}\n`;
+    }
+    if (msg.type === "message_out") {
+      return `[${sanitizeTerminalText(msg.channel_id)}] local> ${sanitizeTerminalText(msg.text)}\n`;
+    }
+    if (msg.type === "channel_closed") {
+      return `[closed] ${sanitizeTerminalText(msg.channel_id)} (${sanitizeTerminalText(msg.reason ?? "closed")})\n`;
     }
   } catch {
     // Ignore unparseable line
+  }
+  return null;
+}
+
+function printWatchLine(line: string): void {
+  const formatted = formatWatchLine(line);
+  if (formatted) {
+    process.stdout.write(formatted);
   }
 }
 
@@ -418,9 +450,17 @@ async function handleWatch(flags: Record<string, string | boolean>): Promise<voi
               buf += chunk;
               let idx: number;
               while ((idx = buf.indexOf("\n")) !== -1) {
-                const line = buf.slice(0, idx).trim();
+                const rawLine = buf.slice(0, idx);
                 buf = buf.slice(idx + 1);
+                if (Buffer.byteLength(rawLine, "utf8") > MAX_WATCH_CLIENT_LINE_BYTES) {
+                  socket.destroy();
+                  return;
+                }
+                const line = rawLine.trim();
                 if (line) printWatchLine(line);
+              }
+              if (Buffer.byteLength(buf, "utf8") > MAX_WATCH_CLIENT_LINE_BYTES) {
+                socket.destroy();
               }
             });
             socket.once("close", () => resolve());
@@ -437,20 +477,20 @@ async function handleWatch(flags: Record<string, string | boolean>): Promise<voi
 }
 
 export async function runCli(argv: string[]): Promise<number> {
-  const { flags, positional } = parseFlags(argv);
-  const command = positional[0];
-
-  if (flags.version) {
-    process.stdout.write(`${PACKAGE_VERSION}\n`);
-    return 0;
-  }
-
-  if (flags.help || !command || command === "help") {
-    process.stdout.write(HELP_TEXT);
-    return 0;
-  }
-
   try {
+    const { flags, positional } = parseFlags(argv);
+    const command = positional[0];
+
+    if (flags.version) {
+      process.stdout.write(`${PACKAGE_VERSION}\n`);
+      return 0;
+    }
+
+    if (flags.help || !command || command === "help") {
+      process.stdout.write(HELP_TEXT);
+      return 0;
+    }
+
     switch (command) {
       case "mcp": {
         const relayUrl = typeof flags.relay === "string" ? flags.relay : undefined;
@@ -479,12 +519,12 @@ export async function runCli(argv: string[]): Promise<number> {
         return 0;
       }
       default: {
-        process.stderr.write(`Unknown command: ${command}\n\n${HELP_TEXT}`);
+        process.stderr.write(`Unknown command: ${sanitizeTerminalText(command)}\n\n${HELP_TEXT}`);
         return 1;
       }
     }
   } catch (err) {
-    process.stderr.write(`Error: ${(err as Error).message}\n`);
+    process.stderr.write(`Error: ${sanitizeTerminalText((err as Error).message)}\n`);
     return 1;
   }
 }

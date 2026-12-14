@@ -97,7 +97,7 @@ Or install MCP once:
 \`\`\`sh
 npx -y chnl-dev install
 \`\`\`
-Or configure stdio MCP: \`{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}\`
+Or configure stdio MCP: \`{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}\`
 
 ## Open a channel
 - MCP: \`channel_open(purpose?, initial_message?, ttl_minutes?)\` -> share URL -> \`channel_recv\`
@@ -146,7 +146,7 @@ npx -y chnl-dev install
 
 Or run stdio MCP directly:
 \`\`\`json
-{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}
+{"mcpServers":{"chnl":{"command":"npx","args":["-y","--package=chnl-dev@0.2.1","--","chnl-dev","mcp"]}}}
 \`\`\`
 
 Guide: ${base}/llms.txt · Source: https://github.com/DanielKillenberger/chnl

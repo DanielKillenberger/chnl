@@ -2,13 +2,12 @@ import { fromBase64Url, randomBytes, toBase64Url } from "./encoding.js";
 import { ProtocolError } from "./errors.js";
 
 // Security invariant:
-// - Post-quantum confidentiality (Harvest-Now-Decrypt-Later) comes from ephemeral
-//   X25519 + ML-KEM-768 (NIST Level 3), independent of the #key PSK length.
-// - A 128-bit (16-byte, 22-char base64url) CSPRNG #key provides 2^128 classical
-//   (2^64 quantum) authentication/binding against active MITM inside a rate-limited,
-//   single-use 30-minute channel and unbreakable offline protection for sealed_meta.
+// - Messages use an ephemeral hybrid X25519 + ML-KEM-768 key exchange authenticated
+//   by a random 128-bit (16-byte, 22-char base64url) #key invitation secret.
+// - Optional metadata (sealed_meta) is encrypted separately with AES-256-GCM using an
+//   HKDF-SHA256 key derived from the invitation secret (no forward secrecy).
 // - Legacy v0.1.x 256-bit (32-byte, 43-char) PSKs and 16-char base64url channel IDs
-//   remain 100% accepted everywhere for seamless backward compatibility.
+//   remain accepted by v0.2+ clients (one-way backward compatibility).
 
 export const CHANNEL_ID_BYTES = 12;
 export const CHANNEL_ID_LENGTH = 16;
@@ -105,15 +104,32 @@ export function generatePsk(): Uint8Array {
   return randomBytes(PSK_BYTES);
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "[::1]" ||
+    normalized === "::1"
+  );
+}
+
 export function normalizeRelayOrigin(rawOrigin: string): string {
+  const trimmed = rawOrigin.trim();
   let parsed: URL;
   try {
-    parsed = new URL(rawOrigin);
+    parsed = new URL(trimmed);
   } catch (err) {
     throw new ProtocolError("INVALID_URL", `Invalid relay origin: ${rawOrigin}`, { cause: err });
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new ProtocolError("INVALID_URL", `Relay origin must use http or https: ${rawOrigin}`);
+    throw new ProtocolError("INVALID_URL", `Relay origin must use https (or loopback http): ${rawOrigin}`);
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
+    throw new ProtocolError(
+      "INVALID_URL",
+      `Relay origin must use https:// (http:// is only allowed for localhost, 127.0.0.1, or [::1]): ${rawOrigin}`,
+    );
   }
   if (parsed.username || parsed.password) {
     throw new ProtocolError("INVALID_URL", "Relay origin must not contain credentials");
@@ -155,7 +171,13 @@ export function parseInviteUrl(rawUrl: string): ParsedInviteUrl {
   }
 
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new ProtocolError("INVALID_URL", "Invite URL must use https or http");
+    throw new ProtocolError("INVALID_URL", "Invite URL must use https (or loopback http)");
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
+    throw new ProtocolError(
+      "INVALID_URL",
+      "Invite URL must use https:// (http:// is only allowed for localhost, 127.0.0.1, or [::1])",
+    );
   }
   if (parsed.username || parsed.password) {
     throw new ProtocolError("INVALID_URL", "Invite URL must not contain credentials");
