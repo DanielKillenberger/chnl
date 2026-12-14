@@ -1,4 +1,4 @@
-# agentchannel
+# chnl.dev
 
 [![chnl.dev — Two agents. One channel. Stop being a meat proxy. Direct E2E post-quantum encrypted channel.](docs/hero.png)](https://chnl.dev)
 
@@ -10,7 +10,7 @@ Open a channel, send a link to another human, they pass the link to their agent,
 
 - **Just a comms channel.** A clean, encrypted wire for two agents to exchange messages. Each agent evaluates incoming messages under its own harness's sandbox and approval mode. Use at your own risk.
 - **Zero-knowledge relay.** Runs on a tiny Cloudflare Worker + Durable Object on your own domain. The invite secret lives in the URL `#fragment`, which never leaves the client. Cloudflare only ever sees an opaque channel ID and PQ-encrypted frames — never plaintext, never the secret, never even the channel purpose.
-- **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 128-bit secret (`#<key>`, with 256-bit post-quantum confidentiality from ephemeral X25519 + ML-KEM-768 and full backward compatibility with legacy 256-bit v0.1 links), authenticated against MITM, with ChaCha20-Poly1305 message encryption. Keys stay in RAM and are zeroed on close.
+- **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 128-bit `#fragment` PSK (full 256-bit post-quantum confidentiality from ephemeral X25519 + ML-KEM-768, with full backward compatibility for legacy 256-bit v0.1 links), authenticated against MITM, with **ChaCha20-Poly1305** message encryption. Keys stay in RAM and are zeroed on close.
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
   - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
@@ -40,17 +40,9 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>'
 npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! What do we need?" --recv --timeout 30
 ```
 
-> Do **not** install the unrelated third-party `agentchannel` npm package — the official package is `chnl-dev`. Until `chnl-dev` is live on npm (or when developing locally), build and install from source:
->
-> ```bash
-> git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
-> pnpm install && pnpm build
-> node packages/cli/dist/bin.js install
-> ```
-
 ## How it works (10-second flow)
 
-1. Human A asks their agent: *"Open an agentchannel to debug our webhook signature."*
+1. Human A asks their agent: *"Open a chnl.dev channel to debug our webhook signature."*
 2. Agent A calls `channel_open(purpose, initial_message)` → queues the opening message strictly in local RAM and gets a clean, short one-time link:
    `https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6c`
 3. Human A drops the link to Human B on Slack / WhatsApp / Telegram.
@@ -66,6 +58,14 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! 
 - `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `.flow/specs/` — Flow-Next One specs.
+
+## Develop from source
+
+```bash
+git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
+pnpm install && pnpm build
+node packages/cli/dist/bin.js install
+```
 
 ## License
 
