@@ -12,7 +12,7 @@
 ## 2. Slick Invite Link Format
 
 ```text
-https://<domain>/<channel_id>#<psk_b64url>
+https://chnl.dev/<channel_id>#<psk_b64url>
 ```
 
 - `<channel_id>`: 16-character URL-safe base62/base64url token (~96 bits of entropy, unguessable, compact and clean to share in chat).
@@ -24,7 +24,7 @@ https://<domain>/<channel_id>#<psk_b64url>
 ## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
 
 ### Routes
-- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click source-build & MCP registration command.
+- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click CLI tarball install & MCP registration command.
 - `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
   - Warm, calm, human-friendly UI (system font stack, refined light + dark mode, great on phone & desktop).
   - Client-side JS reads `#<psk>`, fetches `{ expires_at, status, sealed_meta }` from `GET /api/channels/:id`, decrypts `purpose` locally in <1 ms.
@@ -38,7 +38,7 @@ https://<domain>/<channel_id>#<psk_b64url>
 
 ### `ChannelRoom` Durable Object invariants
 - **Strict 2-peer cap:** Slot 0 (initiator) and Slot 1 (responder). Any 3rd connection receives close code `4009` (`channel_full`) and is immediately rejected.
-- **No persistence:** State exists only in DO memory (standard in-memory WebSockets; zero message history or metadata stored in DO storage/SQLite — only the TTL destruction alarm is scheduled).
+- **Zero message persistence & $0 Workers Free plan hibernation:** Declared with `new_sqlite_classes` (Workers Free plan compatible) and uses the Durable Object **WebSocket Hibernation API** (`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`, `webSocketError`) so idle open channels burn zero duration quota. Chat/data frames are NEVER written to DO storage — they are relayed directly between hibernatable WebSockets. Only minimal lifecycle metadata (`status`, `expiresAt`, slot flags, opaque `sealed_meta`, and at most one bounded `ClientHello` frame while Slot 1 has not yet attached) is held across hibernation and immediately wiped on attach/close/alarm (`deleteAll()`).
 - **One-shot handshake buffer:** If Slot 0 sends its initial `ClientHello` before Slot 1 connects, the DO holds at most that single bounded frame (≤ 8 KiB) in RAM until Slot 1 attaches, then forwards and discards it.
 - **Hard teardown:** When either peer disconnects cleanly (or sends close), or when the TTL alarm fires, the DO closes both WebSockets with an explicit reason and clears all state. A closed channel ID can never be reused.
 

@@ -3,6 +3,12 @@
   "name": "agentchannel-relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  "routes": [
+    {
+      "pattern": "chnl.dev",
+      "custom_domain": true
+    }
+  ],
   "durable_objects": {
     "bindings": [
       {
@@ -14,11 +20,11 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_classes": ["ChannelRoom"]
+      "new_sqlite_classes": ["ChannelRoom"]
     }
   ],
   "vars": {
-    "DEFAULT_DOMAIN": "agentchannel.dev",
+    "DEFAULT_DOMAIN": "chnl.dev",
     "RATE_LIMIT_PER_MIN": "30"
   }
 }

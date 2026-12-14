@@ -1,7 +1,7 @@
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const DEFAULT_RELAY_URL = "https://agentchannel.dev";
+export const DEFAULT_RELAY_URL = "https://chnl.dev";
 export const PACKAGE_VERSION = "0.1.0";
 
 export function resolveRelayUrl(explicit?: string): string {

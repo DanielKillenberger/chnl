@@ -84,8 +84,7 @@ async function copyText(text: string): Promise<boolean> {
   return ok;
 }
 
-const INSTALL_CMD =
-  "git clone https://github.com/DanielKillenberger/agentchannel && cd agentchannel && pnpm i && pnpm build && node packages/cli/dist/bin.js install";
+const INSTALL_CMD = "npm i -g ./agentchannel-0.1.0.tgz && agentchannel install";
 
 function buildAgentPrompt(url: string, purpose: string | null): string {
   return [
@@ -94,7 +93,7 @@ function buildAgentPrompt(url: string, purpose: string | null): string {
     ...(purpose ? [`Purpose: ${purpose}`] : []),
     "",
     "With MCP: call channel_join, then channel_recv / channel_send and channel_close.",
-    `First time? Install & register MCP: \`${INSTALL_CMD}\` (CLI interactive: \`agentchannel join '${url}'\`; one-shot reply only, closes channel: add \`--send "<msg>" --recv\`).`,
+    `First time? Install the CLI tarball shared by the sender (\`${INSTALL_CMD}\`), then reconnect via MCP or an interactive terminal (\`agentchannel join '${url}'\`; add \`--send "<msg>" --recv\` for a single one-shot reply that closes the channel).`,
   ].join("\n");
 }
 

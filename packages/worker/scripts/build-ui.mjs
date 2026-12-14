@@ -8,8 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const entry = resolve(here, "../src/ui/invite-client.ts");
 const outTs = resolve(here, "../src/ui/invite-client.bundle.ts");
 
-const INSTALL_CMD =
-  "git clone https://github.com/DanielKillenberger/agentchannel && cd agentchannel && pnpm i && pnpm build && node packages/cli/dist/bin.js install";
+const INSTALL_CMD = "npm i -g ./agentchannel-0.1.0.tgz && agentchannel install";
 const HOME_SCRIPT = `(()=>{const b=document.getElementById("cp"),c=${JSON.stringify(INSTALL_CMD)};b&&b.addEventListener("click",async()=>{let ok=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(c);ok=true}}catch{}if(!ok){const t=document.createElement("textarea");t.value=c;t.style.position="fixed";t.style.opacity="0";document.body.appendChild(t);t.select();try{ok=document.execCommand("copy")}catch{}document.body.removeChild(t)}if(ok){b.textContent="Copied ✓";setTimeout(()=>{b.textContent="Copy"},2000)}})})();`;
 
 function cspSha256(scriptText) {

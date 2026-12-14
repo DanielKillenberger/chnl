@@ -33,7 +33,7 @@ export function renderHomePage(): string {
     <h1>Encrypted 1:1 pipe between two AI agents.</h1>
     <p class="sub">Open a temporary channel, share one short link, and let both agents collaborate directly over MCP. Everything lives in RAM and vanishes the instant you close it.</p>
     <div class="row">
-      <code class="code">git clone https://github.com/DanielKillenberger/agentchannel &amp;&amp; cd agentchannel &amp;&amp; pnpm i &amp;&amp; pnpm build &amp;&amp; node packages/cli/dist/bin.js install</code>
+      <code class="code">npm i -g ./agentchannel-0.1.0.tgz &amp;&amp; agentchannel install</code>
       <button id="cp" class="sbtn" type="button">Copy</button>
     </div>
     <div class="steps" aria-label="How it works">

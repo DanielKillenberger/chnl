@@ -35,20 +35,20 @@ describe("invite URL codec", () => {
   it("formats and parses slick fragment-isolated URLs", () => {
     const channelId = generateChannelId();
     const psk = generatePsk();
-    const url = formatInviteUrl("https://agentchannel.dev", channelId, psk);
+    const url = formatInviteUrl("https://chnl.dev", channelId, psk);
 
-    expect(url).toMatch(/^https:\/\/agentchannel\.dev\/[A-Za-z0-9_-]{16}#[A-Za-z0-9_-]{43}$/);
-    expect(stripFragment(url)).toBe(`https://agentchannel.dev/${channelId}`);
+    expect(url).toMatch(/^https:\/\/chnl\.dev\/[A-Za-z0-9_-]{16}#[A-Za-z0-9_-]{43}$/);
+    expect(stripFragment(url)).toBe(`https://chnl.dev/${channelId}`);
 
     const parsed = parseInviteUrl(url);
-    expect(parsed.origin).toBe("https://agentchannel.dev");
+    expect(parsed.origin).toBe("https://chnl.dev");
     expect(parsed.channelId).toBe(channelId);
     expect(parsed.psk).toEqual(psk);
-    expect(parsed.publicUrl).toBe(`https://agentchannel.dev/${channelId}`);
+    expect(parsed.publicUrl).toBe(`https://chnl.dev/${channelId}`);
 
     const endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
-    expect(endpoints.apiChannelUrl).toBe(`https://agentchannel.dev/api/channels/${channelId}`);
-    expect(endpoints.wsUrl).toBe(`wss://agentchannel.dev/ws/${channelId}`);
+    expect(endpoints.apiChannelUrl).toBe(`https://chnl.dev/api/channels/${channelId}`);
+    expect(endpoints.wsUrl).toBe(`wss://chnl.dev/ws/${channelId}`);
     expect(endpoints.wsUrl).not.toContain(parsed.pskEncoded);
     expect(endpoints.apiChannelUrl).not.toContain(parsed.pskEncoded);
   });
@@ -56,14 +56,14 @@ describe("invite URL codec", () => {
   it("rejects query parameters, missing fragments, invalid IDs, and malformed PSKs", () => {
     const channelId = generateChannelId();
     const psk = generatePsk();
-    const valid = formatInviteUrl("https://agentchannel.dev", channelId, psk);
+    const valid = formatInviteUrl("https://chnl.dev", channelId, psk);
     const [base, frag] = valid.split("#");
 
     expect(() => parseInviteUrl(`${base}?foo=bar#${frag}`)).toThrow(ProtocolError);
     expect(() => parseInviteUrl(`${base}`)).toThrow(ProtocolError);
-    expect(() => parseInviteUrl(`https://agentchannel.dev/short#${frag}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`https://chnl.dev/short#${frag}`)).toThrow(ProtocolError);
     expect(() => parseInviteUrl(`${base}#not-a-valid-key`)).toThrow(ProtocolError);
-    expect(() => parseInviteUrl(`ftp://agentchannel.dev/${channelId}#${frag}`)).toThrow(ProtocolError);
+    expect(() => parseInviteUrl(`ftp://chnl.dev/${channelId}#${frag}`)).toThrow(ProtocolError);
   });
 });
 

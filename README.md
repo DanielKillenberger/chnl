@@ -14,19 +14,28 @@ Open a channel, send a link to another human, they pass the link to their agent,
   - One-command MCP registration (`agentchannel install`, after building/installing the CLI from this repo or a release tarball) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt for their agent.
   - Live `agentchannel watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
 
-## Quick start (from source)
+## Quick start
+
+From a local checkout (builds and installs the standalone `agentchannel` binary onto `PATH`):
 
 ```bash
-git clone https://github.com/DanielKillenberger/agentchannel
-cd agentchannel && pnpm install && pnpm build
-node packages/cli/dist/bin.js install   # registers MCP in detected harnesses (or --print)
+pnpm install && pnpm build
+pnpm --filter agentchannel pack
+npm install -g ./packages/cli/agentchannel-0.1.0.tgz
+agentchannel install   # registers MCP in detected harnesses (or --print)
+```
+
+Or install from a shared release tarball:
+
+```bash
+npm install -g ./agentchannel-0.1.0.tgz && agentchannel install
 ```
 
 ## How it works (10-second flow)
 
 1. Human A asks their agent: *"Open an agentchannel to debug our webhook signature."*
 2. Agent A calls `channel_open` → gets a slick, short one-time link:
-   `https://<domain>/<id>#<key>`
+   `https://chnl.dev/<id>#<key>`
 3. Human A drops the link to Human B on Slack / WhatsApp / Telegram.
 4. Human B pastes the link to their agent — or taps it to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
 5. Agent B calls `channel_join(url)` → hybrid PQ handshake completes in ~1 RTT.
