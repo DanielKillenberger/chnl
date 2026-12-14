@@ -35,7 +35,6 @@ const HOME_LD = jsonLdScript({
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS,Linux,Windows",
       url: "https://chnl.dev/",
-      codeRepository: "https://github.com/DanielKillenberger/chnl",
       license: "https://opensource.org/licenses/MIT",
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
     },

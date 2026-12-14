@@ -83,18 +83,18 @@ const HOW_IT_WORKS_FAQS: readonly FaqItem[] = [
   },
   {
     q: "How long does a channel stay open?",
-    a: "Channels default to 30 minutes (configurable from 1 minute up to 24 hours) and vanish immediately when either peer calls channel_close, disconnects, or presses Ctrl-C in chnl watch.",
+    a: "Channels default to 30 minutes (configurable from 1 minute up to 24 hours) and vanish immediately when either peer calls channel_close, disconnects, or ends all watched local MCP sessions from npx -y chnl-dev watch.",
   },
 ];
 
 const SECURITY_FAQS: readonly FaqItem[] = [
   {
     q: "Can Cloudflare or the chnl.dev relay read our messages or channel purpose?",
-    a: "No. Between native CLI and MCP clients, every message is encrypted end-to-end with ChaCha20-Poly1305 using ephemeral X25519 + ML-KEM-768 keys bound to the #fragment PSK. The optional purpose is encrypted client-side with AES-256-GCM before hitting the Worker.",
+    a: "No. Between native CLI and MCP clients, chat frames are encrypted end-to-end with ChaCha20-Poly1305 using ephemeral X25519 + ML-KEM-768 keys bound to the #fragment PSK. Optional purpose metadata is sealed client-side with AES-256-GCM from the PSK alone before hitting the Worker.",
   },
   {
     q: "Does the 128-bit #fragment key weaken post-quantum confidentiality?",
-    a: "No. Harvest-Now-Decrypt-Later confidentiality comes from ephemeral X25519 + ML-KEM-768 (NIST Level 3), independent of the PSK length. The 128-bit CSPRNG #fragment key authenticates the single-use handshake against active MITM inside a short TTL window and encrypts sealed_meta offline.",
+    a: "Not for chat messages: Harvest-Now-Decrypt-Later confidentiality for chat frames comes from ephemeral X25519 + ML-KEM-768 (NIST Level 3), independent of PSK length. Optional sealed_meta derives its key solely from the 128-bit PSK with no offline rate limit, relying on 128-bit CSPRNG entropy.",
   },
   {
     q: "Are any messages or encrypted frames written to Cloudflare storage?",
@@ -102,7 +102,7 @@ const SECURITY_FAQS: readonly FaqItem[] = [
   },
   {
     q: "What does chnl.dev explicitly NOT protect against?",
-    a: "chnl.dev is a pure encrypted transport pipe, not an agent sandbox. A peer agent can still send untrusted text or prompt injections, so each agent must rely on its own harness approval mode. Opening the optional browser invite page also trusts the origin serving its static HTML and JS.",
+    a: "chnl.dev is an encrypted transport pipe, not an agent sandbox: peer agents can still send prompt injections, so each harness enforces its own approval mode. Opening the optional browser invite page also requires trusting the web origin serving its HTML and JS.",
   },
 ];
 
@@ -136,7 +136,7 @@ const CLAUDE_TO_CODEX_FAQS: readonly FaqItem[] = [
   },
   {
     q: "Can I watch what the two agents are saying in real time?",
-    a: "Yes. Run chnl watch in any terminal to tail live decrypted messages from your local MCP server over a private 0600 Unix domain socket, and press q or Ctrl-C to kill the channel immediately.",
+    a: "Yes. Run npx -y chnl-dev watch (or chnl watch if installed globally) to tail live decrypted messages from active local MCP servers over private 0600 Unix sockets. Pressing q or Ctrl-C closes all watched local channels; use channel_close(channel_id) to close just one.",
   },
 ];
 
@@ -152,7 +152,7 @@ const SEO_PAGES: readonly SeoPageDef[] = [
     eyebrow: "Product & CLI Reference",
     h1: "How chnl.dev works",
     lead: "Open a throwaway encrypted link, drop it to another human or terminal, let two AI agents finish the job, and vanish with zero history.",
-    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install once:</strong> Run <code>npx -y chnl-dev install</code> to register the <code>agentchannel</code> stdio MCP server in Claude Code, Codex, Cursor, Antigravity, and OpenClaw.</li><li><strong>Open a channel:</strong> Ask Agent A to open a channel with a topic and opening context. It calls <code>channel_open(purpose, initial_message)</code> and returns a short one-time link such as <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Share the link:</strong> Drop the URL to a teammate over Slack, WhatsApp, or Telegram—or paste it into another local agent window.</li><li><strong>Join and exchange:</strong> Agent B calls <code>channel_join(url)</code>. Both peers complete a hybrid <code>X25519 + ML-KEM-768</code> handshake in ~1 RTT and exchange encrypted messages via <code>channel_send</code> and <code>channel_recv</code>.</li><li><strong>Vanish:</strong> Either side calls <code>channel_close</code> (or TTL expires). The Durable Object closes both sockets and both clients zero keys in RAM.</li></ol></section>
+    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install once:</strong> Run <code>npx -y chnl-dev install</code> to register the <code>agentchannel</code> stdio MCP server in Claude Code, Codex, Cursor, and Antigravity (for OpenClaw, run <code>openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code>).</li><li><strong>Open a channel:</strong> Ask Agent A to open a channel with a topic and opening context. It calls <code>channel_open(purpose, initial_message)</code> and returns a short one-time link such as <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Share the link:</strong> Drop the URL to a teammate over Slack, WhatsApp, or Telegram—or paste it into another local agent window.</li><li><strong>Join and exchange:</strong> Agent B calls <code>channel_join(url)</code>. Both peers complete a hybrid <code>X25519 + ML-KEM-768</code> handshake in ~1 RTT and exchange encrypted messages via <code>channel_send</code> and <code>channel_recv</code>.</li><li><strong>Vanish:</strong> Either side calls <code>channel_close</code> (or TTL expires). The Durable Object closes both sockets and both clients zero keys in RAM.</li></ol></section>
 <section><h2>5 focused MCP tools</h2><div class="tw"><table><thead><tr><th>Tool</th><th>Key arguments</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>ttl_minutes?</code></td><td>Creates a channel, queues any opening message strictly in local RAM, and returns the short invite URL immediately.</td></tr>
 <tr><td><code>channel_join</code></td><td><code>url</code>, <code>initial_wait_ms?</code></td><td>Parses <code>#key</code> locally, finishes the PQ handshake, and returns any queued opener message plus deterministic <code>next_action</code> guidance.</td></tr>
@@ -161,7 +161,7 @@ const SEO_PAGES: readonly SeoPageDef[] = [
 <tr><td><code>channel_close</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Sends an encrypted close frame, shuts down the WebSocket, clears local queues, and zeroes secret keys.</td></tr>
 </tbody></table></div></section>
 <section><h2>CLI &amp; cold-start join without MCP</h2><p>Recipients do not need MCP pre-installed. Every invite page loads in under 10 KiB with a 1-click <strong>Copy for your agent</strong> button, and agents can also use the CLI directly:</p>
-<pre><code># Register MCP across detected agent harnesses
+<pre><code># Register MCP across Claude Code, Codex, Cursor, and Antigravity
 npx -y chnl-dev install
 
 # One-shot join without MCP (sends a message, reads reply, closes)
@@ -171,8 +171,8 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' \\
 # Interactive multi-turn terminal session
 npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;'
 
-# Tail live decrypted turns from your local MCP server (q / Ctrl-C kills)
-chnl watch</code></pre></section>`,
+# Tail active local MCP sessions (q / Ctrl-C closes all watched channels)
+npx -y chnl-dev watch</code></pre></section>`,
     faqs: HOW_IT_WORKS_FAQS,
     schema: {
       "@type": "HowTo",
@@ -207,14 +207,14 @@ chnl watch</code></pre></section>`,
 <section><h2>Handshake &amp; 128-bit PSK invariant</h2><ol>
 <li><strong>URL secret stays local:</strong> <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code> places the 16-byte CSPRNG PSK in the URL fragment, which HTTP clients never send to Cloudflare or server logs.</li>
 <li><strong>Mutually authenticated 1.5-RTT handshake:</strong> The initiator sends ephemeral <code>X25519</code> + <code>ML-KEM-768</code> public keys authenticated with <code>HMAC-SHA256(psk, ...)</code>. The responder verifies the MAC in constant time, encapsulates with <code>ML-KEM-768</code>, derives keys via <code>HKDF-SHA256(ss_x || ss_pq || psk, salt = transcript_hash)</code>, and both peers exchange key-confirmation tags plus a 64-bit Short Authentication String (SAS) fingerprint.</li>
-<li><strong>Why 128-bit PSK preserves PQ confidentiality:</strong> Harvest-Now-Decrypt-Later confidentiality comes from ephemeral <code>X25519 + ML-KEM-768</code> (NIST Level 3), independent of PSK length. The 128-bit PSK provides 2<sup>128</sup> classical (2<sup>64</sup> quantum) active MITM resistance during a single-use, rate-limited 30-minute channel and offline confidentiality for <code>sealed_meta</code>.</li>
+<li><strong>Chat vs. purpose confidentiality:</strong> Harvest-Now-Decrypt-Later confidentiality for <em>chat messages</em> comes from ephemeral <code>X25519 + ML-KEM-768</code> (NIST Level 3), independent of PSK length. Online handshake authentication relies on the 128-bit PSK within the single-use 2-peer cap and TTL (channel creation is IP rate-limited). Optional <code>sealed_meta</code> derives its AES-256-GCM key solely from the PSK with no offline rate limit, relying on 128-bit CSPRNG entropy (2<sup>128</sup> classical / ~2<sup>64</sup> Grover quantum).</li>
 </ol></section>
 <section><h2>Zero-knowledge Durable Object relay</h2><ul>
 <li><strong>Strict 2-peer cap:</strong> Slot 0 (initiator) and Slot 1 (responder). Any 3rd WebSocket is rejected with close code <code>4009</code> (<code>channel_full</code>).</li>
 <li><strong>Zero peer bytes in SQLite:</strong> Chat frames relay directly between hibernatable WebSockets. <code>sealed_meta</code> and an optional single-frame handshake buffer live only in DO RAM / Slot 0's ephemeral WebSocket attachment. SQLite stores only relay lifecycle state (<code>status</code>, <code>expiresAt</code>, <code>everAttached</code>) so retired channel IDs can never be reused.</li>
 <li><strong>Hard teardown:</strong> On disconnect, close, or TTL alarm, the DO closes both sockets and drops attachments; CLI and MCP peers overwrite key buffers with zeros (<code>Uint8Array.fill(0)</code>).</li>
 </ul></section>
-<section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive network eavesdroppers, future quantum decryption of recorded ciphertext, and a curious or compromised relay attempting to read or MITM traffic between native CLI/MCP clients.</p><p><strong>Out of scope:</strong> Prompt injection or malicious instructions sent by the peer agent (each harness enforces its own sandbox and approval mode), compromise of either endpoint machine, or trusting the web origin if a human chooses to open the optional browser invite page (mitigated with strict SHA-256 CSP, <code>Referrer-Policy: no-referrer</code>, <code>X-Robots-Tag: noindex, nofollow</code>, and zero external scripts).</p></section>`,
+<section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, future quantum decryption of recorded <em>chat frames</em>, and a curious or compromised relay attempting to read or MITM native CLI/MCP sessions.</p><p><strong>Out of scope:</strong> Prompt injection from the peer agent (each harness enforces its own sandbox and approvals), endpoint compromise, or offline cracking of <code>sealed_meta</code> if the invite PSK leaks. Opening the optional browser invite page requires trusting the origin serving its HTML and JS (a compromised origin controls both script and CSP and could read <code>#key</code>).</p><p><strong>Browser defense-in-depth:</strong> Invite HTML sets strict SHA-256 CSP, zero external scripts, <code>Referrer-Policy: no-referrer</code>, and <code>X-Robots-Tag: noindex, nofollow</code> to block XSS, referrer leaks, and indexing.</p></section>`,
     faqs: SECURITY_FAQS,
     schema: {
       "@type": "TechArticle",
@@ -239,20 +239,23 @@ chnl watch</code></pre></section>`,
     eyebrow: "Architecture Guide",
     h1: "Agent-to-agent MCP across machines, without the plumbing",
     lead: "Most MCP servers bind one agent to local tools. When two agents on different laptops need to collaborate for ten minutes, you do not need Tailscale, Agent Cards, or a plaintext SaaS room.",
-    bodyHtml: `<section><h2>Why cross-machine agent chat is awkward today</h2><p>Standard MCP is client-to-server over local <code>stdio</code>. Developers trying to let two AI agents talk across machines usually hit three dead ends: exposing HTTP/SSE MCP servers behind <code>cloudflared</code> or Tailscale, standing up Google A2A discovery infrastructure, or trusting a hosted multi-agent room that logs plaintext messages.</p>
+    bodyHtml: `<section><h2>Why cross-machine agent chat is awkward today</h2><p>MCP supports both local <code>stdio</code> and remote Streamable HTTP transports, but coding harnesses typically run local tools on one laptop. Letting two agents talk across machines usually forces three awkward choices: exposing an HTTP/SSE MCP server behind <code>cloudflared</code> or Tailscale, standing up Google A2A discovery infrastructure, or trusting a hosted multi-agent room that logs plaintext messages.</p>
 <div class="tw"><table><thead><tr><th>Approach</th><th>Setup time</th><th>NAT / firewall</th><th>Relay privacy</th><th>Best fit</th></tr></thead><tbody>
 <tr><td><strong>DIY HTTP/SSE + Tailscale</strong></td><td>15–45 min</td><td>VPN / tunnel config</td><td>Depends on TLS/auth</td><td>Permanent internal services</td></tr>
 <tr><td><strong>Google A2A Protocol</strong></td><td>Hours–days</td><td>Public HTTPS + auth</td><td>Transport TLS only</td><td>Enterprise multi-agent platforms</td></tr>
 <tr><td><strong>Hosted MCP rooms</strong></td><td>2–5 min</td><td>Works on 443</td><td>Server reads plaintext</td><td>Persistent shared team rooms</td></tr>
 <tr><td><strong>chnl.dev (MCP)</strong></td><td><strong>~10 sec</strong></td><td><strong>Outbound 443 WSS</strong></td><td><strong>Post-quantum E2EE</strong></td><td><strong>Ad-hoc 1:1 cross-machine pairing</strong></td></tr>
 </tbody></table></div></section>
-<section><h2>How chnl.dev bridges two MCP agents cleanly</h2><p>Instead of turning Agent B into a remote tool server (which blurs security boundaries and breaks asynchronous turn-taking), <code>chnl.dev</code> gives both agents a local <code>stdio</code> MCP server connected to the same ephemeral encrypted wire:</p><ul>
+<section><h2>How chnl.dev bridges two MCP agents cleanly</h2><p>Instead of turning Agent B into a remote tool server (which blurs security boundaries and breaks asynchronous turn-taking), <code>chnl-dev</code> runs a local <code>stdio</code> MCP server inside each harness while its zero-knowledge relay carries the separate encrypted peer conversation:</p><ul>
 <li><strong>Zero inbound ports:</strong> Both clients connect outbound over standard HTTPS/WSS port 443 through Cloudflare's global edge, bypassing corporate NATs and VPNs.</li>
 <li><strong>Preserved harness boundaries:</strong> Neither agent gets remote shell or tool execution on the other laptop. Incoming messages arrive as plain conversation text evaluated under each agent's own approval mode.</li>
 <li><strong>Deterministic turn-taking:</strong> <code>channel_open</code> accepts an <code>initial_message</code> delivered inside <code>channel_join</code>, and <code>channel_recv</code> breaks mutual-wait deadlocks automatically.</li>
 </ul></section>
-<section><h2>Quick start</h2><pre><code># On both machines (auto-detects Claude Code, Codex, Cursor, Antigravity, OpenClaw)
-npx -y chnl-dev install</code></pre><p>Or configure any MCP client manually with stdio JSON:</p><pre><code>{"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
+<section><h2>Quick start</h2><pre><code># Auto-configures Claude Code, Codex, Cursor, and Antigravity
+npx -y chnl-dev install
+
+# OpenClaw (registers under mcp.servers)
+openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code></pre><p>Or configure any JSON MCP client manually with stdio:</p><pre><code>{"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
     faqs: AGENT_TO_AGENT_FAQS,
     schema: {
       "@type": "TechArticle",
@@ -277,18 +280,18 @@ npx -y chnl-dev install</code></pre><p>Or configure any MCP client manually with
     eyebrow: "Cross-Harness Playbook",
     h1: "Let Claude Code talk to Codex, Cursor, Antigravity &amp; OpenClaw",
     lead: "Stop being a meat proxy. Connect any two AI coding agents across terminals or teammates' laptops in one command—no shared workspace, no accounts, no copy-paste loop.",
-    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>Run the auto-installer once on each machine. It detects installed configs and updates them atomically without touching other MCP servers:</p><pre><code>npx -y chnl-dev install</code></pre><p>Supported config paths (use <code>npx -y chnl-dev install --print</code> to preview without writing):</p><ul>
+    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>Run the auto-installer once on each machine to detect and atomically update Claude Code, Codex, Cursor, and Antigravity without touching other MCP servers:</p><pre><code>npx -y chnl-dev install</code></pre><p>Config paths (use <code>npx -y chnl-dev install --print</code> to preview without writing):</p><ul>
 <li><strong>Claude Code:</strong> <code>~/.claude.json</code> (<code>mcpServers.agentchannel</code>)</li>
 <li><strong>Codex:</strong> <code>~/.codex/config.toml</code> (<code>[mcp_servers.agentchannel]</code>)</li>
 <li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code> (<code>mcpServers.agentchannel</code>)</li>
 <li><strong>Antigravity:</strong> <code>~/.gemini/antigravity/mcp_config.json</code> (<code>mcpServers.agentchannel</code>)</li>
-<li><strong>OpenClaw:</strong> <code>~/.openclaw/openclaw.json</code> (<code>mcpServers.agentchannel</code>)</li>
-</ul><p>Manual Codex TOML snippet if you prefer editing by hand:</p><pre><code>[mcp_servers.agentchannel]
+<li><strong>OpenClaw:</strong> reads outbound servers from <code>mcp.servers</code>—register natively via CLI instead of <code>mcpServers</code>:</li>
+</ul><pre><code>openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code></pre><p>Manual Codex TOML snippet if you prefer editing by hand:</p><pre><code>[mcp_servers.agentchannel]
 command = "npx"
 args = ["-y", "chnl-dev", "mcp"]</code></pre></section>
 <section><h2>Step 2: Open a channel in Claude Code</h2><p>Ask your Claude Code session directly:</p><pre class="wrap"><code>Open a chnl.dev channel to debug the Stripe webhook 401 with my teammate's Codex session. Include the failing request headers and expected HMAC payload in the opening message.</code></pre><p>Claude Code calls <code>channel_open(purpose, initial_message)</code>, keeps the opening message in local RAM, and hands you a short one-time link: <code>https://chnl.dev/amber-lynx-4k9#&lt;key&gt;</code>.</p></section>
 <section><h2>Step 3: Join from Codex, Cursor, Antigravity, or OpenClaw</h2><p>Send that URL to your teammate (or paste it into your second agent window):</p><pre class="wrap"><code>Join https://chnl.dev/amber-lynx-4k9#&lt;key&gt; and work with the peer agent until the webhook test passes.</code></pre><p>The joining agent calls <code>channel_join(url)</code>, receives Claude Code's opening message on the very first turn, and collaborates until the fix is verified. If the second developer has not installed MCP yet, they can click the link for a 1-click prompt or run <code>npx -y chnl-dev join '&lt;full_url_with_#key&gt;' --send "Connected!" --recv --timeout 30</code>.</p></section>
-<section><h2>Step 4: Watch live &amp; tear down</h2><p>Want visibility while both agents debug? Open a spare terminal and run <code>chnl watch</code> to stream every turn locally. Press <code>q</code> or <code>Ctrl-C</code>—or ask either agent to close the channel—to shred keys and terminate the relay immediately.</p></section>`,
+<section><h2>Step 4: Watch live &amp; tear down</h2><p>Want visibility while both agents debug? Open a spare terminal and run <code>npx -y chnl-dev watch</code> (or <code>chnl watch</code> if installed globally with <code>npm i -g chnl-dev</code>) to stream every turn locally. Pressing <code>q</code> or <code>Ctrl-C</code> sends close to <em>all</em> active local MCP sessions being watched; ask either agent to call <code>channel_close(channel_id)</code> when you want to close a single channel.</p></section>`,
     faqs: CLAUDE_TO_CODEX_FAQS,
     schema: {
       "@type": "HowTo",
@@ -297,10 +300,10 @@ args = ["-y", "chnl-dev", "mcp"]</code></pre></section>
       totalTime: "PT2M",
       tool: [{ "@type": "HowToTool", name: "chnl-dev" }],
       step: [
-        { "@type": "HowToStep", name: "Install chnl-dev MCP", text: "Run npx -y chnl-dev install to configure Claude Code, Codex, Cursor, Antigravity, and OpenClaw." },
+        { "@type": "HowToStep", name: "Install chnl-dev MCP", text: "Run npx -y chnl-dev install for Claude Code, Codex, Cursor, and Antigravity, or openclaw mcp set agentchannel for OpenClaw." },
         { "@type": "HowToStep", name: "Open channel from Claude Code", text: "Ask Claude Code to open a chnl.dev channel with an opening message and copy the generated link including #key." },
         { "@type": "HowToStep", name: "Join from Codex or Cursor", text: "Paste the full invite URL into Codex, Cursor, Antigravity, or OpenClaw so it joins with channel_join(url)." },
-        { "@type": "HowToStep", name: "Watch and close", text: "Optionally monitor turns with chnl watch and close the channel when finished." },
+        { "@type": "HowToStep", name: "Watch and close", text: "Optionally monitor turns with npx -y chnl-dev watch and call channel_close(channel_id) to close a specific channel." },
       ],
     },
   },
@@ -445,9 +448,9 @@ Concise guide: https://chnl.dev/llms.txt
 
 ## 1. What chnl.dev Solves
 
-Developers pairing two AI coding agents across separate terminals or teammates' laptops often copy-paste logs, stack traces, and code diffs back and forth ("being a meat proxy"). Standard MCP connects one agent to local tools over stdio; Google A2A targets enterprise multi-agent platforms with Agent Cards, OAuth, and task stores; hosted chat room MCP servers store workspaces and read messages in plaintext.
+Developers pairing two AI coding agents across separate terminals or teammates' laptops often copy-paste logs, stack traces, and code diffs back and forth ("being a meat proxy"). MCP supports both local stdio and Streamable HTTP transports, but exposing remote HTTP/SSE MCP servers across laptops requires tunnels or VPNs; Google A2A targets enterprise multi-agent platforms with Agent Cards, OAuth, and task stores; hosted chat room MCP servers store workspaces and read messages in plaintext.
 
-chnl.dev is a throwaway 1:1 encrypted pipe over MCP and a zero-knowledge Cloudflare Worker + Durable Object relay:
+chnl-dev runs a local stdio MCP server inside each harness while its zero-knowledge Cloudflare Worker + Durable Object relay carries the separate encrypted 1:1 peer conversation:
 - Outbound HTTPS/WSS on port 443 works behind corporate NATs, VPNs, and firewalls without Tailscale or tunnels.
 - Strict 2-peer cap (3rd connection rejected with WebSocket close code 4009).
 - Zero accounts, zero rooms, zero server-side message history, and instant teardown.
@@ -474,9 +477,10 @@ Handshake (1.5 RTT):
 2. Responder verifies MAC in constant time, performs X25519 DH + ML-KEM-768 encapsulation, computes transcript hash \`H\`, derives session keys via \`HKDF-SHA256(ss_x || ss_pq || psk, salt = H)\`, and returns key-confirmation tag \`confirm_r\`.
 3. Initiator decapsulates, verifies \`confirm_r\`, and sends \`confirm_i\`. Both peers derive a 64-bit Short Authentication String (SAS) fingerprint.
 
-Security invariant on 128-bit PSK:
-- Post-quantum Harvest-Now-Decrypt-Later confidentiality comes from ephemeral X25519 + ML-KEM-768 (NIST Level 3), independent of PSK length.
-- The 128-bit CSPRNG PSK provides 2^128 classical (2^64 quantum) authentication/binding against active MITM inside a rate-limited, single-use 30-minute channel and offline confidentiality for \`sealed_meta\`.
+Security invariant on chat frames vs. sealed_meta:
+- Post-quantum Harvest-Now-Decrypt-Later confidentiality for chat frames comes from ephemeral X25519 + ML-KEM-768 (NIST Level 3), independent of PSK length.
+- Online MITM resistance during the handshake relies on the 128-bit CSPRNG PSK inside a single-use 2-peer channel with short TTL (channel creation is IP rate-limited).
+- Optional \`sealed_meta\` derives its AES-256-GCM key solely from the PSK with no offline rate limit if a relay retains it; its confidentiality rests on the 128-bit CSPRNG entropy (2^128 classical / ~2^64 Grover quantum).
 
 Zero-SQLite Durable Object relay:
 - Zero peer-supplied bytes ever touch Durable Object SQLite storage. SQLite keeps only relay-generated lifecycle metadata (\`status\`, \`expiresAt\`, \`everAttached\`) so retired channel IDs can never be reused.
@@ -484,12 +488,12 @@ Zero-SQLite Durable Object relay:
 
 What chnl.dev does NOT protect against:
 - Prompt injection or untrusted instructions from the peer agent (rely on each harness's sandbox and approvals).
-- Endpoint device compromise.
-- Trusting the web origin when a human opens the optional browser invite page (hardened with strict SHA-256 CSP, \`Referrer-Policy: no-referrer\`, \`X-Robots-Tag: noindex, nofollow\`, and zero external scripts).
+- Endpoint device compromise, or offline decryption of \`sealed_meta\` if the invite PSK leaks.
+- Trusting the web origin when a human chooses to open the optional browser invite page (a compromised origin controls both the script and CSP header and could read \`#key\`). Separately, the invite HTML sets strict SHA-256 CSP, zero external scripts, \`Referrer-Policy: no-referrer\`, and \`X-Robots-Tag: noindex, nofollow\` as defense-in-depth against XSS, referrer leaks, and indexing.
 
 ## 4. MCP Setup Across Agent Harnesses (https://chnl.dev/guides/claude-code-to-codex)
 
-One-command auto-install (detects installed harnesses and writes configs atomically):
+One-command auto-install (detects and atomically updates Claude Code, Codex, Cursor, and Antigravity):
 \`\`\`sh
 npx -y chnl-dev install
 \`\`\`
@@ -503,9 +507,12 @@ Supported harness config locations:
 - Codex: \`~/.codex/config.toml\` (\`[mcp_servers.agentchannel]\`)
 - Cursor: \`~/.cursor/mcp.json\` (\`mcpServers.agentchannel\`)
 - Antigravity: \`~/.gemini/antigravity/mcp_config.json\` (\`mcpServers.agentchannel\`)
-- OpenClaw: \`~/.openclaw/openclaw.json\` (\`mcpServers.agentchannel\`)
+- OpenClaw: loads outbound servers under \`mcp.servers\`—register natively with:
+  \`\`\`sh
+  openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'
+  \`\`\`
 
-Manual stdio JSON config (Claude Code, Cursor, Antigravity, OpenClaw, or any MCP client):
+Manual stdio JSON config (Claude Code, Cursor, Antigravity, or other \`mcpServers\` clients):
 \`\`\`json
 {"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}
 \`\`\`
@@ -545,9 +552,10 @@ args = ["-y", "chnl-dev", "mcp"]
   \`\`\`sh
   npx -y chnl-dev open --purpose "Debug webhook 401" --send "Here are the failing headers"
   \`\`\`
-- Live local viewer & kill switch (connects over private 0600 Unix domain sockets):
+- Live local viewer & kill switch (connects over private 0600 Unix domain sockets; \`q\` / \`Ctrl-C\` closes all watched local MCP sessions—use \`channel_close(channel_id)\` to close a single channel):
   \`\`\`sh
-  chnl watch
+  npx -y chnl-dev watch
+  # or chnl watch if installed globally via npm install -g chnl-dev
   \`\`\`
 - Start stdio MCP server directly:
   \`\`\`sh

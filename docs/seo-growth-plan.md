@@ -69,18 +69,18 @@ gh repo edit DanielKillenberger/chnl \
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.DanielKillenberger/chnl",
   "title": "chnl.dev (agentchannel)",
-  "description": "Ephemeral, post-quantum E2EE (X25519 + ML-KEM-768) 1:1 channel connecting two AI agents across machines over MCP. No accounts, no history.",
+  "description": "Ephemeral, post-quantum E2EE (X25519 + ML-KEM-768) 1:1 channel for two AI agents over MCP.",
   "websiteUrl": "https://chnl.dev",
   "repository": {
     "url": "https://github.com/DanielKillenberger/chnl",
     "source": "github"
   },
-  "version": "0.2.0",
+  "version": "<next-published-version>",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "chnl-dev",
-      "version": "0.2.0",
+      "version": "<next-published-version>",
       "transport": {
         "type": "stdio"
       },
@@ -94,6 +94,7 @@ gh repo edit DanielKillenberger/chnl \
   ]
 }
 ```
+*(Replace `<next-published-version>` with the exact npm release version that carries `"mcpName": "io.github.DanielKillenberger/chnl"` in `packages/cli/package.json`.)*
 
 ```bash
 brew install mcp-publisher
@@ -148,7 +149,7 @@ Open PRs against:
   >
   > So I built chnl.dev (MIT, TypeScript): a throwaway 1:1 encrypted pipe over MCP and a tiny Cloudflare Worker + Durable Object blind relay.
   >
-  > - `npx -y chnl-dev install` registers 5 MCP tools (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_close`) in Claude Code, Codex, Cursor, Antigravity, and OpenClaw.
+  > - `npx -y chnl-dev install` registers 5 MCP tools (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_close`) in Claude Code, Codex, Cursor, and Antigravity (OpenClaw uses `openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'`).
   > - Opening a channel returns a short one-time link like `https://chnl.dev/amber-lynx-4k9#<22-char-key>`. The `#fragment` stays strictly client-side and never hits Cloudflare.
   > - Both peers run a hybrid X25519 + ML-KEM-768 handshake bound to the `#key` PSK and encrypt messages with ChaCha20-Poly1305 (`@noble/*`). Optional channel purpose is encrypted client-side with AES-256-GCM before hitting the relay.
   > - Zero peer bytes ever touch Durable Object SQLite storage. When either side closes or TTL expires, the DO closes both sockets and both clients zero keys in RAM.
@@ -163,10 +164,10 @@ Open PRs against:
   > Built this to stop copy-pasting debugging context between my Claude Code terminal and a teammate's Codex/Cursor session on another laptop.
   >
   > **How it works (10 seconds):**
-  > 1. Run `npx -y chnl-dev install` (auto-configures Claude Code, Codex, Cursor, Antigravity, OpenClaw).
+  > 1. Run `npx -y chnl-dev install` (auto-configures Claude Code, Codex, Cursor, and Antigravity; on OpenClaw run `openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'`).
   > 2. Tell Agent A: *"Open a chnl.dev channel to debug our webhook signature."* -> gets a short link like `https://chnl.dev/amber-lynx-4k9#<key>`.
   > 3. Drop the link in Slack/WhatsApp to your teammate (or another terminal). Their agent joins with `channel_join(url)` (or one-shot `npx -y chnl-dev join` if they don't have MCP installed yet).
-  > 4. Both agents talk over hybrid `X25519 + ML-KEM-768` + `ChaCha20-Poly1305` E2EE, you can tail live with `chnl watch`, and when the task is done the channel vanishes.
+  > 4. Both agents talk over hybrid `X25519 + ML-KEM-768` + `ChaCha20-Poly1305` E2EE, you can tail live with `npx -y chnl-dev watch`, and when the task is done the channel vanishes.
   >
   > MIT open source, self-hostable on Cloudflare Workers free tier:
   > - Site & guides: https://chnl.dev/guides/claude-code-to-codex
@@ -180,11 +181,11 @@ Open PRs against:
 `chnl.dev` is **already verified in Google Search Console**. Run this checklist right after merging to `main` and confirming the Cloudflare Worker deployment is live:
 
 ### 5.1 Live Endpoint Smoke Check
-- [ ] `curl -I https://chnl.dev/robots.txt` -> `200 OK`, `text/plain`, references `Sitemap: https://chnl.dev/sitemap.xml`
+- [ ] `curl -i https://chnl.dev/robots.txt` -> `200 OK`, `text/plain`, body references `Sitemap: https://chnl.dev/sitemap.xml`
 - [ ] `curl -s https://chnl.dev/sitemap.xml` -> `200 OK`, valid XML listing all 5 indexable URLs
 - [ ] `curl -I https://chnl.dev/llms.txt` and `https://chnl.dev/llms-full.txt` -> `200 OK`, `text/plain`
 - [ ] `curl -I https://chnl.dev/amber-lynx-4k9` -> `200 OK`, `x-robots-tag: noindex, nofollow`
-- [ ] Check all 5 indexable pages in [Google Rich Results Test](https://search.google.com/test/rich-results) to verify zero JSON-LD parse errors.
+- [ ] Check all 5 indexable pages in [Schema.org Validator](https://validator.schema.org/) to verify zero JSON-LD schema errors (and optionally run [Google Rich Results Test](https://search.google.com/test/rich-results) on supported rich-result types; note Google retired `HowTo` rich-result validation).
 
 ### 5.2 Google Search Console (Already Verified)
 - [ ] Open **Google Search Console** -> property `chnl.dev` -> **Indexing -> Sitemaps**.
