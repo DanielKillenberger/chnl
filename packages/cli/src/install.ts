@@ -27,8 +27,8 @@ export interface InstallResult {
 }
 
 const EPHEMERAL_EXEC_PATH_RE =
-  /(?:\/_npx\/|\/pnpm\/dlx\/|\/bunx-[^/]+\/).*\/node_modules\/@chnl\/cli(?:\/|$)/;
-const GLOBAL_PKG_PATH_RE = /\/node_modules\/@chnl\/cli(?:\/|$)/;
+  /(?:\/_npx\/|\/pnpm\/dlx\/|\/bunx-[^/]+\/).*\/node_modules\/chnl-dev(?:\/|$)/;
+const GLOBAL_PKG_PATH_RE = /\/node_modules\/chnl-dev(?:\/|$)/;
 
 function isExecutable(filePath: string): boolean {
   try {
@@ -73,11 +73,12 @@ function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: Nod
         return false;
       }
       const normParent = resolve(dir, "..").replace(/\\/g, "/");
-      return (
-        normalizedDir.startsWith(`${normBinDir}/node_modules/@chnl/cli`) ||
-        normalizedDir.startsWith(`${normParent}/lib/node_modules/@chnl/cli`) ||
-        normalizedDir.startsWith(`${normParent}/node_modules/@chnl/cli`)
-      );
+      const pkgSuffix = "/node_modules/chnl-dev";
+      return [
+        `${normBinDir}${pkgSuffix}`,
+        `${normParent}/lib${pkgSuffix}`,
+        `${normParent}${pkgSuffix}`,
+      ].some((prefix) => normalizedDir === prefix || normalizedDir.startsWith(`${prefix}/`));
     }
   }
   return false;
@@ -99,7 +100,7 @@ export function resolveMcpInvocation(
     env.npm_lifecycle_event === "npx" ||
     EPHEMERAL_EXEC_PATH_RE.test(normalizedDir)
   ) {
-    return { command: "npx", args: ["-y", "@chnl/cli", "mcp"] };
+    return { command: "npx", args: ["-y", "chnl-dev", "mcp"] };
   }
 
   const candidateBin = resolve(rawDir, "bin.js");

@@ -89,26 +89,26 @@ describe("CLI install and config helpers", () => {
   it("resolves npx vs global vs local MCP invocations cleanly", () => {
     expect(
       resolveMcpInvocation({}, { moduleDir: "/tmp/local/dist", env: { npm_command: "exec" }, hasLocalBin: true }),
-    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+    ).toEqual({ command: "npx", args: ["-y", "chnl-dev", "mcp"] });
 
     expect(
       resolveMcpInvocation(
         {},
-        { moduleDir: "/home/u/.npm/_npx/abc123/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+        { moduleDir: "/home/u/.npm/_npx/abc123/node_modules/chnl-dev/dist", env: {}, hasLocalBin: true },
       ),
-    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+    ).toEqual({ command: "npx", args: ["-y", "chnl-dev", "mcp"] });
 
     expect(
       resolveMcpInvocation(
         {},
-        { moduleDir: "/home/u/.cache/pnpm/dlx/xyz/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+        { moduleDir: "/home/u/.cache/pnpm/dlx/xyz/node_modules/chnl-dev/dist", env: {}, hasLocalBin: true },
       ),
-    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+    ).toEqual({ command: "npx", args: ["-y", "chnl-dev", "mcp"] });
 
     // Confirmed global install (chnl on PATH symlinked to installed package bin.js) -> chnl mcp
     const fakeGlobalRoot = makeTempHome();
     const fakeGlobalBinDir = join(fakeGlobalRoot, "bin");
-    const fakeGlobalPkgDist = join(fakeGlobalRoot, "lib", "node_modules", "@chnl", "cli", "dist");
+    const fakeGlobalPkgDist = join(fakeGlobalRoot, "lib", "node_modules", "chnl-dev", "dist");
     mkdirSync(fakeGlobalBinDir, { recursive: true });
     mkdirSync(fakeGlobalPkgDist, { recursive: true });
     const fakeGlobalBinJs = join(fakeGlobalPkgDist, "bin.js");
@@ -160,7 +160,7 @@ describe("CLI install and config helpers", () => {
     // Project-local install even when node_modules/.bin is temporarily on PATH keeps absolute bin.js
     const fakeProjectRoot = makeTempHome();
     const fakeProjectBinDir = join(fakeProjectRoot, "node_modules", ".bin");
-    const fakeProjectPkgDist = join(fakeProjectRoot, "node_modules", "@chnl", "cli", "dist");
+    const fakeProjectPkgDist = join(fakeProjectRoot, "node_modules", "chnl-dev", "dist");
     mkdirSync(fakeProjectBinDir, { recursive: true });
     mkdirSync(fakeProjectPkgDist, { recursive: true });
     const fakeProjectBinJs = join(fakeProjectPkgDist, "bin.js");
@@ -183,9 +183,9 @@ describe("CLI install and config helpers", () => {
     expect(
       resolveMcpInvocation(
         {},
-        { moduleDir: "/app/node_modules/@chnl/cli/dist", env: { PATH: "/usr/bin" }, hasLocalBin: true },
+        { moduleDir: "/app/node_modules/chnl-dev/dist", env: { PATH: "/usr/bin" }, hasLocalBin: true },
       ),
-    ).toEqual({ command: process.execPath, args: ["/app/node_modules/@chnl/cli/dist/bin.js", "mcp"] });
+    ).toEqual({ command: process.execPath, args: ["/app/node_modules/chnl-dev/dist/bin.js", "mcp"] });
 
     // Local repo checkout under a user directory named "dlx" is not mistaken for pnpm dlx
     expect(
@@ -198,7 +198,7 @@ describe("CLI install and config helpers", () => {
     try {
       const res = runInstall({ printOnly: true, homeDir: makeTempHome() });
       expect(res.output).toContain('"command": "npx"');
-      expect(res.output).toContain('"@chnl/cli"');
+      expect(res.output).toContain('"chnl-dev"');
     } finally {
       if (prevNpmCmd === undefined) {
         delete process.env.npm_command;
@@ -208,13 +208,13 @@ describe("CLI install and config helpers", () => {
     }
   });
 
-  it("packs @chnl/cli for public npm publish with dist, README, LICENSE, and zero workspace:* runtime deps", () => {
+  it("packs chnl-dev for public npm publish with dist, README, LICENSE, and zero workspace:* runtime deps", () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const outDir = makeTempHome();
     execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
 
     const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
-    const tarball = join(outDir, `chnl-cli-${pkgJson.version}.tgz`);
+    const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
       .split("\n");
@@ -225,6 +225,10 @@ describe("CLI install and config helpers", () => {
     expect(entries).toContain("package/dist/bin.js");
     expect(entries).toContain("package/dist/index.js");
     expect(entries).toContain("package/dist/index.d.ts");
+
+    const packedReadme = execFileSync("tar", ["-xOf", tarball, "package/README.md"], { encoding: "utf8" });
+    expect(packedReadme).toContain("https://raw.githubusercontent.com/DanielKillenberger/chnl/main/docs/hero.png");
+    expect(packedReadme).not.toContain("](docs/hero.png)");
 
     const packedPkg = JSON.parse(
       execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
@@ -237,7 +241,7 @@ describe("CLI install and config helpers", () => {
       dependencies?: Record<string, string>;
     };
 
-    expect(packedPkg.name).toBe("@chnl/cli");
+    expect(packedPkg.name).toBe("chnl-dev");
     expect(packedPkg.publishConfig?.access).toBe("public");
     expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
     expect(packedPkg.keywords?.length).toBeGreaterThan(0);

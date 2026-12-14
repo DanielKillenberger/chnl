@@ -15,7 +15,7 @@ import { runInstall } from "./install.js";
 import { runMcpServer } from "./mcp-server.js";
 import type { WatchEvent, WatchSnapshotChannel } from "./watch-bus.js";
 
-const HELP_TEXT = `chnl (@chnl/cli) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE 1:1 pipe for AI agents
+const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE 1:1 pipe for AI agents
 (CLI alias: agentchannel)
 
 Usage:
