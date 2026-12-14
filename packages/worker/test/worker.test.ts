@@ -4,6 +4,7 @@ import {
   generateChannelId,
   generatePsk,
   InitiatorHandshake,
+  LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
   randomBytes,
   ResponderHandshake,
@@ -187,6 +188,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const inviteHtml = await inviteRes.text();
     const inviteBytes = Buffer.byteLength(inviteHtml, "utf8");
     expect(inviteBytes).toBeLessThan(10_240);
+
+    // Even the maximum-length valid friendly slug (12-12-3 = 29 chars) must stay under 10 KB
+    const maxSlugRes = await fetch(`${origin}/aaaaaaaaaaaa-bbbbbbbbbbbb-zzz`);
+    expect(maxSlugRes.status).toBe(200);
+    expect(Buffer.byteLength(await maxSlugRes.text(), "utf8")).toBeLessThan(10_240);
     expect(inviteHtml).toContain("Copy for your agent");
     expect(inviteHtml).toContain("npx -y chnl-dev install");
     expect(inviteHtml).toContain("npx -y chnl-dev join");
@@ -195,6 +201,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(inviteHtml).toContain(fakeId);
     expect(inviteHtml).toContain("TTY-only");
     expect(inviteHtml).toContain("Do not write a custom script");
+    expect(inviteHtml).toContain("No custom scripts");
     expect(inviteHtml).toContain("--send");
     expect(inviteHtml).toContain("--recv");
     expect(inviteHtml).toContain("--timeout 30");
@@ -224,9 +231,14 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
   });
 
   it("decrypts sealed_meta inside the browser invite-client script for both 22-char and legacy 43-char PSKs", async () => {
-    async function runInviteClient(channelId: string, psk: Uint8Array, purpose: string) {
-      const sealed = sealMeta(psk, purpose);
-      const frag = toBase64Url(psk);
+    async function runInviteClient(
+      channelId: string,
+      pskOrFrag: Uint8Array | string,
+      purpose: string,
+    ) {
+      const isRawFrag = typeof pskOrFrag === "string";
+      const sealed = isRawFrag ? "" : sealMeta(pskOrFrag, purpose);
+      const frag = isRawFrag ? pskOrFrag : toBase64Url(pskOrFrag);
       const elements: Record<string, { textContent: string; dataset: Record<string, string>; className: string }> = {
         "header b": { textContent: "Channel live", dataset: {}, className: "" },
         "#ttl": { textContent: "…", dataset: {}, className: "" },
@@ -272,6 +284,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
         TextEncoder,
         TextDecoder,
         atob,
+        btoa,
         Date,
         setTimeout: (fn: () => void, ms: number) => {
           const id = setTimeout(fn, ms);
@@ -315,6 +328,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(v1Res.bodyClass).toBe("");
     expect(v1Res.purposeText).toBe("Legacy v0.1 256-bit link");
     expect(v1Res.codeText).toBe("chnl.dev/IBrFaKXiZR4wMzPD#••••");
+
+    // Non-canonical trailing bits in 22-char base64url fragment must be rejected identically to protocol/CLI
+    const nonCanonical = await runInviteClient(
+      "amber-lynx-4k9",
+      "8fKq2mNp7xR3vT9wL4yB6c",
+      "Should not render",
+    );
+    expect(nonCanonical.bodyClass).toBe("ended");
+    expect(nonCanonical.stateText).toBe("Invalid invite");
   });
 
   it("serves cold-start agent instructions for Accept: text/plain, text/markdown, and GET /llms.txt", async () => {
@@ -439,15 +461,34 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const purpose = "Debug secret billing signature 9912";
     const sealed = sealMeta(psk, purpose);
 
-    const createRes = await fetch(`${origin}/api/channels`, {
+    // Default POST /api/channels (no id_format) stays legacy 16-char base64url for v0.1.x clients
+    const legacyCreateRes = await fetch(`${origin}/api/channels`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ttl_seconds: 600, sealed_meta: sealed }),
+    });
+    expect(legacyCreateRes.status).toBe(201);
+    const legacyCreated = (await legacyCreateRes.json()) as { channel_id: string; expires_at: string };
+    expect(legacyCreated.channel_id).toMatch(LEGACY_CHANNEL_ID_RE);
+
+    // v0.2+ clients explicitly request id_format: "friendly"
+    const createRes = await fetch(`${origin}/api/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ttl_seconds: 600, sealed_meta: sealed, id_format: "friendly" }),
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as { channel_id: string; expires_at: string };
     expect(created.channel_id).toMatch(FRIENDLY_CHANNEL_ID_RE);
     expect(Date.parse(created.expires_at)).toBeGreaterThan(Date.now());
+
+    // Invalid id_format is rejected
+    const badFormat = await fetch(`${origin}/api/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ttl_seconds: 600, id_format: "emoji" }),
+    });
+    expect(badFormat.status).toBe(400);
 
     const inviteUrl = formatInviteUrl(origin, created.channel_id, psk);
     expect(inviteUrl).toContain(`/${created.channel_id}#`);

@@ -18,8 +18,11 @@ const set = (el: Element, t: string) => {
 };
 
 function fromB64Url(s: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) throw 0;
-  return Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  if (!/^[\w-]+$/.test(s) || s.length % 4 === 1) throw 0;
+  const b = s.replace(/-/g, "+").replace(/_/g, "/");
+  const r = atob(b);
+  if (btoa(r).replace(/=/g, "") !== b) throw 0;
+  return Uint8Array.from(r, (c) => c.charCodeAt(0));
 }
 
 async function init(): Promise<void> {
@@ -54,12 +57,11 @@ async function init(): Promise<void> {
 
   let psk: Uint8Array | null = null;
   if (
-    /^([a-z]{3,12}-[a-z]{3,12}-[0-9a-hjkmnp-tv-z]{3}|[A-Za-z0-9_-]{16})$/.test(channelId) &&
+    /^([a-z]{3,12}-[a-z]{3,12}-[0-9a-hjkmnp-tv-z]{3}|[\w-]{16})$/.test(channelId) &&
     (frag.length === 22 || frag.length === 43)
   ) {
     try {
-      const bytes = fromB64Url(frag);
-      if (bytes.length === 16 || bytes.length === 32) psk = bytes;
+      psk = fromB64Url(frag);
     } catch {}
   }
 
@@ -70,7 +72,7 @@ async function init(): Promise<void> {
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), channel_send/channel_recv, channel_close. No MCP? ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
+    `Join via channel_join(${url}), channel_send/channel_recv, channel_close. No MCP? No custom scripts: ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
     cli,
     '{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}',
     url,
@@ -128,7 +130,7 @@ async function init(): Promise<void> {
     if (s <= 0) return end("Channel expired");
     const h = (s / 3600) | 0;
     const m = ((s % 3600) / 60) | 0;
-    set(ttlEl, h > 0 ? `${h}h ${m}m left` : `${m}:${String(s % 60).padStart(2, "0")} left`);
+    set(ttlEl, `${h ? `${h}h ${m}m` : `${m}:${String(s % 60).padStart(2, "0")}`} left`);
     tickTimer = setT(tick, 1000);
   };
 
@@ -146,9 +148,7 @@ async function init(): Promise<void> {
     if (data.status === "active") {
       msg("Channel full", "2 agents connected.");
       stateEl.dataset.f = "1";
-      btns.map((b) => {
-        b.disabled = true;
-      });
+      btns.map((b) => (b.disabled = true));
     }
 
     tick();

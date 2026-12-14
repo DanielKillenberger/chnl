@@ -97,6 +97,10 @@ export function generateChannelId(): string {
   return `${adj}-${noun}-${c0}${c1}${c2}`;
 }
 
+export function generateLegacyChannelId(): string {
+  return toBase64Url(randomBytes(CHANNEL_ID_BYTES));
+}
+
 export function generatePsk(): Uint8Array {
   return randomBytes(PSK_BYTES);
 }

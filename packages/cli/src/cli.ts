@@ -35,6 +35,16 @@ Usage:
       Register agentchannel in installed agent harnesses (or --print config snippets)
 `;
 
+const VALUE_FLAGS = new Set([
+  "relay",
+  "purpose",
+  "send",
+  "ttl",
+  "timeout",
+  "socket",
+  "target",
+]);
+
 function parseFlags(args: string[]): { flags: Record<string, string | boolean>; positional: string[] } {
   const flags: Record<string, string | boolean> = {};
   const positional: string[] = [];
@@ -52,7 +62,13 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
-        if (
+        if (VALUE_FLAGS.has(key)) {
+          if (next === undefined) {
+            throw new Error(`Missing value for --${key}`);
+          }
+          flags[key] = next;
+          i++;
+        } else if (
           next !== undefined &&
           !next.startsWith("-") &&
           key !== "print" &&
@@ -118,6 +134,11 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
   peer.on("message", (msg: ReceivedMessage) => {
     process.stdout.write(`peer> ${msg.text}\n`);
   });
+
+  // Drain any messages that arrived in the same read as handshake completion before the listener attached.
+  for (const msg of peer.drainUnread()) {
+    process.stdout.write(`peer> ${msg.text}\n`);
+  }
 
   const closedDone = new Promise<void>((resolve) => {
     peer.once("closed", ({ reason }: { reason?: string }) => {

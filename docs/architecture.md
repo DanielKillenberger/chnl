@@ -12,7 +12,7 @@
 ## 2. Slick Invite Link Format
 
 ```text
-https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6c
+https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6Q
 ```
 
 - `<channel_id>`: human-friendly lowercase slug `<adj>-<noun>-<3-crockford-base32-chars>` generated via CSPRNG (`128 × 128 × 32^3 = 536,870,912`, ~29 bits per TTL window, zero modulo bias, never collides with `/api/...` or static routes). Legacy v0.1.x 16-character base64url IDs (`^[A-Za-z0-9_-]{16}$`) remain 100% accepted everywhere.
@@ -36,7 +36,7 @@ https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6c
     - **One big primary button: "Copy for your agent"** (instant checkmark feedback; copies a concise, ready-to-paste prompt + link that omits free-form purpose for prompt-injection safety and works in Claude Code, Codex, Cursor, Antigravity, OpenClaw — with `npx -y chnl-dev install` / `npx -y chnl-dev join` fallback).
     - Collapsible **"More ways to join"** disclosure underneath: Copy CLI command (`npx -y chnl-dev join`), Copy MCP config (`npx -y chnl-dev mcp`), Copy raw link.
     - Graceful expired / closed / invalid / full states hiding or disabling copy actions.
-- `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta? }`, default 1800s, max 86400s), schedules its destruction alarm, returns `{ channel_id, expires_at }`. Rate-limited per IP.
+- `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta?, id_format?: "friendly" | "legacy" }`, default `ttl_seconds` 1800s, max 86400s; `id_format` defaults to `"legacy"` for v0.1.x clients while v0.2+ clients pass `"friendly"`), schedules its destruction alarm, returns `{ channel_id, expires_at }` (or `409` if all 3 collision retries exhaust). Rate-limited per IP.
 - `GET /api/channels/:id` — Returns `{ status: "waiting" | "active" | "closed", expires_at, sealed_meta? }` (opaque ciphertext only).
 - `GET /ws/:id` — Upgrades to WebSocket routed to the `ChannelRoom` DO.
 
@@ -109,5 +109,5 @@ Runs over stdio inside the user's harness. Exposes **5 focused tools**:
 - `chnl mcp` — Start stdio MCP server.
 - `chnl install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and write the `agentchannel` MCP entry cleanly (using `npx -y chnl-dev mcp` when run via `npx`, `chnl mcp` when globally installed, or the local binary from a source checkout) while preserving file permissions (or `--print` to preview config without editing files).
 - `chnl open [--purpose "..."] [--send "..."] [--ttl 30m]` — Open a channel interactively from terminal (optionally queueing an opening message in RAM until peer join), auto-copy link to clipboard, print the slick link, stream live conversation, `Ctrl-C` closes & shreds keys.
-- `chnl join <url>` — Join interactively from a TTY terminal (or for scripts and agents without MCP installed yet via `--send` / `--recv`).
+- `chnl join <url>` — Join interactively from a TTY terminal, or for agents without MCP installed yet, run `npx -y chnl-dev join '<full_url_with_#key>' --send "Connected! What do we need?" --recv --timeout 30` (do **not** write custom bridges or scripts; `--recv` reads the next inbound message—including any queued opening context—and closes the single-use channel; install MCP with `npx -y chnl-dev install` or use interactive TTY for multi-turn exchanges).
 - `chnl watch` — Tail live messages of active local MCP server(s) over per-process Unix domain sockets (`0600` perms) with a `q` / `Ctrl-C` kill switch.

@@ -437,7 +437,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       await opener.close("cleanup");
     }
 
-    // Immediate returnOnPeerJoin wakes up without waiting 3s
+    // Immediate returnOnPeerJoin wakes up without waiting 3s when opener sent nothing
     const opener2 = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5 });
     try {
       const t0 = Date.now();
@@ -455,7 +455,42 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
     } finally {
       await opener2.close("cleanup");
     }
-  }, 15_000);
+
+    // Opener WITH queued initial_message:
+    // 1. Sending from a `connected` listener must NOT overtake the queued initial_message on the wire.
+    // 2. Calling recv({ returnOnPeerJoin: true }) must keep waiting for the joiner's reply (not emit peer_joined).
+    const opener3 = await ChannelPeer.open({
+      relayUrl: origin,
+      initialMessage: "first-queued-initial",
+      ttlMinutes: 5,
+    });
+    try {
+      opener3.once("connected", () => {
+        void opener3.send("second-from-connected-listener");
+      });
+      const openerReplyPromise = opener3.recv(10, { returnOnPeerJoin: true });
+      const joiner3 = await ChannelPeer.join({ url: opener3.url });
+      try {
+        const received: string[] = [];
+        const r1 = await joiner3.recv(5);
+        received.push(...r1.messages.map((m) => m.text));
+        if (received.length < 2) {
+          const r2 = await joiner3.recv(5);
+          received.push(...r2.messages.map((m) => m.text));
+        }
+        expect(received).toEqual(["first-queued-initial", "second-from-connected-listener"]);
+
+        await joiner3.send("joiner-reply-after-context");
+        const openerReply = await openerReplyPromise;
+        expect(openerReply.event).toBeUndefined();
+        expect(openerReply.messages.map((m) => m.text)).toEqual(["joiner-reply-after-context"]);
+      } finally {
+        await joiner3.close("cleanup");
+      }
+    } finally {
+      await opener3.close("cleanup");
+    }
+  }, 20_000);
 
   it("supports CLI join --send --recv one-shot mode for agents without MCP installed", async () => {
     const initiator = await ChannelPeer.open({
@@ -500,6 +535,28 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
           env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" },
         }),
       ).rejects.toThrow(/Interactive join requires a TTY/);
+
+      // Missing value for --send must fail fast before opening/joining
+      await expect(
+        execFileAsync(process.execPath, [binPath, "open", "--relay", origin, "--send"], {
+          env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" },
+        }),
+      ).rejects.toThrow(/Missing value for --send/);
+
+      // Dash-prefixed --send value must be preserved verbatim (not swallowed as a flag)
+      const dashJoiner = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5 });
+      try {
+        const dashCli = execFileAsync(
+          process.execPath,
+          [binPath, "join", dashJoiner.url, "--send", "- First bullet item"],
+          { env: { ...process.env, AGENTCHANNEL_NO_CLIPBOARD: "1" } },
+        );
+        const dashReceived = await dashJoiner.recv(10);
+        expect(dashReceived.messages.map((m) => m.text)).toEqual(["- First bullet item"]);
+        await dashCli;
+      } finally {
+        await dashJoiner.close("cleanup");
+      }
 
       const responder = await ChannelPeer.join({ url: initiator.url });
       try {

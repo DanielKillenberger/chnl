@@ -8,10 +8,12 @@ import {
   FRIENDLY_CHANNEL_ID_RE,
   fromBase64Url,
   generateChannelId,
+  generateLegacyChannelId,
   generatePsk,
   InitiatorHandshake,
   isAllZero,
   isValidChannelId,
+  LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
   MAX_MESSAGE_BYTES,
   parseInviteUrl,
@@ -68,6 +70,12 @@ describe("invite URL codec", () => {
     expect(parsed.channelId).toBe(channelId);
     expect(parsed.psk).toEqual(psk);
     expect(parsed.pskEncoded.length).toBe(22);
+
+    // Verify canonical documented sample URL parses cleanly and legacy generator stays 16-char
+    const docSample = parseInviteUrl("https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6Q");
+    expect(docSample.channelId).toBe("amber-lynx-4k9");
+    expect(docSample.psk.length).toBe(16);
+    expect(generateLegacyChannelId()).toMatch(LEGACY_CHANNEL_ID_RE);
     expect(parsed.publicUrl).toBe(`https://chnl.dev/${channelId}`);
 
     const endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);

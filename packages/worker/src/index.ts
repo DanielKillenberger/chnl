@@ -1,4 +1,8 @@
-import { generateChannelId, isValidChannelId } from "@agentchannel/protocol/url";
+import {
+  generateChannelId,
+  generateLegacyChannelId,
+  isValidChannelId,
+} from "@agentchannel/protocol/url";
 import favicon from "./ui/favicon.svg";
 import card from "./ui/og.png";
 import {
@@ -264,7 +268,7 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     );
   }
 
-  let body: { ttl_seconds?: unknown; sealed_meta?: unknown } = {};
+  let body: { ttl_seconds?: unknown; sealed_meta?: unknown; id_format?: unknown } = {};
   const contentLength = request.headers.get("content-length");
   if (contentLength !== "0") {
     const raw = await request.text();
@@ -310,9 +314,17 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     sealedMeta = body.sealed_meta;
   }
 
-  // Try up to 3 fresh friendly channel IDs in case of a 409 collision.
+  let idFormat: "legacy" | "friendly" = "legacy";
+  if (body.id_format !== undefined && body.id_format !== null) {
+    if (body.id_format !== "legacy" && body.id_format !== "friendly") {
+      return jsonResponse({ error: 'Invalid id_format (expected "friendly" or "legacy")' }, 400);
+    }
+    idFormat = body.id_format;
+  }
+
+  // Try up to 3 fresh channel IDs in case of a 409 collision.
   for (let attempt = 0; attempt < 3; attempt++) {
-    const channelId = generateChannelId();
+    const channelId = idFormat === "friendly" ? generateChannelId() : generateLegacyChannelId();
     const stub = getRoomStub(env, channelId);
     const res = await stub.fetch("https://channel/init", {
       method: "POST",
@@ -342,7 +354,7 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     );
   }
 
-  return jsonResponse({ error: "Failed to allocate channel" }, 503);
+  return jsonResponse({ error: "Channel ID collision, please retry" }, 409);
 }
 
 export default {

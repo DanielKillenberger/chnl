@@ -50,6 +50,7 @@ export {
   formatInviteUrl,
   FRIENDLY_CHANNEL_ID_RE,
   generateChannelId,
+  generateLegacyChannelId,
   generatePsk,
   isValidChannelId,
   isValidPskBytes,

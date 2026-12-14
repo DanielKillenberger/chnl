@@ -38,7 +38,6 @@ export interface SendResult {
 
 export interface RecvOptions {
   readonly returnOnPeerJoin?: boolean;
-  readonly peerJoinGraceMs?: number;
 }
 
 export interface RecvResult {
@@ -212,6 +211,7 @@ export class ChannelPeer extends EventEmitter {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             ttl_seconds: ttlSeconds,
+            id_format: "friendly",
             ...(sealedMeta ? { sealed_meta: sealedMeta } : {}),
           }),
         });
@@ -435,6 +435,10 @@ export class ChannelPeer extends EventEmitter {
     return { message_id: messageId, delivered, status: "sent" };
   }
 
+  drainUnread(): ReceivedMessage[] {
+    return this.unread.splice(0, this.unread.length);
+  }
+
   async recv(timeoutSeconds = 60, options: RecvOptions = {}): Promise<RecvResult> {
     const buildResult = (
       messages: ReceivedMessage[],
@@ -460,16 +464,15 @@ export class ChannelPeer extends EventEmitter {
     }
 
     const wantImmediatePeerJoin = options.returnOnPeerJoin === true;
-    const peerJoinGraceMs = wantImmediatePeerJoin
-      ? 0
-      : Math.max(0, options.peerJoinGraceMs ?? DEFAULT_PEER_JOIN_GRACE_MS);
+    const peerJoinGraceMs = wantImmediatePeerJoin ? 0 : DEFAULT_PEER_JOIN_GRACE_MS;
 
     const canEmitPeerJoined = (): boolean =>
       this.state === "connected" &&
       this.connectedAt !== null &&
       !this.peerJoinedEventReturned &&
-      (wantImmediatePeerJoin ||
-        (this.role === "initiator" && !this.hasSentOutbound && !this.hasReceivedInbound));
+      this.role === "initiator" &&
+      !this.hasSentOutbound &&
+      !this.hasReceivedInbound;
 
     if (canEmitPeerJoined() && Date.now() >= this.connectedAt! + peerJoinGraceMs) {
       this.peerJoinedEventReturned = true;
@@ -699,11 +702,6 @@ export class ChannelPeer extends EventEmitter {
   private enterConnected(): void {
     this.state = "connected";
     this.connectedAt = Date.now();
-    if (!this.connectedSettled) {
-      this.connectedSettled = true;
-      this.resolveConnected();
-    }
-    this.emit("connected", { fingerprint: this.fingerprint });
     try {
       this.flushPreJoinQueue();
     } catch (err) {
@@ -711,6 +709,11 @@ export class ChannelPeer extends EventEmitter {
       this.finalizeClose(`flush_error: ${msg}`, true);
       return;
     }
+    if (!this.connectedSettled) {
+      this.connectedSettled = true;
+      this.resolveConnected();
+    }
+    this.emit("connected", { fingerprint: this.fingerprint });
     this.wakeAllRecvWaiters();
   }
 

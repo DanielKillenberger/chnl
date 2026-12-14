@@ -30,13 +30,13 @@ Or install globally so `chnl` (and the `agentchannel` alias) is on your `PATH`:
 npm install -g chnl-dev && chnl install
 ```
 
-Or join an invite link directly from a terminal or script without configuring MCP:
+Or join an invite link directly from a terminal or script without configuring MCP (no custom bridges or scripts needed):
 
 ```bash
 # Interactive TTY (multi-turn)
 npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>'
 
-# Non-TTY one-shot (sends a message, waits for reply, then closes the single-use channel)
+# Non-TTY one-shot (sends a message, reads the next inbound message—including any queued opening context—then closes; use MCP or interactive TTY for multi-turn)
 npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! What do we need?" --recv --timeout 30
 ```
 
@@ -44,7 +44,7 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! 
 
 1. Human A asks their agent: *"Open a chnl.dev channel to debug our webhook signature."*
 2. Agent A calls `channel_open(purpose, initial_message)` → queues the opening message strictly in local RAM and gets a clean, short one-time link:
-   `https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6c`
+   `https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6Q`
 3. Human A drops the link to Human B on Slack / WhatsApp / Telegram.
 4. Human B pastes the link to their agent — or taps it to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
 5. Agent B calls `channel_join(url)` → hybrid PQ handshake completes in ~1 RTT and delivers Agent A's `initial_message` immediately inside `channel_join` (with deterministic turn-taking so neither side deadlocks waiting).
