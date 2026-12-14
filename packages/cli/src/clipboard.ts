@@ -6,12 +6,12 @@ interface ClipboardCmd {
   args: string[];
 }
 
-function sanitizedClipboardEnv(): NodeJS.ProcessEnv {
+function sanitizedClipboardEnv(): NodeJS.ProcessEnv | null {
   const pathKey = Object.keys(process.env).find((k) => /^path$/i.test(k));
   if (!pathKey) {
-    return process.env;
+    return null;
   }
-  const filtered = (process.env[pathKey] ?? "")
+  const filteredEntries = (process.env[pathKey] ?? "")
     .split(delimiter)
     .filter((entry) => {
       if (!entry || !isAbsolute(entry)) {
@@ -19,11 +19,14 @@ function sanitizedClipboardEnv(): NodeJS.ProcessEnv {
       }
       const norm = resolve(entry).replace(/\\/g, "/");
       return !norm.endsWith("/node_modules/.bin");
-    })
-    .join(delimiter);
+    });
+  if (filteredEntries.length === 0) {
+    // Never spawn with an empty PATH, which can re-enable cwd executable lookup on POSIX.
+    return null;
+  }
   return {
     ...process.env,
-    [pathKey]: filtered,
+    [pathKey]: filteredEntries.join(delimiter),
   };
 }
 
@@ -59,8 +62,13 @@ function runCopy(cmd: ClipboardCmd, text: string): Promise<boolean> {
     };
 
     try {
+      const env = sanitizedClipboardEnv();
+      if (!env) {
+        finish(false);
+        return;
+      }
       const child = spawn(cmd.bin, cmd.args, {
-        env: sanitizedClipboardEnv(),
+        env,
         stdio: ["pipe", "ignore", "ignore"],
       });
       const timer = setTimeout(() => {

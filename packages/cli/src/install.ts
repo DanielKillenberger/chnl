@@ -89,9 +89,12 @@ function buildIsolatedLauncherScript(prefixDir: string): string {
     `const prefixDir = ${JSON.stringify(prefixDir)};`,
     `const pkgSpec = ${JSON.stringify(`chnl-dev@${PACKAGE_VERSION}`)};`,
     "const nodeDir = dirname(process.execPath);",
-    'const npxName = process.platform === "win32" ? "npx.cmd" : "npx";',
-    "const npxCandidate = resolve(nodeDir, npxName);",
-    "const npxBin = existsSync(npxCandidate) ? npxCandidate : npxName;",
+    "const npxCliCandidates = [",
+    '  resolve(nodeDir, "node_modules", "npm", "bin", "npx-cli.js"),',
+    '  resolve(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npx-cli.js"),',
+    "];",
+    "const npxCliJs = npxCliCandidates.find((p) => existsSync(p));",
+    'const npxPosixCandidate = resolve(nodeDir, "npx");',
     "",
     'const pathKey = Object.keys(process.env).find((k) => /^path$/i.test(k)) ?? "PATH";',
     'const cleanPathEntries = (process.env[pathKey] ?? "")',
@@ -107,11 +110,21 @@ function buildIsolatedLauncherScript(prefixDir: string): string {
     "};",
     "",
     'const subArgs = process.argv.length > 2 ? process.argv.slice(2) : ["mcp"];',
-    "const child = spawn(",
-    "  npxBin,",
-    '  [`--prefix=${prefixDir}`, "-y", `--package=${pkgSpec}`, "--", "chnl-dev", ...subArgs],',
-    '  { cwd: prefixDir, env, stdio: "inherit" },',
-    ");",
+    'const npxArgs = [`--prefix=${prefixDir}`, "-y", `--package=${pkgSpec}`, "--", "chnl-dev", ...subArgs];',
+    "let cmd;",
+    "let args;",
+    "if (npxCliJs) {",
+    "  cmd = process.execPath;",
+    "  args = [npxCliJs, ...npxArgs];",
+    '} else if (process.platform !== "win32") {',
+    '  cmd = existsSync(npxPosixCandidate) ? npxPosixCandidate : "npx";',
+    "  args = npxArgs;",
+    "} else {",
+    '  process.stderr.write("Could not locate npm\'s npx-cli.js next to Node.js. Install globally instead: npm install -g chnl-dev && chnl install\\n");',
+    "  process.exit(1);",
+    "}",
+    "",
+    "const child = spawn(cmd, args, { cwd: prefixDir, env, stdio: \"inherit\" });",
     "",
     "const forward = (sig) => {",
     "  if (!child.killed) child.kill(sig);",
@@ -652,6 +665,32 @@ function upsertCodexToml(
   atomicWrite(filePath, next);
 }
 
+function formatConfigSnippets(
+  invocation: { command: string; args: string[] },
+  relayUrl?: string,
+  note?: string,
+): string {
+  const jsonSnippet = JSON.stringify(
+    { mcpServers: { agentchannel: buildJsonMcpEntry(invocation, relayUrl) } },
+    null,
+    2,
+  );
+  const tomlSnippet = buildCodexTomlBlock(invocation, relayUrl);
+  const lines = [
+    "Add agentchannel to your MCP client config:",
+    "",
+    "JSON (Claude Code, Cursor, Antigravity, OpenClaw):",
+    jsonSnippet,
+    "",
+    "TOML (Codex ~/.codex/config.toml):",
+    tomlSnippet,
+  ];
+  if (note) {
+    lines.push("", note);
+  }
+  return lines.join("\n");
+}
+
 export function runInstall(options: InstallOptions = {}): InstallResult {
   const normalizedRelayUrl = options.relayUrl ? normalizeRelayOrigin(options.relayUrl) : undefined;
   const targets = detectHarnesses(options.homeDir);
@@ -662,28 +701,14 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     invocation.args[0] === getIsolatedLauncherPath(options.homeDir);
 
   if (options.printOnly) {
-    const jsonSnippet = JSON.stringify(
-      { mcpServers: { agentchannel: buildJsonMcpEntry(invocation, normalizedRelayUrl) } },
-      null,
-      2,
-    );
-    const tomlSnippet = buildCodexTomlBlock(invocation, normalizedRelayUrl);
-    const lines = [
-      "Add agentchannel to your MCP client config:",
-      "",
-      "JSON (Claude Code, Cursor, Antigravity, OpenClaw):",
-      jsonSnippet,
-      "",
-      "TOML (Codex ~/.codex/config.toml):",
-      tomlSnippet,
-    ];
-    if (usesIsolatedLauncher) {
-      lines.push(
-        "",
-        "Note: run `npx -y chnl-dev install` (without --print) to generate the isolated launcher script, or install globally with: npm install -g chnl-dev && chnl install",
-      );
-    }
-    return { targets, updated: [], output: lines.join("\n") };
+    const note = usesIsolatedLauncher
+      ? "Note: run `npx -y chnl-dev install` (without --print) to generate the isolated launcher script, or install globally with: npm install -g chnl-dev && chnl install"
+      : undefined;
+    return {
+      targets,
+      updated: [],
+      output: formatConfigSnippets(invocation, normalizedRelayUrl, note),
+    };
   }
 
   let selected = targets.filter((t) => t.detected);
@@ -698,17 +723,19 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     selected = [found];
   }
 
+  if (usesIsolatedLauncher) {
+    installIsolatedLauncher(options.homeDir);
+  }
+
   if (selected.length === 0) {
-    const fallback = runInstall({ ...options, relayUrl: normalizedRelayUrl, printOnly: true });
+    const note = usesIsolatedLauncher
+      ? `Created isolated launcher at ${getIsolatedLauncherPath(options.homeDir)}. Paste the config above into your MCP harness, or install globally with: npm install -g chnl-dev && chnl install`
+      : undefined;
     return {
       targets,
       updated: [],
-      output: `No supported agent harnesses detected automatically.\n\n${fallback.output}`,
+      output: `No supported agent harnesses detected automatically.\n\n${formatConfigSnippets(invocation, normalizedRelayUrl, note)}`,
     };
-  }
-
-  if (usesIsolatedLauncher) {
-    installIsolatedLauncher(options.homeDir);
   }
 
   const updated: string[] = [];

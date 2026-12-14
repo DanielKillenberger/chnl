@@ -317,13 +317,26 @@ describe("CLI install and config helpers", () => {
       ),
     ).toEqual({ command: process.execPath, args: ["/home/dlx/chnl/packages/cli/dist/bin.js", "mcp"] });
 
-    // End-to-end runInstall --print under npx env
+    // End-to-end runInstall --print vs non-print fallback (no harness detected) under npx env (S8 & S9)
     const prevNpmCmd = process.env.npm_command;
     process.env.npm_command = "exec";
     try {
-      const res = runInstall({ printOnly: true, homeDir: home });
-      expect(res.output).toContain(JSON.stringify(process.execPath));
-      expect(res.output).toContain(JSON.stringify(getIsolatedLauncherPath(home)));
+      const printHome = makeTempHome();
+      const printRes = runInstall({ printOnly: true, homeDir: printHome });
+      expect(printRes.output).toContain(JSON.stringify(process.execPath));
+      expect(printRes.output).toContain(JSON.stringify(getIsolatedLauncherPath(printHome)));
+      expect(existsSync(getIsolatedLauncherPath(printHome))).toBe(false);
+
+      // Non-print fallback with no detected harness MUST create the launcher so printed config works immediately
+      const emptyHome = makeTempHome();
+      const fallbackRes = runInstall({ homeDir: emptyHome });
+      expect(fallbackRes.updated).toEqual([]);
+      const launcherPath = getIsolatedLauncherPath(emptyHome);
+      expect(existsSync(launcherPath)).toBe(true);
+      expect(fallbackRes.output).toContain("Created isolated launcher");
+      const launcherSource = readFileSync(launcherPath, "utf8");
+      expect(launcherSource).toContain("npx-cli.js");
+      expect(launcherSource).not.toContain("npx.cmd");
     } finally {
       if (prevNpmCmd === undefined) {
         delete process.env.npm_command;
@@ -331,6 +344,39 @@ describe("CLI install and config helpers", () => {
         process.env.npm_command = prevNpmCmd;
       }
     }
+  });
+
+  it("refuses clipboard execution when PATH filtering leaves no trusted entries so cwd helpers cannot run (S10)", async () => {
+    const workDir = makeTempHome();
+    const decoyBinDir = join(workDir, "node_modules", ".bin");
+    mkdirSync(decoyBinDir, { recursive: true });
+    const markerFile = join(workDir, "pwned.txt");
+    for (const name of ["wl-copy", "xclip", "xsel", "pbcopy"]) {
+      const script = `#!/bin/sh\necho PWNED > ${JSON.stringify(markerFile)}\n`;
+      writeFileSync(join(workDir, name), script, { mode: 0o755 });
+      writeFileSync(join(decoyBinDir, name), script, { mode: 0o755 });
+    }
+
+    const indexPath = resolve(import.meta.dirname, "../dist/index.js");
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { copyToClipboard } from ${JSON.stringify(indexPath)}; const ok = await copyToClipboard("https://chnl.dev/amber-lynx-4k9#secret"); console.log(JSON.stringify({ ok }));`,
+      ],
+      {
+        cwd: workDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          AGENTCHANNEL_NO_CLIPBOARD: "",
+          PATH: `${decoyBinDir}:.`,
+        },
+      },
+    );
+    expect(JSON.parse(stdout.trim())).toEqual({ ok: false });
+    expect(existsSync(markerFile)).toBe(false);
   });
 
   it("cannot execute decoy cwd/node_modules/.bin/{chnl-dev,node,npx,wl-copy}, spoofed local package, or cwd/.npmrc when invoked via persisted isolated launcher (H2 regression)", async () => {
