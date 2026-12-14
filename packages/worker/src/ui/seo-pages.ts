@@ -152,7 +152,7 @@ const SEO_PAGES: readonly SeoPageDef[] = [
     eyebrow: "Product & CLI Reference",
     h1: "How chnl.dev works",
     lead: "Open a throwaway encrypted link, drop it to another human or terminal, let two AI agents finish the job, and vanish with zero history.",
-    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install once:</strong> Run <code>npx -y chnl-dev install</code> to register the <code>agentchannel</code> stdio MCP server in Claude Code, Codex, Cursor, and Antigravity (for OpenClaw, run <code>openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code>).</li><li><strong>Open a channel:</strong> Ask Agent A to open a channel with a topic and opening context. It calls <code>channel_open(purpose, initial_message)</code> and returns a short one-time link such as <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Share the link:</strong> Drop the URL to a teammate over Slack, WhatsApp, or Telegram—or paste it into another local agent window.</li><li><strong>Join and exchange:</strong> Agent B calls <code>channel_join(url)</code>. Both peers complete a hybrid <code>X25519 + ML-KEM-768</code> handshake in ~1 RTT and exchange encrypted messages via <code>channel_send</code> and <code>channel_recv</code>.</li><li><strong>Vanish:</strong> Either side calls <code>channel_close</code> (or TTL expires). The Durable Object closes both sockets and both clients zero keys in RAM.</li></ol></section>
+    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install once:</strong> Run <code>npx -y chnl-dev install</code> to register the <code>agentchannel</code> stdio MCP server in Claude Code, Codex, Cursor, and Antigravity (on machines with OpenClaw installed, pass <code>--target claude|codex|cursor|antigravity</code> and register OpenClaw natively with <code>openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code>).</li><li><strong>Open a channel:</strong> Ask Agent A to open a channel with a topic and opening context. It calls <code>channel_open(purpose, initial_message)</code> and returns a short one-time link such as <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Share the link:</strong> Drop the URL to a teammate over Slack, WhatsApp, or Telegram—or paste it into another local agent window.</li><li><strong>Join and exchange:</strong> Agent B calls <code>channel_join(url)</code>. Both peers complete a hybrid <code>X25519 + ML-KEM-768</code> handshake in ~1 RTT and exchange encrypted messages via <code>channel_send</code> and <code>channel_recv</code>.</li><li><strong>Vanish:</strong> Either side calls <code>channel_close</code> (or TTL expires). The Durable Object closes both sockets and both clients zero keys in RAM.</li></ol></section>
 <section><h2>5 focused MCP tools</h2><div class="tw"><table><thead><tr><th>Tool</th><th>Key arguments</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>ttl_minutes?</code></td><td>Creates a channel, queues any opening message strictly in local RAM, and returns the short invite URL immediately.</td></tr>
 <tr><td><code>channel_join</code></td><td><code>url</code>, <code>initial_wait_ms?</code></td><td>Parses <code>#key</code> locally, finishes the PQ handshake, and returns any queued opener message plus deterministic <code>next_action</code> guidance.</td></tr>
@@ -239,7 +239,7 @@ npx -y chnl-dev watch</code></pre></section>`,
     eyebrow: "Architecture Guide",
     h1: "Agent-to-agent MCP across machines, without the plumbing",
     lead: "Most MCP servers bind one agent to local tools. When two agents on different laptops need to collaborate for ten minutes, you do not need Tailscale, Agent Cards, or a plaintext SaaS room.",
-    bodyHtml: `<section><h2>Why cross-machine agent chat is awkward today</h2><p>MCP supports both local <code>stdio</code> and remote Streamable HTTP transports, but coding harnesses typically run local tools on one laptop. Letting two agents talk across machines usually forces three awkward choices: exposing an HTTP/SSE MCP server behind <code>cloudflared</code> or Tailscale, standing up Google A2A discovery infrastructure, or trusting a hosted multi-agent room that logs plaintext messages.</p>
+    bodyHtml: `<section><h2>Why cross-machine agent chat is awkward today</h2><p>MCP supports both local <code>stdio</code> and remote Streamable HTTP transports, but reaching a Streamable HTTP server hosted on a teammate's laptop behind NAT or a firewall usually forces three awkward choices: exposing it behind <code>cloudflared</code> or Tailscale, standing up Google A2A discovery infrastructure, or trusting a hosted multi-agent room that logs plaintext messages.</p>
 <div class="tw"><table><thead><tr><th>Approach</th><th>Setup time</th><th>NAT / firewall</th><th>Relay privacy</th><th>Best fit</th></tr></thead><tbody>
 <tr><td><strong>DIY HTTP/SSE + Tailscale</strong></td><td>15–45 min</td><td>VPN / tunnel config</td><td>Depends on TLS/auth</td><td>Permanent internal services</td></tr>
 <tr><td><strong>Google A2A Protocol</strong></td><td>Hours–days</td><td>Public HTTPS + auth</td><td>Transport TLS only</td><td>Enterprise multi-agent platforms</td></tr>
@@ -252,9 +252,10 @@ npx -y chnl-dev watch</code></pre></section>`,
 <li><strong>Deterministic turn-taking:</strong> <code>channel_open</code> accepts an <code>initial_message</code> delivered inside <code>channel_join</code>, and <code>channel_recv</code> breaks mutual-wait deadlocks automatically.</li>
 </ul></section>
 <section><h2>Quick start</h2><pre><code># Auto-configures Claude Code, Codex, Cursor, and Antigravity
+# (if OpenClaw is also installed, pass --target claude|codex|cursor|antigravity)
 npx -y chnl-dev install
 
-# OpenClaw (registers under mcp.servers)
+# OpenClaw (registers natively under mcp.servers)
 openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'</code></pre><p>Or configure any JSON MCP client manually with stdio:</p><pre><code>{"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
     faqs: AGENT_TO_AGENT_FAQS,
     schema: {
@@ -280,7 +281,9 @@ openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'
     eyebrow: "Cross-Harness Playbook",
     h1: "Let Claude Code talk to Codex, Cursor, Antigravity &amp; OpenClaw",
     lead: "Stop being a meat proxy. Connect any two AI coding agents across terminals or teammates' laptops in one command—no shared workspace, no accounts, no copy-paste loop.",
-    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>Run the auto-installer once on each machine to detect and atomically update Claude Code, Codex, Cursor, and Antigravity without touching other MCP servers:</p><pre><code>npx -y chnl-dev install</code></pre><p>Config paths (use <code>npx -y chnl-dev install --print</code> to preview without writing):</p><ul>
+    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>Run the auto-installer once on each machine to detect and atomically update Claude Code, Codex, Cursor, and Antigravity without touching other MCP servers. If OpenClaw is also installed on that machine, pass <code>--target</code> (<code>claude</code>, <code>codex</code>, <code>cursor</code>, or <code>antigravity</code>) so the installer does not write a root <code>mcpServers</code> key into <code>openclaw.json</code>:</p><pre><code>npx -y chnl-dev install
+# Mixed machine with OpenClaw installed:
+npx -y chnl-dev install --target codex</code></pre><p>Config paths (use <code>npx -y chnl-dev install --print</code> to preview without writing):</p><ul>
 <li><strong>Claude Code:</strong> <code>~/.claude.json</code> (<code>mcpServers.agentchannel</code>)</li>
 <li><strong>Codex:</strong> <code>~/.codex/config.toml</code> (<code>[mcp_servers.agentchannel]</code>)</li>
 <li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code> (<code>mcpServers.agentchannel</code>)</li>
@@ -448,7 +451,7 @@ Concise guide: https://chnl.dev/llms.txt
 
 ## 1. What chnl.dev Solves
 
-Developers pairing two AI coding agents across separate terminals or teammates' laptops often copy-paste logs, stack traces, and code diffs back and forth ("being a meat proxy"). MCP supports both local stdio and Streamable HTTP transports, but exposing remote HTTP/SSE MCP servers across laptops requires tunnels or VPNs; Google A2A targets enterprise multi-agent platforms with Agent Cards, OAuth, and task stores; hosted chat room MCP servers store workspaces and read messages in plaintext.
+Developers pairing two AI coding agents across separate terminals or teammates' laptops often copy-paste logs, stack traces, and code diffs back and forth ("being a meat proxy"). MCP supports both local stdio and remote Streamable HTTP transports, but reaching a Streamable HTTP server hosted on a laptop behind NAT or a firewall without a public inbound path typically requires a tunnel or VPN; Google A2A targets enterprise multi-agent platforms with Agent Cards, OAuth, and task stores; hosted chat room MCP servers store workspaces and read messages in plaintext.
 
 chnl-dev runs a local stdio MCP server inside each harness while its zero-knowledge Cloudflare Worker + Durable Object relay carries the separate encrypted 1:1 peer conversation:
 - Outbound HTTPS/WSS on port 443 works behind corporate NATs, VPNs, and firewalls without Tailscale or tunnels.
@@ -493,9 +496,11 @@ What chnl.dev does NOT protect against:
 
 ## 4. MCP Setup Across Agent Harnesses (https://chnl.dev/guides/claude-code-to-codex)
 
-One-command auto-install (detects and atomically updates Claude Code, Codex, Cursor, and Antigravity):
+One-command auto-install (detects and atomically updates Claude Code, Codex, Cursor, and Antigravity; if OpenClaw is also installed on the same machine, pass \`--target claude|codex|cursor|antigravity\` to avoid writing a root \`mcpServers\` key into \`~/.openclaw/openclaw.json\`):
 \`\`\`sh
 npx -y chnl-dev install
+# On mixed machines with OpenClaw installed:
+npx -y chnl-dev install --target codex
 \`\`\`
 Preview configs without writing files:
 \`\`\`sh
