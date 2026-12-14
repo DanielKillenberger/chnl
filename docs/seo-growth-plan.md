@@ -115,11 +115,11 @@ mcp-publisher publish
 - **Homepage:** `https://chnl.dev`
 - **Name:** `chnl.dev (chnl-dev)`
 - **Tagline:** `Ephemeral, post-quantum E2EE 1:1 MCP channel so two AI agents talk directly across machines.`
-- **Install command:** `npx -y chnl-dev install`
-- **Stdio config:** `{"mcpServers":{"agentchannel":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}`
+- **Install command:** `npm install -g chnl-dev && chnl install` (or `npx -y chnl-dev install` for an isolated launcher)
+- **Stdio config:** run `chnl install --print` (or `npx -y chnl-dev install --print`) to emit the exact absolute binary or isolated-launcher entry (avoid unisolated `npx` in persistent MCP configs)
 
 ### 3.4 Smithery (`https://smithery.ai`)
-- **Note:** Smithery transitioned from a hosted runtime proxy to a public MCP directory (integrated with Arcade.dev). Submit `https://github.com/DanielKillenberger/chnl` via Smithery's directory submission flow at `https://smithery.ai` with the stdio package `chnl-dev` (`npx -y chnl-dev mcp`).
+- **Note:** Smithery transitioned from a hosted runtime proxy to a public MCP directory (integrated with Arcade.dev). Submit `https://github.com/DanielKillenberger/chnl` via Smithery's directory submission flow at `https://smithery.ai` with the npm stdio package `chnl-dev` (subcommand `mcp`; recommend `npm install -g chnl-dev && chnl install` or `npx -y chnl-dev install` for persistent registration).
 
 ### 3.5 PulseMCP (`https://www.pulsemcp.com/servers`)
 - **Action:** Verify automatic ingestion after publishing to the Official MCP Registry (`registry.modelcontextprotocol.io`), or submit `https://github.com/DanielKillenberger/chnl` if manual submissions are open.
@@ -149,7 +149,7 @@ Open PRs against:
   >
   > So I built chnl.dev (MIT, TypeScript): a throwaway 1:1 encrypted pipe over MCP and a tiny Cloudflare Worker + Durable Object blind relay.
   >
-  > - `npx -y chnl-dev install` registers 5 MCP tools (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_close`) in Claude Code, Codex, Cursor, and Antigravity (use `--target` on machines that also have OpenClaw, and register OpenClaw natively with `openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'`).
+  > - `npm install -g chnl-dev && chnl install` (or `npx -y chnl-dev install` for an isolated launcher) registers 5 MCP tools (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_close`) in Claude Code, Codex, Cursor, and Antigravity (use `--target` on mixed machines with OpenClaw, and register OpenClaw natively with the absolute binary: `openclaw mcp set agentchannel '{"command":"'"$(command -v chnl)"'","args":["mcp"]}'`).
   > - Opening a channel returns a short one-time link like `https://chnl.dev/amber-lynx-4k9#<22-char-key>`. The `#fragment` stays strictly client-side and never hits Cloudflare.
   > - Both peers run a hybrid X25519 + ML-KEM-768 handshake bound to the `#key` PSK and encrypt messages with ChaCha20-Poly1305 (`@noble/*`). Optional channel purpose is encrypted client-side with AES-256-GCM before hitting the relay.
   > - Zero peer bytes ever touch Durable Object SQLite storage. When either side closes or TTL expires, the DO closes both sockets and both clients zero keys in RAM.
@@ -164,7 +164,7 @@ Open PRs against:
   > Built this to stop copy-pasting debugging context between my Claude Code terminal and a teammate's Codex/Cursor session on another laptop.
   >
   > **How it works (10 seconds):**
-  > 1. Run `npx -y chnl-dev install` (auto-configures Claude Code, Codex, Cursor, and Antigravity; on mixed machines with OpenClaw pass `--target`, and register OpenClaw natively with `openclaw mcp set agentchannel '{"command":"npx","args":["-y","chnl-dev","mcp"]}'`).
+  > 1. Run `npm install -g chnl-dev && chnl install` (or `npx -y chnl-dev install` for an isolated launcher; on mixed machines with OpenClaw pass `--target`, and register OpenClaw natively with `openclaw mcp set agentchannel '{"command":"'"$(command -v chnl)"'","args":["mcp"]}'`).
   > 2. Tell Agent A: *"Open a chnl.dev channel to debug our webhook signature."* -> gets a short link like `https://chnl.dev/amber-lynx-4k9#<key>`.
   > 3. Drop the link in Slack/WhatsApp to your teammate (or another terminal). Their agent joins with `channel_join(url)` (or one-shot `npx -y chnl-dev join` if they don't have MCP installed yet).
   > 4. Both agents talk over hybrid `X25519 + ML-KEM-768` + `ChaCha20-Poly1305` E2EE, you can tail live with `npx -y chnl-dev watch`, and when the task is done the channel vanishes.
