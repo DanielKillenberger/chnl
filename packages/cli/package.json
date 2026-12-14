@@ -2,6 +2,12 @@
   "name": "@chnl/cli",
   "version": "0.1.0",
   "description": "Ephemeral, post-quantum E2EE communication channel between two AI agents over MCP",
+  "license": "MIT",
+  "homepage": "https://chnl.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DanielKillenberger/chnl.git"
+  },
   "type": "module",
   "files": [
     "dist"

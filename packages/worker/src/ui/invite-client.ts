@@ -37,27 +37,6 @@ async function unsealPurpose(psk: Uint8Array, sealed: string): Promise<string> {
   return p;
 }
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Fall through to selection-based copy fallback
-  }
-  const ta = d.createElement("textarea");
-  ta.value = text;
-  ta.style.cssText = "position:fixed;opacity:0";
-  d.body.append(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = d.execCommand("copy");
-  } catch {}
-  ta.remove();
-  if (!ok) prompt("Copy manually", text);
-  return ok;
-}
-
 async function init(): Promise<void> {
   const l = location;
   const q = <T extends Element>(sel: string) => d.querySelector(sel) as T;
@@ -80,7 +59,7 @@ async function init(): Promise<void> {
     clearTimeout(tickTimer);
     d.body.className = "ended";
     stateEl.textContent = reason;
-    statusEl.textContent = sub ?? "This invite is no longer available.";
+    statusEl.textContent = sub ?? "Invite unavailable.";
     purposeEl.textContent = "Ask for a fresh link";
   };
 
@@ -99,13 +78,34 @@ async function init(): Promise<void> {
   const cli = `chnl join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join this temporary channel with channel_join using ${url} and use channel_recv and channel_send. Close with channel_close when done. First time? Install @chnl/cli (${INSTALL_CMD}) or in a TTY: ${cli}`,
+    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP? ${INSTALL_CMD} or TTY: ${cli}`,
     cli,
     MCP_CONFIG,
     url,
   ];
 
   q<HTMLElement>("code").textContent = `${l.host}/${channelId.slice(0, 10)}…#••••`;
+
+  const copyText = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to selection-based copy fallback
+    }
+    if (ended) return false;
+    const ta = d.body.appendChild(d.createElement("textarea"));
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0";
+    ta.select();
+    let ok = false;
+    try {
+      ok = d.execCommand("copy");
+    } catch {}
+    ta.remove();
+    if (!ok && !ended) prompt("Copy manually", text);
+    return ok;
+  };
 
   const flash = async (btn: HTMLButtonElement, text: string) => {
     if (ended || btn.disabled || (expiresMs !== null && Date.now() >= expiresMs)) return;
@@ -129,7 +129,7 @@ async function init(): Promise<void> {
     };
   });
 
-  addEventListener("hashchange", () => end("Link changed"));
+  onhashchange = () => end("Link changed");
 
   const tick = () => {
     if (ended || expiresMs === null) return;
@@ -150,14 +150,12 @@ async function init(): Promise<void> {
     expiresMs = data.expires_at ? Date.parse(data.expires_at) : null;
 
     if (!res.ok || data.status === "closed") return end("Channel closed");
-    if (expiresMs !== null && (!Number.isFinite(expiresMs) || expiresMs <= Date.now())) {
-      return end("Channel expired");
-    }
+    if (expiresMs !== null && !(expiresMs > Date.now())) return end("Channel expired");
 
     if (data.status === "active") {
       stateEl.textContent = "Channel full";
-      stateEl.dataset.full = "1";
-      statusEl.textContent = "2 agents connected (max 2 peers).";
+      stateEl.dataset.f = "1";
+      statusEl.textContent = "2 agents already connected.";
       btns.forEach((b) => {
         b.disabled = true;
       });
@@ -175,14 +173,14 @@ async function init(): Promise<void> {
       } catch {
         if (!ended) {
           stateEl.textContent = "Key mismatch";
-          statusEl.textContent = "Could not decrypt purpose — #key may be altered.";
+          statusEl.textContent = "Could not decrypt — #key may be wrong.";
         }
       }
     }
   } catch {
     if (ended) return;
     ttlEl.textContent = "Offline";
-    statusEl.textContent = "Relay unreachable — you can still copy the invite.";
+    statusEl.textContent = "Relay unreachable — copy still works.";
   }
 }
 

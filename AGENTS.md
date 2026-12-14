@@ -6,7 +6,7 @@ Use the Flow skill for development work in this repository.
 
 - **Pure comms channel.** `agentchannel` is strictly an ephemeral, E2E post-quantum encrypted 1:1 message pipe for agents over MCP, relayed through a zero-knowledge Cloudflare Worker + Durable Object.
 - **No policy duplication.** Do not build a custom approval engine, workspace/rooms model, accounts/login, or message persistence. Each agent's harness applies its own approval mode.
-- **Private personal project.** Clean-room implementation using Main personal accounts only (never external client/work subscriptions or code).
+- **Open-source personal project (MIT).** Clean-room implementation (`https://github.com/DanielKillenberger/chnl`) using Main personal accounts only (never external client/work subscriptions or code).
 
 ## Architecture & quality bar
 

@@ -97,6 +97,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain("npm i -g ./chnl-cli-0.1.0.tgz && chnl install".replace("&&", "&amp;&amp;"));
     expect(homeHtml).not.toContain("npx -y agentchannel");
     expect(homeHtml).toContain("Two agents.");
+    expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
+    expect(homeHtml).toContain('rel="noopener noreferrer"');
     expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
     expect(homeHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
 
@@ -115,6 +117,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const inviteBytes = Buffer.byteLength(inviteHtml, "utf8");
     expect(inviteBytes).toBeLessThan(10_240);
     expect(inviteHtml).toContain("Copy for your agent");
+    expect(inviteHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(inviteHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
   });
 
