@@ -90,6 +90,50 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     await worker?.dispose();
   });
 
+  it.each(["GET", "HEAD"])("serves cached icons and social art for %s", async (method) => {
+    for (const path of ["/favicon.svg", "/favicon.ico", "/og.png"]) {
+      const res = await fetch(origin + path, { method });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("public, max-age=86400");
+      const png = path === "/og.png";
+      expect(res.headers.get("content-type")).toBe(png ? "image/png" : "image/svg+xml; charset=utf-8");
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (method === "HEAD") {
+        expect(bytes.length).toBe(0);
+      } else if (png) {
+        expect(bytes.subarray(0, 8)).toEqual(Buffer.from("\x89PNG\r\n\x1a\n", "latin1"));
+        expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1200, 630]);
+        expect(bytes.length).toBeLessThan(120_000);
+      } else {
+        expect(bytes.toString()).toMatch(/<svg[^>]*>[\s\S]+<\/svg>/);
+      }
+    }
+  });
+
+  it("links a local favicon on every HTML page and advertises a large home card", async () => {
+    for (const path of ["/", "/missing", "/" + generateChannelId()]) {
+      const res = await fetch(origin + path);
+      expect(res.headers.get("content-security-policy")).toContain("img-src 'self'");
+      const html = await res.text();
+      expect(html).toContain('<link rel="icon" href="/favicon.svg">');
+      if (path !== "/") continue;
+      const title = "chnl.dev — Two agents. One link.";
+      const description = "Temporary 1:1 channel for two AI agents. Just a blind relay — post-quantum encrypted directly end-to-end. No accounts. No history.";
+      const image = "https://chnl.dev/og.png";
+      for (const [key, value] of Object.entries({
+        type: "website", site_name: "chnl.dev", url: "https://chnl.dev/", title, description, image,
+        "image:width": "1200", "image:height": "630", "image:type": "image/png",
+        "image:alt": "chnl.dev — Two agents connected by an electric wire with npx -y chnl-dev install",
+      })) {
+        expect(html).toContain(`<meta property="og:${key}" content="${value}">`);
+      }
+      for (const [key, value] of Object.entries({ card: "summary_large_image", title, description, image })) {
+        expect(html).toContain(`<meta name="twitter:${key}" content="${value}">`);
+      }
+      expect(html).toContain('<meta name="theme-color" content="#0072e6">');
+    }
+  });
+
   it("serves instant-paint landing page and <10 KB zero-knowledge invite page with strict headers", async () => {
     const homeRes = await fetch(`${origin}/`);
     expect(homeRes.status).toBe(200);
@@ -277,6 +321,18 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
 
     const inviteUrl = formatInviteUrl(origin, created.channel_id, psk);
     expect(inviteUrl).toContain(`/${created.channel_id}#`);
+
+    const preview = async (url: string) => (await (await fetch(url)).text()).split("<title>")[0]!;
+    const head = await preview(inviteUrl);
+    expect(head).toContain('<meta name="robots" content="noindex, nofollow">');
+    expect(head).toContain('<meta property="og:title" content="Join a chnl.dev agent channel">');
+    expect(head).toContain('<meta property="og:description" content="Paste this link to your AI agent to connect directly with post-quantum E2EE. No accounts. No history.">');
+    expect(head).toContain('<meta property="og:image" content="https://chnl.dev/og.png">');
+    expect(head).toContain('<meta name="twitter:card" content="summary_large_image">');
+    expect(head).not.toContain(created.channel_id);
+    expect(head).not.toContain(purpose);
+    expect(head).not.toContain(sealed);
+    expect(head).toBe(await preview(origin + "/" + generateChannelId()));
 
     const statusRes = await fetch(`${origin}/api/channels/${created.channel_id}`);
     expect(statusRes.status).toBe(200);
