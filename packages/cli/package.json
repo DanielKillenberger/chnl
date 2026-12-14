@@ -18,7 +18,7 @@
   "homepage": "https://chnl.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/DanielKillenberger/chnl.git"
+    "url": "git+https://github.com/DanielKillenberger/chnl.git"
   },
   "publishConfig": {
     "access": "public"
@@ -33,8 +33,9 @@
     "LICENSE"
   ],
   "bin": {
-    "chnl": "./dist/bin.js",
-    "agentchannel": "./dist/bin.js"
+    "chnl-dev": "dist/bin.js",
+    "chnl": "dist/bin.js",
+    "agentchannel": "dist/bin.js"
   },
   "exports": {
     ".": {

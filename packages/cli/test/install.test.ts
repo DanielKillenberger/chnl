@@ -234,6 +234,7 @@ describe("CLI install and config helpers", () => {
       execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
     ) as {
       name: string;
+      repository?: { type?: string; url?: string };
       publishConfig?: { access?: string };
       files?: string[];
       keywords?: string[];
@@ -242,10 +243,15 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
+    expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
     expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
     expect(packedPkg.keywords?.length).toBeGreaterThan(0);
-    expect(packedPkg.bin).toEqual({ chnl: "./dist/bin.js", agentchannel: "./dist/bin.js" });
+    expect(packedPkg.bin).toEqual({
+      "chnl-dev": "dist/bin.js",
+      chnl: "dist/bin.js",
+      agentchannel: "dist/bin.js",
+    });
 
     const runtimeDeps = packedPkg.dependencies ?? {};
     expect(Object.keys(runtimeDeps)).not.toContain("@agentchannel/protocol");
