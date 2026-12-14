@@ -903,6 +903,8 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
   it("S8 & S9: drops unsent catch-up/queued plaintext immediately on close and enforces combined 1 MiB buffer cap without double-counting", async () => {
     const srv = new WatchHttpServer({
       onCloseChannel: () => {},
+      // Exceed large Linux CI loopback TCP buffers (~2.5-4 MiB) so catch-up deterministically hits backpressure.
+      maxReplayBytes: 10 * 1024 * 1024,
       closedTokenRetentionMs: 500,
     });
     cleanups.push(() => srv.stop());
@@ -916,12 +918,12 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
       purpose: "Catchup close test",
       expiresAt,
     });
-    const chunk64k = "a".repeat(64 * 1024);
-    for (let i = 0; i < 20; i++) {
+    const chunk128k = "a".repeat(128 * 1024);
+    for (let i = 0; i < 72; i++) {
       srv.recordMessage("amber-lynx-4k9", {
         id: `replay-${i}`,
         direction: "in",
-        text: `MARKER_${i}_${chunk64k}`,
+        text: `MARKER_${i}_${chunk128k}`,
         at: new Date().toISOString(),
       });
     }
@@ -941,7 +943,7 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
         },
         (res) => {
           res.pause();
-          // Let catch-up hit backpressure on the paused reader, then queue a live message and close!
+          // Let catch-up fill the loopback socket buffer and pause on drain, then queue a live message and close!
           setTimeout(() => {
             srv.recordMessage("amber-lynx-4k9", {
               id: "queued-live",
@@ -962,9 +964,9 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
       req.end();
     });
 
-    expect(pausedData).not.toContain("QUEUED_LIVE_MUST_BE_DROPPED_ON_CLOSE");
-    expect(pausedData).not.toContain("MARKER_19_");
-    expect(pausedData).toContain('"type":"closed"');
+    expect(pausedData.includes("QUEUED_LIVE_MUST_BE_DROPPED_ON_CLOSE")).toBe(false);
+    expect(pausedData.includes("MARKER_71_")).toBe(false);
+    expect(pausedData.includes('"type":"closed"')).toBe(true);
 
     // S9: Combined writableLength + queuedBytes cap disconnects a paused draining client exceeding 1 MiB
     const urlB = await srv.registerChannel({
@@ -974,18 +976,14 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
       expiresAt,
     });
     const bigEscaped = "\u0000".repeat(120 * 1024); // ~720 KiB JSON-escaped
-    srv.recordMessage("solar-otter-7m2", {
-      id: "b-big-1",
-      direction: "in",
-      text: bigEscaped,
-      at: new Date().toISOString(),
-    });
-    srv.recordMessage("solar-otter-7m2", {
-      id: "b-big-2",
-      direction: "in",
-      text: bigEscaped,
-      at: new Date().toISOString(),
-    });
+    for (let i = 0; i < 10; i++) {
+      srv.recordMessage("solar-otter-7m2", {
+        id: `b-big-${i}`,
+        direction: "in",
+        text: bigEscaped,
+        at: new Date().toISOString(),
+      });
+    }
 
     const tokenB = parseToken(urlB);
     const closedOrDisconnected = await new Promise<boolean>((resolve) => {
@@ -1003,19 +1001,15 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
         (res) => {
           res.pause();
           setTimeout(() => {
-            // Queue another ~720 KiB while first catch-up write is still buffered -> combined > 1 MiB -> disconnect!
-            srv.recordMessage("solar-otter-7m2", {
-              id: "b-live-overflow",
-              direction: "in",
-              text: bigEscaped,
-              at: new Date().toISOString(),
-            });
-            srv.recordMessage("solar-otter-7m2", {
-              id: "b-live-overflow-2",
-              direction: "in",
-              text: bigEscaped,
-              at: new Date().toISOString(),
-            });
+            // Queue live frames while catch-up is backpressured -> combined > 1 MiB -> disconnect!
+            for (let i = 0; i < 20 && srv.getClientCount() > 0; i++) {
+              srv.recordMessage("solar-otter-7m2", {
+                id: `b-live-overflow-${i}`,
+                direction: "in",
+                text: bigEscaped,
+                at: new Date().toISOString(),
+              });
+            }
             setTimeout(() => {
               const disconnected = srv.getClientCount() === 0;
               res.destroy();
