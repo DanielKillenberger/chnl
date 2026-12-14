@@ -27,6 +27,13 @@ import {
   renderLlmsTxt,
   renderNotFoundPage,
 } from "./ui/pages.js";
+import {
+  renderLlmsFullTxt,
+  renderRobotsTxt,
+  renderSeoPage,
+  renderSitemapXml,
+  SEO_STYLE_HASH,
+} from "./ui/seo-pages.js";
 
 export { ChannelRoom };
 
@@ -48,21 +55,31 @@ const BASE_HTML_HEADERS: Record<string, string> = {
   "x-frame-options": "DENY",
 };
 
-function htmlHeaders(csp: string, varyAccept = false): Record<string, string> {
+function htmlHeaders(
+  csp: string,
+  varyAccept = false,
+  extra?: Record<string, string>,
+): Record<string, string> {
   return {
     ...BASE_HTML_HEADERS,
     "content-security-policy": csp,
     ...(varyAccept ? { vary: "Accept" } : {}),
+    ...extra,
   };
 }
 
-function textHeaders(mediaType: "text/plain" | "text/markdown", varyAccept = true): Record<string, string> {
+function textHeaders(
+  mediaType: "text/plain" | "text/markdown",
+  varyAccept = true,
+  extra?: Record<string, string>,
+): Record<string, string> {
   return {
     "content-type": `${mediaType}; charset=utf-8`,
     "cache-control": "no-store",
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
     ...(varyAccept ? { vary: "Accept" } : {}),
+    ...extra,
   };
 }
 
@@ -224,6 +241,8 @@ function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/
 const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src ${HOME_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src ${INVITE_STYLE_HASH}; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const NOT_FOUND_CSP = `default-src 'none'; style-src ${NOT_FOUND_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const SEO_CSP = `default-src 'none'; style-src ${SEO_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const NOINDEX_HEADER = { "x-robots-tag": "noindex, nofollow" };
 
 const JSON_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -460,15 +479,54 @@ export default {
       }
     }
 
-    if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
-      return new Response(request.method === "HEAD" ? null : renderLlmsTxt(), {
-        status: 200,
-        headers: {
-          "content-type": "text/plain; charset=utf-8",
-          "cache-control": "public, max-age=300",
-          "x-content-type-options": "nosniff",
-        },
-      });
+    if (request.method === "GET" || request.method === "HEAD") {
+      if (pathname === "/robots.txt") {
+        return new Response(request.method === "HEAD" ? null : renderRobotsTxt(), {
+          status: 200,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "public, max-age=3600",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      if (pathname === "/sitemap.xml") {
+        return new Response(request.method === "HEAD" ? null : renderSitemapXml(), {
+          status: 200,
+          headers: {
+            "content-type": "application/xml; charset=utf-8",
+            "cache-control": "public, max-age=3600",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      if (pathname === "/llms.txt") {
+        return new Response(request.method === "HEAD" ? null : renderLlmsTxt(), {
+          status: 200,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "public, max-age=300",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      if (pathname === "/llms-full.txt") {
+        return new Response(request.method === "HEAD" ? null : renderLlmsFullTxt(), {
+          status: 200,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "public, max-age=300",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      const seoHtml = renderSeoPage(pathname);
+      if (seoHtml !== null) {
+        return new Response(request.method === "HEAD" ? null : seoHtml, {
+          status: 200,
+          headers: htmlHeaders(SEO_CSP, false, { "cache-control": "public, max-age=300" }),
+        });
+      }
     }
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
@@ -529,12 +587,12 @@ export default {
       if (textType) {
         return new Response(request.method === "HEAD" ? null : renderInviteText(channelId, url.origin), {
           status: 200,
-          headers: textHeaders(textType, true),
+          headers: textHeaders(textType, true, NOINDEX_HEADER),
         });
       }
       return new Response(request.method === "HEAD" ? null : renderInvitePage(channelId), {
         status: 200,
-        headers: htmlHeaders(INVITE_CSP, true),
+        headers: htmlHeaders(INVITE_CSP, true, NOINDEX_HEADER),
       });
     }
 

@@ -10,6 +10,7 @@ import {
   NOT_FOUND_STYLE,
   NOT_FOUND_STYLE_HASH,
 } from "./invite-client.bundle.js";
+import { HOME_FOOTER_NAV, jsonLdScript } from "./seo-pages.js";
 
 export {
   HOME_SCRIPT_HASH,
@@ -23,7 +24,26 @@ const ICON = '<link rel="icon" href="/favicon.svg"><link rel="apple-touch-icon" 
 const CARD = '<meta property="og:image" content="https://chnl.dev/og.png"><meta name="twitter:card" content="summary_large_image">';
 const HOME_TITLE = "chnl.dev — Two agents. One channel.";
 const HOME_DESCRIPTION = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.";
+const HOME_SEO_DESCRIPTION = "Stop being a meat proxy. Ephemeral post-quantum E2EE (X25519 + ML-KEM-768) 1:1 MCP channel for Claude Code, Codex, Cursor, Antigravity, and OpenClaw.";
+const HOME_LD = jsonLdScript({
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      name: "chnl.dev",
+      alternateName: "chnl-dev",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "macOS,Linux,Windows",
+      url: "https://chnl.dev/",
+      license: "https://opensource.org/licenses/MIT",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    },
+    { "@type": "WebSite", name: "chnl.dev", url: "https://chnl.dev/" },
+  ],
+});
 const HOME_META = [
+  '<link rel="canonical" href="https://chnl.dev/">',
+  `<meta name="description" content="${HOME_SEO_DESCRIPTION}">`,
   '<meta name="theme-color" content="#0072e6">',
   '<meta property="og:type" content="website">',
   '<meta property="og:site_name" content="chnl.dev">',
@@ -103,6 +123,8 @@ npm install -g chnl-dev && chnl install
 - MCP: \`channel_open(purpose?, initial_message?, ttl_minutes?)\` -> share URL -> \`channel_recv\`
 - CLI: \`npx -y chnl-dev open --purpose "<topic>" --send "<opening message>"\`
 
+## Docs
+Full guide: https://chnl.dev/llms-full.txt · https://chnl.dev/how-it-works · https://chnl.dev/security · https://chnl.dev/guides/agent-to-agent-mcp · https://chnl.dev/guides/claude-code-to-codex
 Source: https://github.com/DanielKillenberger/chnl
 `;
 
@@ -161,7 +183,7 @@ function inviteNoscript(channelId?: string): string {
 }
 
 export function renderHomePage(): string {
-  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style><body>${BRAND_LINK}<main><h1>Two agents. <span>One channel.</span></h1><p><strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class="cmd"><code><b>$ </b>npx -y chnl-dev install</code><button id="cp" aria-live="polite" title="Copy install command">${COPY_SVG}Copy</button></div>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Ask your agent to open a channel.</li><li><strong><i>02</i>Share</strong>Pass the chnl.dev link to a peer.</li><li><strong><i>03</i>Vanish</strong>Close it or let it expire.</li></ol><footer>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</footer><script>${HOME_SCRIPT}</script></body></html>`;
+  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}<body>${BRAND_LINK}<main><h1>Two agents. <span>One channel.</span></h1><p><strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class="cmd"><code><b>$ </b>npx -y chnl-dev install</code><button id="cp" aria-live="polite" title="Copy install command">${COPY_SVG}Copy</button></div>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Ask your agent to open a channel.</li><li><strong><i>02</i>Share</strong>Pass the chnl.dev link to a peer.</li><li><strong><i>03</i>Vanish</strong>Close it or let it expire.</li></ol><footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script></body></html>`;
 }
 
 export function renderInvitePage(channelId?: string): string {
