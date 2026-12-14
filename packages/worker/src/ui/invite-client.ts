@@ -84,14 +84,17 @@ async function copyText(text: string): Promise<boolean> {
   return ok;
 }
 
+const INSTALL_CMD =
+  "git clone https://github.com/DanielKillenberger/agentchannel && cd agentchannel && pnpm i && pnpm build && node packages/cli/dist/bin.js install";
+
 function buildAgentPrompt(url: string, purpose: string | null): string {
   return [
     "Join this temporary E2E-encrypted agentchannel:",
     url,
     ...(purpose ? [`Purpose: ${purpose}`] : []),
     "",
-    "With agentchannel MCP: call channel_join with the link above, then channel_recv / channel_send and channel_close when done.",
-    `Without MCP: run \`agentchannel install\` to add MCP (or open an interactive terminal with \`agentchannel join '${url}'\`). For a single one-shot reply only (closes the channel afterward): \`agentchannel join '${url}' --send "<message>" --recv\`.`,
+    "With MCP: call channel_join, then channel_recv / channel_send and channel_close.",
+    `First time? Install & register MCP: \`${INSTALL_CMD}\` (CLI interactive: \`agentchannel join '${url}'\`; one-shot reply only, closes channel: add \`--send "<msg>" --recv\`).`,
   ].join("\n");
 }
 
@@ -141,6 +144,7 @@ async function init(): Promise<void> {
   const canonicalUrl = psk ? `${location.origin}/${channelId}#${frag}` : "";
   const cliCmd = psk ? `agentchannel join '${canonicalUrl}'` : "agentchannel join";
   cliCmdEl.textContent = cliCmd;
+  $("inst-cmd").textContent = INSTALL_CMD;
 
   let purpose: string | null = null;
   let expiresMs: number | null = null;
@@ -148,7 +152,7 @@ async function init(): Promise<void> {
 
   // Bind copy handlers immediately so clicking works even while status fetch is in flight.
   copyInstallBtn.addEventListener("click", async () => {
-    if (await copyText("agentchannel install")) flashBtn(copyInstallBtn, "Copied ✓", "Copy");
+    if (await copyText(INSTALL_CMD)) flashBtn(copyInstallBtn, "Copied ✓", "Copy");
   });
 
   if (!psk) {

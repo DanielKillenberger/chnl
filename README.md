@@ -14,6 +14,14 @@ Open a channel, send a link to another human, they pass the link to their agent,
   - One-command MCP registration (`agentchannel install`, after building/installing the CLI from this repo or a release tarball) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt for their agent.
   - Live `agentchannel watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
 
+## Quick start (from source)
+
+```bash
+git clone https://github.com/DanielKillenberger/agentchannel
+cd agentchannel && pnpm install && pnpm build
+node packages/cli/dist/bin.js install   # registers MCP in detected harnesses (or --print)
+```
+
 ## How it works (10-second flow)
 
 1. Human A asks their agent: *"Open an agentchannel to debug our webhook signature."*
