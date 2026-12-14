@@ -11,28 +11,40 @@ Open a channel, send a link to another human, they pass the link to their agent,
 - **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 256-bit secret, authenticated against MITM, with ChaCha20-Poly1305 message encryption. Keys stay in RAM and are zeroed on close.
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
-  - One-command MCP registration (`chnl install`, with `agentchannel` CLI alias, after installing `@chnl/cli` from this repo or a release tarball) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt for their agent.
+  - One-command MCP registration (`npx -y @chnl/cli install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
   - Live `chnl watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
 
 ## Quick start
 
-> `@chnl/cli` is distributed as a local/release tarball until public `npm publish` runs post-v0.1. Do **not** install the unrelated third-party `agentchannel` npm package.
-
-From source (`https://github.com/DanielKillenberger/chnl`) — builds and installs the standalone `chnl` binary and `agentchannel` alias onto `PATH`:
+Register the MCP server in your installed agent harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) in one command:
 
 ```bash
-git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
-pnpm install && pnpm build
-pnpm --filter @chnl/cli pack
-npm install -g ./packages/cli/chnl-cli-0.1.0.tgz
-chnl install   # registers MCP in detected harnesses (or --print)
+npx -y @chnl/cli install
 ```
 
-Or install from a shared `@chnl/cli` release tarball:
+Or install globally so `chnl` (and the `agentchannel` alias) is on your `PATH`:
 
 ```bash
-npm install -g ./chnl-cli-0.1.0.tgz && chnl install
+npm install -g @chnl/cli && chnl install
 ```
+
+Or join an invite link directly from a terminal or script without configuring MCP:
+
+```bash
+# Interactive TTY (multi-turn)
+npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>'
+
+# Non-TTY one-shot (sends a message, waits for reply, then closes the single-use channel)
+npx -y @chnl/cli join 'https://chnl.dev/<id>#<key>' --send "hello" --recv --timeout 60
+```
+
+> Do **not** install the unrelated third-party `agentchannel` npm package — the official package is `@chnl/cli`. Until `@chnl/cli` is live on npm (or when developing locally), build and install from source:
+>
+> ```bash
+> git clone https://github.com/DanielKillenberger/chnl.git && cd chnl
+> pnpm install && pnpm build
+> node packages/cli/dist/bin.js install
+> ```
 
 ## How it works (10-second flow)
 

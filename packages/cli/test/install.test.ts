@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseDurationMinutes, runInstall } from "../src/index.js";
+import { parseDurationMinutes, resolveMcpInvocation, runInstall } from "../src/index.js";
 
 describe("CLI install and config helpers", () => {
   const dirs: string[] = [];
@@ -83,5 +84,169 @@ describe("CLI install and config helpers", () => {
 
     runInstall({ homeDir: home, target: "claude" });
     expect(statSync(join(home, ".claude.json")).mode & 0o777).toBe(0o600);
+  });
+
+  it("resolves npx vs global vs local MCP invocations cleanly", () => {
+    expect(
+      resolveMcpInvocation({}, { moduleDir: "/tmp/local/dist", env: { npm_command: "exec" }, hasLocalBin: true }),
+    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/home/u/.npm/_npx/abc123/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+      ),
+    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/home/u/.cache/pnpm/dlx/xyz/node_modules/@chnl/cli/dist", env: {}, hasLocalBin: true },
+      ),
+    ).toEqual({ command: "npx", args: ["-y", "@chnl/cli", "mcp"] });
+
+    // Confirmed global install (chnl on PATH symlinked to installed package bin.js) -> chnl mcp
+    const fakeGlobalRoot = makeTempHome();
+    const fakeGlobalBinDir = join(fakeGlobalRoot, "bin");
+    const fakeGlobalPkgDist = join(fakeGlobalRoot, "lib", "node_modules", "@chnl", "cli", "dist");
+    mkdirSync(fakeGlobalBinDir, { recursive: true });
+    mkdirSync(fakeGlobalPkgDist, { recursive: true });
+    const fakeGlobalBinJs = join(fakeGlobalPkgDist, "bin.js");
+    writeFileSync(fakeGlobalBinJs, "#!/usr/bin/env node\n", "utf8");
+    chmodSync(fakeGlobalBinJs, 0o755);
+    symlinkSync(fakeGlobalBinJs, join(fakeGlobalBinDir, "chnl"));
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: fakeGlobalPkgDist, env: { PATH: fakeGlobalBinDir }, hasLocalBin: true },
+      ),
+    ).toEqual({ command: "chnl", args: ["mcp"] });
+
+    // Shadowed earlier executable on PATH keeps absolute bin.js invocation
+    const shadowBinDir = join(makeTempHome(), "bin");
+    mkdirSync(shadowBinDir, { recursive: true });
+    const shadowBin = join(shadowBinDir, "chnl");
+    writeFileSync(shadowBin, "#!/bin/sh\necho other\n", "utf8");
+    chmodSync(shadowBin, 0o755);
+    expect(
+      resolveMcpInvocation(
+        {},
+        {
+          moduleDir: fakeGlobalPkgDist,
+          env: { PATH: `${shadowBinDir}:${fakeGlobalBinDir}` },
+          hasLocalBin: true,
+        },
+      ),
+    ).toEqual({ command: process.execPath, args: [fakeGlobalBinJs, "mcp"] });
+
+    // Unrelated executable under the same prefix (e.g. <prefix>/sbin/chnl) must not match on POSIX
+    const fakeGlobalSbinDir = join(fakeGlobalRoot, "sbin");
+    mkdirSync(fakeGlobalSbinDir, { recursive: true });
+    const unrelatedSbin = join(fakeGlobalSbinDir, "chnl");
+    writeFileSync(unrelatedSbin, "#!/bin/sh\necho unrelated\n", "utf8");
+    chmodSync(unrelatedSbin, 0o755);
+    expect(
+      resolveMcpInvocation(
+        {},
+        {
+          moduleDir: fakeGlobalPkgDist,
+          env: { PATH: `${fakeGlobalSbinDir}:${fakeGlobalBinDir}` },
+          hasLocalBin: true,
+        },
+      ),
+    ).toEqual({ command: process.execPath, args: [fakeGlobalBinJs, "mcp"] });
+
+    // Project-local install even when node_modules/.bin is temporarily on PATH keeps absolute bin.js
+    const fakeProjectRoot = makeTempHome();
+    const fakeProjectBinDir = join(fakeProjectRoot, "node_modules", ".bin");
+    const fakeProjectPkgDist = join(fakeProjectRoot, "node_modules", "@chnl", "cli", "dist");
+    mkdirSync(fakeProjectBinDir, { recursive: true });
+    mkdirSync(fakeProjectPkgDist, { recursive: true });
+    const fakeProjectBinJs = join(fakeProjectPkgDist, "bin.js");
+    writeFileSync(fakeProjectBinJs, "#!/usr/bin/env node\n", "utf8");
+    chmodSync(fakeProjectBinJs, 0o755);
+    symlinkSync(fakeProjectBinJs, join(fakeProjectBinDir, "chnl"));
+
+    expect(
+      resolveMcpInvocation(
+        {},
+        {
+          moduleDir: fakeProjectPkgDist,
+          env: { PATH: `${fakeProjectBinDir}:${fakeGlobalBinDir}` },
+          hasLocalBin: true,
+        },
+      ),
+    ).toEqual({ command: process.execPath, args: [fakeProjectBinJs, "mcp"] });
+
+    // Project-local install (not on PATH) retains absolute bin.js invocation
+    expect(
+      resolveMcpInvocation(
+        {},
+        { moduleDir: "/app/node_modules/@chnl/cli/dist", env: { PATH: "/usr/bin" }, hasLocalBin: true },
+      ),
+    ).toEqual({ command: process.execPath, args: ["/app/node_modules/@chnl/cli/dist/bin.js", "mcp"] });
+
+    // Local repo checkout under a user directory named "dlx" is not mistaken for pnpm dlx
+    expect(
+      resolveMcpInvocation({}, { moduleDir: "/home/dlx/chnl/packages/cli/dist", env: {}, hasLocalBin: true }),
+    ).toEqual({ command: process.execPath, args: ["/home/dlx/chnl/packages/cli/dist/bin.js", "mcp"] });
+
+    // End-to-end runInstall --print under npx env
+    const prevNpmCmd = process.env.npm_command;
+    process.env.npm_command = "exec";
+    try {
+      const res = runInstall({ printOnly: true, homeDir: makeTempHome() });
+      expect(res.output).toContain('"command": "npx"');
+      expect(res.output).toContain('"@chnl/cli"');
+    } finally {
+      if (prevNpmCmd === undefined) {
+        delete process.env.npm_command;
+      } else {
+        process.env.npm_command = prevNpmCmd;
+      }
+    }
+  });
+
+  it("packs @chnl/cli for public npm publish with dist, README, LICENSE, and zero workspace:* runtime deps", () => {
+    const cliDir = resolve(import.meta.dirname, "..");
+    const outDir = makeTempHome();
+    execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
+
+    const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
+    const tarball = join(outDir, `chnl-cli-${pkgJson.version}.tgz`);
+    const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
+      .trim()
+      .split("\n");
+
+    expect(entries).toContain("package/package.json");
+    expect(entries).toContain("package/README.md");
+    expect(entries).toContain("package/LICENSE");
+    expect(entries).toContain("package/dist/bin.js");
+    expect(entries).toContain("package/dist/index.js");
+    expect(entries).toContain("package/dist/index.d.ts");
+
+    const packedPkg = JSON.parse(
+      execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+    ) as {
+      name: string;
+      publishConfig?: { access?: string };
+      files?: string[];
+      keywords?: string[];
+      bin?: Record<string, string>;
+      dependencies?: Record<string, string>;
+    };
+
+    expect(packedPkg.name).toBe("@chnl/cli");
+    expect(packedPkg.publishConfig?.access).toBe("public");
+    expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
+    expect(packedPkg.keywords?.length).toBeGreaterThan(0);
+    expect(packedPkg.bin).toEqual({ chnl: "./dist/bin.js", agentchannel: "./dist/bin.js" });
+
+    const runtimeDeps = packedPkg.dependencies ?? {};
+    expect(Object.keys(runtimeDeps)).not.toContain("@agentchannel/protocol");
+    for (const versionSpec of Object.values(runtimeDeps)) {
+      expect(versionSpec).not.toContain("workspace:");
+    }
   });
 });

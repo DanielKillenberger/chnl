@@ -8,9 +8,15 @@ import {
 import { FixedWindowRateLimiter } from "./rate-limit.js";
 import {
   HOME_SCRIPT_HASH,
+  HOME_STYLE_HASH,
   INVITE_SCRIPT_HASH,
+  INVITE_STYLE_HASH,
+  NOT_FOUND_STYLE_HASH,
   renderHomePage,
+  renderHomeText,
   renderInvitePage,
+  renderInviteText,
+  renderLlmsTxt,
   renderNotFoundPage,
 } from "./ui/pages.js";
 
@@ -35,14 +41,182 @@ const BASE_HTML_HEADERS: Record<string, string> = {
   "x-frame-options": "DENY",
 };
 
-function htmlHeaders(csp: string): Record<string, string> {
-  return { ...BASE_HTML_HEADERS, "content-security-policy": csp };
+function htmlHeaders(csp: string, varyAccept = false): Record<string, string> {
+  return {
+    ...BASE_HTML_HEADERS,
+    "content-security-policy": csp,
+    ...(varyAccept ? { vary: "Accept" } : {}),
+  };
 }
 
-const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const NOT_FOUND_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+function textHeaders(mediaType: "text/plain" | "text/markdown", varyAccept = true): Record<string, string> {
+  return {
+    "content-type": `${mediaType}; charset=utf-8`,
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    ...(varyAccept ? { vary: "Accept" } : {}),
+  };
+}
+
+interface MediaRange {
+  readonly type: string;
+  readonly subtype: string;
+  readonly paramCount: number;
+  readonly q: number;
+  readonly order: number;
+}
+
+function splitOutsideQuotes(input: string, sep: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (inQuotes) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === sep) {
+      out.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(input.slice(start));
+  return out;
+}
+
+function unquoteParam(val: string): string {
+  const trimmed = val.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, "$1");
+  }
+  return trimmed;
+}
+
+function parseAcceptRanges(accept: string): MediaRange[] {
+  const ranges: MediaRange[] = [];
+  let order = 0;
+  for (const rawPart of splitOutsideQuotes(accept, ",")) {
+    const parts = splitOutsideQuotes(rawPart.trim(), ";");
+    const media = parts[0]?.trim().toLowerCase();
+    if (!media) continue;
+    const slash = media.indexOf("/");
+    if (slash <= 0 || slash === media.length - 1) continue;
+    const type = media.slice(0, slash).trim();
+    const subtype = media.slice(slash + 1).trim();
+    if (!type || !subtype || (type === "*" && subtype !== "*")) continue;
+
+    let q = 1;
+    let valid = true;
+    let seenQ = false;
+    let paramCount = 0;
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i]!.trim();
+      if (!param) continue;
+      const eq = param.indexOf("=");
+      if (eq === -1) {
+        if (!seenQ) {
+          valid = false;
+          break;
+        }
+        continue;
+      }
+      const key = param.slice(0, eq).trim().toLowerCase();
+      const val = param.slice(eq + 1).trim();
+      if (key === "q") {
+        if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) {
+          valid = false;
+          break;
+        }
+        q = Number(val);
+        seenQ = true;
+        continue;
+      }
+      if (!seenQ) {
+        // Offered representations are UTF-8 with no other media parameters.
+        if (key === "charset") {
+          const cs = unquoteParam(val).toLowerCase();
+          if (cs !== "utf-8" && cs !== "utf8") {
+            valid = false;
+            break;
+          }
+          paramCount++;
+        } else {
+          valid = false;
+          break;
+        }
+      }
+    }
+    if (!valid) continue;
+    ranges.push({ type, subtype, paramCount, q, order: order++ });
+  }
+  return ranges;
+}
+
+function qualityForRepresentation(
+  ranges: readonly MediaRange[],
+  type: string,
+  subtype: string,
+): { q: number; order: number } {
+  let bestSpec = 0;
+  let bestQ = 0;
+  let bestOrder = Number.MAX_SAFE_INTEGER;
+  for (const r of ranges) {
+    let baseSpec = 0;
+    if (r.type === type && r.subtype === subtype) {
+      baseSpec = 3;
+    } else if (r.type === type && r.subtype === "*") {
+      baseSpec = 2;
+    } else if (r.type === "*" && r.subtype === "*") {
+      baseSpec = 1;
+    }
+    if (baseSpec === 0) continue;
+    const spec = baseSpec * 10 + r.paramCount;
+    if (spec > bestSpec || (spec === bestSpec && r.q > bestQ)) {
+      bestSpec = spec;
+      bestQ = r.q;
+      bestOrder = r.order;
+    }
+  }
+  return { q: bestQ, order: bestOrder };
+}
+
+function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/plain" | null {
+  if (!accept) return null;
+  const ranges = parseAcceptRanges(accept);
+  if (ranges.length === 0) return null;
+
+  const html = qualityForRepresentation(ranges, "text", "html");
+  const md = qualityForRepresentation(ranges, "text", "markdown");
+  const plain = qualityForRepresentation(ranges, "text", "plain");
+
+  let bestType: "text/markdown" | "text/plain" | null = null;
+  let bestQ = 0;
+  let bestOrder = Number.MAX_SAFE_INTEGER;
+
+  for (const [media, res] of [
+    ["text/markdown", md],
+    ["text/plain", plain],
+  ] as const) {
+    if (res.q <= 0) continue;
+    if (res.q > bestQ || (res.q === bestQ && res.order < bestOrder)) {
+      bestQ = res.q;
+      bestOrder = res.order;
+      bestType = media;
+    }
+  }
+
+  return bestType && bestQ > html.q ? bestType : null;
+}
+
+const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src ${HOME_STYLE_HASH}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src ${INVITE_STYLE_HASH}; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const NOT_FOUND_CSP = `default-src 'none'; style-src ${NOT_FOUND_STYLE_HASH}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 const JSON_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -188,10 +362,28 @@ export default {
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
     }
 
+    if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "HEAD" ? null : renderLlmsTxt(), {
+        status: 200,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "public, max-age=300",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
+      const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (textType) {
+        return new Response(request.method === "HEAD" ? null : renderHomeText(), {
+          status: 200,
+          headers: textHeaders(textType, true),
+        });
+      }
       return new Response(request.method === "HEAD" ? null : renderHomePage(), {
         status: 200,
-        headers: htmlHeaders(HOME_CSP),
+        headers: htmlHeaders(HOME_CSP, true),
       });
     }
 
@@ -230,9 +422,17 @@ export default {
 
     const inviteMatch = /^\/([A-Za-z0-9_-]{16})$/.exec(pathname);
     if (inviteMatch && (request.method === "GET" || request.method === "HEAD")) {
-      return new Response(request.method === "HEAD" ? null : renderInvitePage(), {
+      const channelId = inviteMatch[1]!;
+      const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (textType) {
+        return new Response(request.method === "HEAD" ? null : renderInviteText(channelId, url.origin), {
+          status: 200,
+          headers: textHeaders(textType, true),
+        });
+      }
+      return new Response(request.method === "HEAD" ? null : renderInvitePage(channelId), {
         status: 200,
-        headers: htmlHeaders(INVITE_CSP),
+        headers: htmlHeaders(INVITE_CSP, true),
       });
     }
 

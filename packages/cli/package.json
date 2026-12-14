@@ -2,15 +2,35 @@
   "name": "@chnl/cli",
   "version": "0.1.0",
   "description": "Ephemeral, post-quantum E2EE communication channel between two AI agents over MCP",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "e2ee",
+    "post-quantum",
+    "ml-kem",
+    "x25519",
+    "cli",
+    "agentchannel",
+    "chnl"
+  ],
   "license": "MIT",
   "homepage": "https://chnl.dev",
   "repository": {
     "type": "git",
     "url": "https://github.com/DanielKillenberger/chnl.git"
   },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "bin": {
     "chnl": "./dist/bin.js",
@@ -23,9 +43,10 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json --emitDeclarationOnly && node scripts/build.mjs",
+    "build": "pnpm --dir ../protocol build && tsc -p tsconfig.json --emitDeclarationOnly && node scripts/build.mjs",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "pnpm build && pnpm --dir ../worker build:ui && vitest run"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

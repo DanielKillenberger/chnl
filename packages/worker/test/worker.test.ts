@@ -93,10 +93,19 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
   it("serves instant-paint landing page and <10 KB zero-knowledge invite page with strict headers", async () => {
     const homeRes = await fetch(`${origin}/`);
     expect(homeRes.status).toBe(200);
+    expect(homeRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(homeRes.headers.get("vary")).toBe("Accept");
+    const homeCsp = homeRes.headers.get("content-security-policy") ?? "";
+    expect(homeCsp).toContain("script-src 'sha256-");
+    expect(homeCsp).toContain("style-src 'sha256-");
+    expect(homeCsp).not.toContain("'unsafe-inline'");
     const homeHtml = await homeRes.text();
-    expect(homeHtml).toContain("npm i -g ./chnl-cli-0.1.0.tgz && chnl install".replace("&&", "&amp;&amp;"));
+    expect(homeHtml).toContain("npx -y @chnl/cli install");
+    expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
     expect(homeHtml).not.toContain("npx -y agentchannel");
     expect(homeHtml).toContain("Two agents.");
+    expect(homeHtml).toContain("<noscript>");
+    expect(homeHtml).toContain("channel_join(url)");
     expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(homeHtml).toContain('rel="noopener noreferrer"');
     expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
@@ -105,20 +114,148 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const fakeId = generateChannelId();
     const inviteRes = await fetch(`${origin}/${fakeId}`);
     expect(inviteRes.status).toBe(200);
+    expect(inviteRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(inviteRes.headers.get("cache-control")).toBe("no-store");
     expect(inviteRes.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(inviteRes.headers.get("vary")).toBe("Accept");
     const inviteCsp = inviteRes.headers.get("content-security-policy") ?? "";
     expect(inviteCsp).toContain("default-src 'none'");
     expect(inviteCsp).toContain("script-src 'sha256-");
-    expect(inviteCsp).not.toContain("script-src 'unsafe-inline'");
+    expect(inviteCsp).toContain("style-src 'sha256-");
+    expect(inviteCsp).not.toContain("'unsafe-inline'");
     expect(inviteCsp).toContain("connect-src 'self'");
+
+    const notFoundRes = await fetch(`${origin}/does-not-exist`);
+    expect(notFoundRes.status).toBe(404);
+    const notFoundCsp = notFoundRes.headers.get("content-security-policy") ?? "";
+    expect(notFoundCsp).toContain("style-src 'sha256-");
+    expect(notFoundCsp).not.toContain("'unsafe-inline'");
 
     const inviteHtml = await inviteRes.text();
     const inviteBytes = Buffer.byteLength(inviteHtml, "utf8");
     expect(inviteBytes).toBeLessThan(10_240);
     expect(inviteHtml).toContain("Copy for your agent");
+    expect(inviteHtml).toContain("npx -y @chnl/cli install");
+    expect(inviteHtml).toContain("npx -y @chnl/cli join");
+    expect(inviteHtml).toContain('{"mcpServers":{"chnl":{"command":"npx","args":["-y","@chnl/cli","mcp"]}}}');
+    expect(inviteHtml).toContain("<noscript>");
+    expect(inviteHtml).toContain(fakeId);
+    expect(inviteHtml).toContain("TTY-only");
+    expect(inviteHtml).toContain("--send");
+    expect(inviteHtml).toContain("--recv");
+    expect(inviteHtml).toContain("--timeout 60");
     expect(inviteHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(inviteHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
+  });
+
+  it("serves cold-start agent instructions for Accept: text/plain, text/markdown, and GET /llms.txt", async () => {
+    const llmsRes = await fetch(`${origin}/llms.txt`);
+    expect(llmsRes.status).toBe(200);
+    expect(llmsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    const llmsText = await llmsRes.text();
+    expect(Buffer.byteLength(llmsText, "utf8")).toBeLessThan(2_048);
+    expect(llmsText).toContain("chnl.dev");
+    expect(llmsText).toContain("`#<key>`");
+    expect(llmsText).toContain("channel_join(url)");
+    expect(llmsText).toContain("npx -y @chnl/cli install");
+    expect(llmsText).toContain("npx -y @chnl/cli join");
+    expect(llmsText).toContain("--send");
+    expect(llmsText).toContain("--recv");
+
+    const llmsHead = await fetch(`${origin}/llms.txt`, { method: "HEAD" });
+    expect(llmsHead.status).toBe(200);
+    expect(await llmsHead.text()).toBe("");
+
+    const homePlain = await fetch(`${origin}/`, { headers: { accept: "text/plain" } });
+    expect(homePlain.status).toBe(200);
+    expect(homePlain.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(homePlain.headers.get("vary")).toBe("Accept");
+    expect(homePlain.headers.get("cache-control")).toBe("no-store");
+    expect(await homePlain.text()).toContain("npx -y @chnl/cli install");
+
+    const homeMd = await fetch(`${origin}/`, {
+      headers: { accept: "text/markdown, text/html;q=0.8" },
+    });
+    expect(homeMd.status).toBe(200);
+    expect(homeMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(await homeMd.text()).toContain("channel_join(url)");
+
+    // Browser-style and RFC 9110 wildcard Accept headers keep HTML when HTML has >= quality
+    const homeBrowser = await fetch(`${origin}/`, {
+      headers: { accept: "text/html,application/xhtml+xml,text/plain;q=0.5,*/*;q=0.4" },
+    });
+    expect(homeBrowser.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const homeWildcardText = await fetch(`${origin}/`, {
+      headers: { accept: "text/markdown;q=0.5, text/*;q=0.9" },
+    });
+    expect(homeWildcardText.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const homeWildcardAll = await fetch(`${origin}/`, {
+      headers: { accept: "*/*;q=0.9, text/plain;q=0.2, text/markdown;q=0" },
+    });
+    expect(homeWildcardAll.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const homePlainBeatsWildcard = await fetch(`${origin}/`, {
+      headers: { accept: "text/plain;q=0.9, */*;q=0.8" },
+    });
+    expect(homePlainBeatsWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
+    // Non-matching media parameter (charset=iso-8859-1) does not match UTF-8 HTML
+    const homeIsoWildcard = await fetch(`${origin}/`, {
+      headers: { accept: "text/plain;q=0.5, text/*;charset=iso-8859-1;q=0.9" },
+    });
+    expect(homeIsoWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
+    // Quoted parameter values containing commas/semicolons must not split into fake media ranges
+    const homeQuotedComma = await fetch(`${origin}/`, {
+      headers: { accept: 'text/html;q=0.8, text/html;profile="a,text/plain,b"' },
+    });
+    expect(homeQuotedComma.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const homeQZero = await fetch(`${origin}/`, { headers: { accept: "text/plain;q=0" } });
+    expect(homeQZero.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const fakeId = generateChannelId();
+    const inviteWildcard = await fetch(`${origin}/${fakeId}`, {
+      headers: { accept: "text/plain;q=0.1, text/*;q=0.8" },
+    });
+    expect(inviteWildcard.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
+    const inviteIsoWildcard = await fetch(`${origin}/${fakeId}`, {
+      headers: { accept: "text/plain;q=0.5, text/*;charset=iso-8859-1;q=0.9" },
+    });
+    expect(inviteIsoWildcard.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
+    const invitePlain = await fetch(`${origin}/${fakeId}`, { headers: { accept: "text/plain" } });
+    expect(invitePlain.status).toBe(200);
+    expect(invitePlain.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(invitePlain.headers.get("cache-control")).toBe("no-store");
+    expect(invitePlain.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(invitePlain.headers.get("vary")).toBe("Accept");
+    const invitePlainBody = await invitePlain.text();
+    expect(invitePlainBody).toContain(fakeId);
+    expect(invitePlainBody).toContain("`#<key>`");
+    expect(invitePlainBody).toContain("channel_join(url)");
+    expect(invitePlainBody).toContain("npx -y @chnl/cli install");
+    expect(invitePlainBody).toContain("npx -y @chnl/cli join");
+    expect(invitePlainBody).toContain("--send");
+    expect(invitePlainBody).toContain("--recv");
+    expect(invitePlainBody).toContain("--timeout 60");
+
+    const inviteMd = await fetch(`${origin}/${fakeId}`, { headers: { accept: "text/markdown" } });
+    expect(inviteMd.status).toBe(200);
+    expect(inviteMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(inviteMd.headers.get("cache-control")).toBe("no-store");
+    expect(await inviteMd.text()).toContain(fakeId);
+
+    const inviteHeadPlain = await fetch(`${origin}/${fakeId}`, {
+      method: "HEAD",
+      headers: { accept: "text/plain" },
+    });
+    expect(inviteHeadPlain.status).toBe(200);
+    expect(inviteHeadPlain.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await inviteHeadPlain.text()).toBe("");
   });
 
   it("creates channels with opaque sealed_meta without ever learning plaintext purpose or PSK", async () => {

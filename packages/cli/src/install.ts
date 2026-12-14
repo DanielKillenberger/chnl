@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHomeDir } from "./config.js";
 
@@ -26,15 +26,91 @@ export interface InstallResult {
   readonly output: string;
 }
 
-function resolveMcpInvocation(options: InstallOptions): { command: string; args: string[] } {
+const EPHEMERAL_EXEC_PATH_RE =
+  /(?:\/_npx\/|\/pnpm\/dlx\/|\/bunx-[^/]+\/).*\/node_modules\/@chnl\/cli(?:\/|$)/;
+const GLOBAL_PKG_PATH_RE = /\/node_modules\/@chnl\/cli(?:\/|$)/;
+
+function isExecutable(filePath: string): boolean {
+  try {
+    accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isGlobalBinOnPath(candidateBin: string, normalizedDir: string, env: NodeJS.ProcessEnv): boolean {
+  const pathVar = env.PATH ?? env.Path;
+  if (!pathVar) return false;
+
+  let realCandidate: string;
+  try {
+    realCandidate = realpathSync(candidateBin);
+  } catch {
+    realCandidate = candidateBin;
+  }
+
+  const binNames = process.platform === "win32" ? ["chnl.cmd", "chnl.exe", "chnl"] : ["chnl"];
+  for (const dir of pathVar.split(delimiter)) {
+    if (!dir) continue;
+    const normBinDir = resolve(dir).replace(/\\/g, "/");
+    for (const binName of binNames) {
+      const binPath = join(dir, binName);
+      if (!isExecutable(binPath)) continue;
+      // Ignore temporary project-local node_modules/.bin entries prepended by npm/pnpm scripts
+      if (normBinDir.endsWith("/node_modules/.bin")) {
+        return false;
+      }
+      // First executable found on PATH wins; if it shadows our binary, do not register bare "chnl"
+      try {
+        if (realpathSync(binPath) === realCandidate) {
+          return true;
+        }
+      } catch {
+        return false;
+      }
+      if (process.platform !== "win32") {
+        return false;
+      }
+      const normParent = resolve(dir, "..").replace(/\\/g, "/");
+      return (
+        normalizedDir.startsWith(`${normBinDir}/node_modules/@chnl/cli`) ||
+        normalizedDir.startsWith(`${normParent}/lib/node_modules/@chnl/cli`) ||
+        normalizedDir.startsWith(`${normParent}/node_modules/@chnl/cli`)
+      );
+    }
+  }
+  return false;
+}
+
+export function resolveMcpInvocation(
+  options: InstallOptions = {},
+  runtime?: { moduleDir?: string; env?: NodeJS.ProcessEnv; hasLocalBin?: boolean },
+): { command: string; args: string[] } {
   if (options.command) {
     return { command: options.command, args: options.args ?? ["mcp"] };
   }
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidateBin = resolve(here, "bin.js");
-  if (existsSync(candidateBin)) {
+  const env = runtime?.env ?? process.env;
+  const rawDir = runtime?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const normalizedDir = rawDir.replace(/\\/g, "/");
+
+  if (
+    env.npm_command === "exec" ||
+    env.npm_lifecycle_event === "npx" ||
+    EPHEMERAL_EXEC_PATH_RE.test(normalizedDir)
+  ) {
+    return { command: "npx", args: ["-y", "@chnl/cli", "mcp"] };
+  }
+
+  const candidateBin = resolve(rawDir, "bin.js");
+  if (GLOBAL_PKG_PATH_RE.test(normalizedDir) && isGlobalBinOnPath(candidateBin, normalizedDir, env)) {
+    return { command: "chnl", args: ["mcp"] };
+  }
+
+  if (runtime?.hasLocalBin ?? existsSync(candidateBin)) {
     return { command: process.execPath, args: [candidateBin, "mcp"] };
   }
+
   return { command: "chnl", args: ["mcp"] };
 }
 

@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { chmodSync } from "node:fs";
+import { chmodSync, copyFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,3 +30,5 @@ await build({
 });
 
 chmodSync(resolve(root, "dist/bin.js"), 0o755);
+copyFileSync(resolve(root, "../../README.md"), resolve(root, "README.md"));
+copyFileSync(resolve(root, "../../LICENSE"), resolve(root, "LICENSE"));
