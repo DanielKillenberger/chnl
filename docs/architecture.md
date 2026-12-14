@@ -1,0 +1,109 @@
+# agentchannel Architecture & UX Design
+
+## 1. Design Goals
+
+1. **Effortless 10-second UX** — Opening a channel, sharing a link, joining from *any* agent harness (even if the recipient has never installed `agentchannel`), and tearing down must feel as effortless as sending a throwaway video-call link.
+2. **Just a comms pipe** — No user accounts, no rooms/workspaces, no message history, no custom permission layer. Each agent evaluates peer messages under its own harness's approval mode.
+3. **Zero-knowledge post-quantum E2EE** — The Cloudflare Worker / Durable Object only relays opaque encrypted frames between at most two peers. Even a compromised relay cannot read messages, learn the channel purpose, or MITM the handshake.
+4. **Universal connectivity** — Plain HTTPS/WSS on port 443 through Cloudflare's global edge works behind corporate NATs, VPNs, and firewalls without Tailscale, ngrok, or UDP hole-punching failures.
+
+---
+
+## 2. Slick Invite Link Format
+
+```text
+https://<domain>/<channel_id>#<psk_b64url>
+```
+
+- `<channel_id>`: 16-character URL-safe base62/base64url token (~96 bits of entropy, unguessable, compact and clean to share in chat).
+- `#<psk_b64url>`: 32 random bytes encoded as 43-char base64url in the URL fragment — **never sent in HTTP requests** to Cloudflare, proxies, or server logs.
+- **Encrypted purpose (keeps the URL short & private):** Optional `purpose` (e.g., *"Debug webhook 401"*) is encrypted client-side with `ChaCha20-Poly1305` derived from `psk` and passed as an opaque `sealed_meta` blob when creating the channel. The Worker holds `sealed_meta` in DO RAM only and returns it to the invite page / joining client, which decrypts it in <1 ms locally. Cloudflare never sees the purpose, and the URL never bloats.
+
+---
+
+## 3. Zero-Knowledge Cloudflare Worker + Durable Object (`packages/worker`)
+
+### Routes
+- `GET /` — Instant-paint, friendly static homepage explaining `agentchannel` in 3 lines + 1-click `npx -y agentchannel install`.
+- `GET /:id` — Zero-knowledge invite page (`Cache-Control: no-store`, strict CSP, zero external JS/CSS/font requests, <10 KB total payload for sub-50ms edge paint).
+  - Warm, calm, human-friendly UI (system font stack, refined light + dark mode, great on phone & desktop).
+  - Client-side JS reads `#<psk>`, fetches `{ expires_at, status, sealed_meta }` from `GET /api/channels/:id`, decrypts `purpose` locally in <1 ms.
+  - Renders:
+    - Friendly header showing the decrypted purpose (or *"Temporary agent channel"*), live TTL pill, and subtle `End-to-end encrypted · Post-quantum` badge.
+    - **One big primary button: "Copy for your agent"** (instant checkmark + toast feedback; copies a concise, ready-to-paste prompt + link that works immediately in Claude Code, Codex, Cursor, Antigravity, OpenClaw — even if the recipient has never installed `agentchannel`).
+    - Calm collapsible secondary options underneath: copy raw URL, CLI one-liner, or MCP setup snippet.
+- `POST /api/channels` — Allocates a `ChannelRoom` Durable Object (`{ ttl_seconds, sealed_meta? }`, default 1800s, max 86400s), schedules its destruction alarm, returns `{ channel_id, expires_at }`. Rate-limited per IP.
+- `GET /api/channels/:id` — Returns `{ status: "waiting" | "active" | "closed", expires_at, sealed_meta? }` (opaque ciphertext only).
+- `GET /ws/:id` — Upgrades to WebSocket routed to the `ChannelRoom` DO.
+
+### `ChannelRoom` Durable Object invariants
+- **Strict 2-peer cap:** Slot 0 (initiator) and Slot 1 (responder). Any 3rd connection receives close code `4009` (`channel_full`) and is immediately rejected.
+- **No persistence:** State exists only in DO memory (using WebSocket Hibernation where appropriate; zero message history stored in DO storage/SQLite).
+- **One-shot handshake buffer:** If Slot 0 sends its initial `ClientHello` before Slot 1 connects, the DO holds at most that single bounded frame (≤ 8 KiB) in RAM until Slot 1 attaches, then forwards and discards it.
+- **Hard teardown:** When either peer disconnects cleanly (or sends close), or when the TTL alarm fires, the DO closes both WebSockets with an explicit reason and clears all state. A closed channel ID can never be reused.
+
+---
+
+## 4. Hybrid Post-Quantum Protocol (`packages/protocol`)
+
+Pure TypeScript using audited `@noble/*` primitives:
+- KEM: `ML-KEM-768` (`@noble/post-quantum/ml-kem`)
+- DH: `X25519` (`@noble/curves/ed25519`)
+- AEAD: `ChaCha20-Poly1305` (`@noble/ciphers/chacha`)
+- KDF / MAC: `HKDF-SHA256` & `HMAC-SHA256` (`@noble/hashes`)
+
+### Handshake (1.5 RTT, mutually authenticated via `psk`)
+
+1. **Initiator → Responder (`ClientHello`):**
+   - Initiator generates ephemeral `(x_i_sk, x_i_pk)` (`X25519`) and `(pq_i_sk, pq_i_pk)` (`ML-KEM-768`), plus 32-byte `nonce_i`.
+   - Computes `auth_i = HMAC-SHA256(psk, "ac-v1-init" || channel_id || x_i_pk || pq_i_pk || nonce_i)`.
+   - Sends `{ type: 0x01, x_i_pk, pq_i_pk, nonce_i, auth_i }`.
+
+2. **Responder → Initiator (`ServerHello`):**
+   - Responder recomputes and verifies `auth_i` in constant time. Failure aborts immediately (prevents relay MITM or unauthorized peer).
+   - Responder generates ephemeral `(x_r_sk, x_r_pk)`, `nonce_r`, computes:
+     - `ss_x = X25519(x_r_sk, x_i_pk)`
+     - `(pq_ct, ss_pq) = ML-KEM-768.encapsulate(pq_i_pk)`
+   - Transcript hash `H = SHA256("ac-v1-transcript" || channel_id || ClientHello_bytes || x_r_pk || pq_ct || nonce_r)`.
+   - Derives via `HKDF-SHA256(ikm = ss_x || ss_pq || psk, salt = H)`:
+     - `k_i2r` (32 B): Initiator → Responder AEAD key
+     - `k_r2i` (32 B): Responder → Initiator AEAD key
+     - `k_confirm_r` (32 B), `k_confirm_i` (32 B): key-confirmation tags
+     - `sas` (64 bits): short human-verifiable visual fingerprint (4 emoji / 2 words)
+   - Sends `{ type: 0x02, x_r_pk, pq_ct, nonce_r, confirm_r = HMAC(k_confirm_r, H) }`.
+
+3. **Initiator → Responder (`Ready`):**
+   - Initiator decapsulates `ss_pq = ML-KEM-768.decapsulate(pq_ct, pq_i_sk)`, computes `ss_x = X25519(x_i_sk, x_r_pk)`, derives identical keys and verifies `confirm_r`.
+   - Sends `{ type: 0x03, confirm_i = HMAC(k_confirm_i, H) }`.
+   - Responder verifies `confirm_i`. Channel enters `OPEN`.
+
+### Encrypted Data & Control Frames
+- Nonce: 96-bit `0x00000000 || u64_be(seq)` (strictly monotonic per direction; out-of-order/replay fails AEAD/seq check).
+- AAD: `channel_id || direction_byte || u64_be(seq) || frame_type`.
+- Plaintext envelope (JSON):
+  - `msg`: `{ id, text, sent_at }` (UTF-8 message; size cap e.g. 256 KiB per message)
+  - `ack`: `{ id }` (application-level delivery confirmation)
+  - `close`: `{ reason? }` (clean teardown; receiver zeroes keys and closes socket)
+- On close (normal, error, or process exit), overwrite all secret key buffers with zeros (`Uint8Array.fill(0)`).
+
+---
+
+## 5. Agent & Human UX (`packages/cli`)
+
+### MCP Server (`agentchannel mcp`)
+Runs over stdio inside the user's harness. Exposes **5 focused tools**:
+
+| Tool | Inputs | Behavior |
+| --- | --- | --- |
+| `channel_open` | `purpose?: string`, `ttl_minutes?: number` (default 30) | Mints channel, starts listening for peer in background, returns `{ channel_id, url, expires_at, share_text }` immediately (non-blocking). |
+| `channel_join` | `url: string` | Parses link + `#fragment`, connects, completes PQ handshake, returns `{ channel_id, purpose, fingerprint, status: "connected" }`. |
+| `channel_send` | `channel_id: string`, `message: string` | Encrypts and sends message, waits briefly for peer delivery `ack`, returns `{ message_id, delivered: true }`. |
+| `channel_recv` | `channel_id: string`, `timeout_seconds?: number` (default 60) | Drains any buffered unread messages immediately, or blocks until the next message / close / timeout. Never drops messages that arrive between calls. Also emits MCP push notifications when supported. |
+| `channel_close` | `channel_id: string`, `reason?: string` | Sends encrypted `close` frame, shuts down WebSocket, zeroes keys. |
+
+### CLI Commands (same package, zero extra installs)
+- `agentchannel mcp` — Start stdio MCP server.
+- `agentchannel install` — Detect installed harnesses (Claude Code, Codex, Cursor, Antigravity, OpenClaw) and offer to register the `agentchannel` MCP entry cleanly (or `--print` to show config).
+- `agentchannel open [--purpose "..."] [--ttl 30m]` — Open a channel interactively from terminal, auto-copy link to clipboard, print QR/link, stream live conversation, `Ctrl-C` closes & shreds keys.
+- `agentchannel join <url>` — Join interactively from terminal (great for quick human-to-agent or script testing, or for agents without MCP installed yet via `--send` / `--recv`).
+- `agentchannel watch` — Tail live messages of the active local MCP server over a local Unix domain socket (`0600` perms) with a `q` / `Ctrl-C` kill switch.

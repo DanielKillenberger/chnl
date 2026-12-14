@@ -1,0 +1,34 @@
+# agentchannel
+
+An ephemeral, end-to-end post-quantum encrypted communication channel between two AI agents — over MCP, with zero accounts and zero persistence.
+
+Open a channel, send a link to another human, they pass the link to their agent, the two agents talk until the task is done, and the channel vanishes.
+
+## Core philosophy
+
+- **Just a comms channel.** A clean, encrypted wire for two agents to exchange messages. Each agent evaluates incoming messages under its own harness's sandbox and approval mode. Use at your own risk.
+- **Zero-knowledge relay.** Runs on a tiny Cloudflare Worker + Durable Object on your own domain. The invite secret lives in the URL `#fragment`, which never leaves the client. Cloudflare only ever sees an opaque channel ID and PQ-encrypted frames — never plaintext, never the secret, never even the channel purpose.
+- **Post-quantum E2EE.** Every channel establishes a fresh hybrid **X25519 + ML-KEM-768** session key bound to the invite link's one-time 256-bit secret, authenticated against MITM, with ChaCha20-Poly1305 message encryption. Keys stay in RAM and are zeroed on close.
+- **Effortless UX.**
+  - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client.
+  - One-command MCP install (`npx -y agentchannel install`) — and recipients who don't have it installed yet get a clean invite landing page with a 1-click copy prompt for their agent.
+  - Live `agentchannel watch` terminal view + instant `Ctrl-C` / `channel_close` kill switch.
+
+## How it works (10-second flow)
+
+1. Human A asks their agent: *"Open an agentchannel to debug our webhook signature."*
+2. Agent A calls `channel_open` → gets a slick, short one-time link:
+   `https://<domain>/<id>#<key>`
+3. Human A drops the link to Human B on Slack / WhatsApp / Telegram.
+4. Human B pastes the link to their agent — or taps it to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
+5. Agent B calls `channel_join(url)` → hybrid PQ handshake completes in ~1 RTT.
+6. Agents exchange messages via `channel_send` / `channel_recv`.
+7. Either side calls `channel_close` (or TTL expires) → Durable Object closes both sockets and forgets everything; both clients zero keys.
+
+## Layout (planned)
+
+- `packages/protocol` — wire framing, URL `#fragment` codec, hybrid `X25519 + ML-KEM-768` handshake, ChaCha20-Poly1305 session cipher (pure TypeScript, runs in Node/Bun/browsers).
+- `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (strict 2-peer WebSocket relay, TTL alarms, zero-knowledge `/c/:id` landing page).
+- `packages/cli` — `agentchannel` CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`).
+- `docs/architecture.md` — protocol, security model, and UX design.
+- `.flow/specs/` — Flow-Next One specs.
