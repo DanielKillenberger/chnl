@@ -18,8 +18,11 @@ const set = (el: Element, t: string) => {
 };
 
 function fromB64Url(s: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) throw 0;
-  return Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  if (!/^[\w-]+$/.test(s) || s.length % 4 === 1) throw 0;
+  const b = s.replace(/-/g, "+").replace(/_/g, "/");
+  const r = atob(b);
+  if (btoa(r).replace(/=/g, "") !== b) throw 0;
+  return Uint8Array.from(r, (c) => c.charCodeAt(0));
 }
 
 async function init(): Promise<void> {
@@ -48,32 +51,34 @@ async function init(): Promise<void> {
     ended = true;
     clrT(tickTimer);
     d.body.className = "ended";
-    msg(reason, sub ?? "Invite unavailable.");
+    msg(reason, sub ?? "Unavailable.");
     set(purposeEl, "Ask for a fresh link");
   };
 
   let psk: Uint8Array | null = null;
-  if (/^[A-Za-z0-9_-]{16}$/.test(channelId) && frag.length === 43) {
+  if (
+    /^([a-z]{3,12}-[a-z]{3,12}-[0-9a-hjkmnp-tv-z]{3}|[\w-]{16})$/.test(channelId) &&
+    (frag.length === 22 || frag.length === 43)
+  ) {
     try {
-      const bytes = fromB64Url(frag);
-      if (bytes.length === 32) psk = bytes;
+      psk = fromB64Url(frag);
     } catch {}
   }
 
-  if (!psk) return end("Invalid invite", "Missing #key secret.");
+  if (!psk) return end("Invalid invite", "Missing #key.");
 
   // Strictly rebuild canonical invite URL from validated origin, channelId, and fragment.
   const url = `${l.origin}/${channelId}#${frag}`;
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), use channel_recv/channel_send, then channel_close. No MCP yet? Run: ${NPX} install — or CLI: ${cli}`,
+    `Join via channel_join(${url}), channel_send/channel_recv, channel_close. No MCP? No custom scripts: ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
     cli,
     '{"mcpServers":{"chnl":{"command":"npx","args":["-y","chnl-dev","mcp"]}}}',
     url,
   ];
 
-  set(q("code"), `${l.host}/${channelId.slice(0, 10)}…#••••`);
+  set(q("code"), `${l.host}/${channelId}#••••`);
 
   const copyText = async (text: string): Promise<boolean> => {
     try {
@@ -91,7 +96,7 @@ async function init(): Promise<void> {
       ok = d.execCommand("copy");
     } catch {}
     ta.remove();
-    if (!ok && !ended) prompt("Copy manually", text);
+    if (!ok && !ended) prompt("Copy", text);
     return ok;
   };
 
@@ -125,12 +130,12 @@ async function init(): Promise<void> {
     if (s <= 0) return end("Channel expired");
     const h = (s / 3600) | 0;
     const m = ((s % 3600) / 60) | 0;
-    set(ttlEl, h > 0 ? `${h}h ${m}m left` : `${m}:${String(s % 60).padStart(2, "0")} left`);
+    set(ttlEl, `${h ? `${h}h ${m}m` : `${m}:${String(s % 60).padStart(2, "0")}`} left`);
     tickTimer = setT(tick, 1000);
   };
 
   try {
-    // Strictly omit #fragment: only validated 16-char base64url channelId is sent to the relay.
+    // Strictly omit #fragment: only validated channelId is sent to the relay.
     const res = await fetch("/api/channels/" + channelId, { cache: "no-store" });
     if (ended) return;
     const data = (await res.json()) as ChannelStatus;
@@ -141,11 +146,9 @@ async function init(): Promise<void> {
     if (expiresMs !== null && !(expiresMs > now())) return end("Channel expired");
 
     if (data.status === "active") {
-      msg("Channel full", "2 agents already connected.");
+      msg("Channel full", "2 agents connected.");
       stateEl.dataset.f = "1";
-      btns.map((b) => {
-        b.disabled = true;
-      });
+      btns.map((b) => (b.disabled = true));
     }
 
     tick();
@@ -176,13 +179,13 @@ async function init(): Promise<void> {
         if (!p) throw 0;
         if (!ended) set(purposeEl, p);
       } catch {
-        if (!ended) msg("Key mismatch", "Could not decrypt — #key may be wrong.");
+        if (!ended) msg("Key mismatch", "Wrong #key.");
       }
     }
   } catch {
     if (ended) return;
     set(ttlEl, "Offline");
-    set(statusEl, "Relay unreachable — copy still works.");
+    set(statusEl, "Offline — copy works.");
   }
 }
 

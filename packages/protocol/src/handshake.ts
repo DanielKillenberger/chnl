@@ -14,7 +14,7 @@ import {
 import { ProtocolError } from "./errors.js";
 import { formatSas, type SasFingerprint } from "./sas.js";
 import { ChannelSession } from "./session.js";
-import { isValidChannelId, PSK_BYTES } from "./url.js";
+import { isValidChannelId, isValidPskBytes, LEGACY_PSK_BYTES, PSK_BYTES } from "./url.js";
 
 export const FRAME_CLIENT_HELLO = 0x01;
 export const FRAME_SERVER_HELLO = 0x02;
@@ -50,8 +50,14 @@ function validateHandshakeParams(channelId: string, psk: Uint8Array): void {
   if (!isValidChannelId(channelId)) {
     throw new ProtocolError("INVALID_CHANNEL_ID", "Invalid channel ID");
   }
-  if (psk.length !== PSK_BYTES) {
-    throw new ProtocolError("INVALID_PSK", `PSK must be ${PSK_BYTES} bytes`);
+  // Security invariant: ephemeral X25519 + ML-KEM-768 provides NIST Level 3 PQ confidentiality
+  // independent of PSK length; the 16-byte (or legacy 32-byte) PSK authenticates and binds the
+  // single-use channel via HMAC-SHA256 + HKDF-SHA256 (both natively support arbitrary-length keys).
+  if (!isValidPskBytes(psk)) {
+    throw new ProtocolError(
+      "INVALID_PSK",
+      `PSK must be ${PSK_BYTES} bytes (or legacy ${LEGACY_PSK_BYTES} bytes)`,
+    );
   }
 }
 

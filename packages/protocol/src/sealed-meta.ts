@@ -11,7 +11,7 @@ import {
   zeroBytes,
 } from "./encoding.js";
 import { ProtocolError } from "./errors.js";
-import { PSK_BYTES } from "./url.js";
+import { isValidPskBytes, LEGACY_PSK_BYTES, PSK_BYTES } from "./url.js";
 
 export const MAX_PURPOSE_BYTES = 512;
 export const MAX_SEALED_META_CHARS = 4200;
@@ -27,8 +27,11 @@ function deriveMetaKey(psk: Uint8Array): Uint8Array {
 }
 
 export function sealMeta(psk: Uint8Array, purpose: string): string {
-  if (psk.length !== PSK_BYTES) {
-    throw new ProtocolError("INVALID_PSK", `PSK must be ${PSK_BYTES} bytes`);
+  if (!isValidPskBytes(psk)) {
+    throw new ProtocolError(
+      "INVALID_PSK",
+      `PSK must be ${PSK_BYTES} bytes (or legacy ${LEGACY_PSK_BYTES} bytes)`,
+    );
   }
   const trimmed = purpose.trim();
   if (!trimmed) {
@@ -58,8 +61,11 @@ export function sealMeta(psk: Uint8Array, purpose: string): string {
 }
 
 export function unsealMeta(psk: Uint8Array, sealed: string): string {
-  if (psk.length !== PSK_BYTES) {
-    throw new ProtocolError("INVALID_PSK", `PSK must be ${PSK_BYTES} bytes`);
+  if (!isValidPskBytes(psk)) {
+    throw new ProtocolError(
+      "INVALID_PSK",
+      `PSK must be ${PSK_BYTES} bytes (or legacy ${LEGACY_PSK_BYTES} bytes)`,
+    );
   }
   if (!sealed || sealed.length > MAX_SEALED_META_CHARS) {
     throw new ProtocolError("INVALID_META", "Sealed metadata has invalid length");

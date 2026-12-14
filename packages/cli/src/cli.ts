@@ -22,7 +22,7 @@ Usage:
   chnl mcp [--relay <url>]
       Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_close)
 
-  chnl open [--purpose "<topic>"] [--ttl 30m] [--relay <url>] [--no-copy]
+  chnl open [--purpose "<topic>"] [--send "<msg>"] [--ttl 30m] [--relay <url>] [--no-copy]
       Open a channel interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
 
   chnl join <url> [--send "<msg>"] [--recv] [--timeout 60]
@@ -34,6 +34,38 @@ Usage:
   chnl install [--print] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
       Register agentchannel in installed agent harnesses (or --print config snippets)
 `;
+
+const VALUE_FLAGS = new Set([
+  "relay",
+  "purpose",
+  "send",
+  "ttl",
+  "timeout",
+  "socket",
+  "target",
+]);
+
+const KNOWN_FLAGS = new Set([
+  ...VALUE_FLAGS,
+  "print",
+  "no-copy",
+  "recv",
+  "help",
+  "version",
+]);
+
+function isRecognizedOptionToken(token: string): boolean {
+  if (token === "--" || token === "-h" || token === "-v") {
+    return true;
+  }
+  if (!token.startsWith("--")) {
+    return false;
+  }
+  const body = token.slice(2);
+  const eq = body.indexOf("=");
+  const name = eq === -1 ? body : body.slice(0, eq);
+  return KNOWN_FLAGS.has(name);
+}
 
 function parseFlags(args: string[]): { flags: Record<string, string | boolean>; positional: string[] } {
   const flags: Record<string, string | boolean> = {};
@@ -52,14 +84,18 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
-        if (
+        if (VALUE_FLAGS.has(key)) {
+          if (next === undefined || isRecognizedOptionToken(next)) {
+            throw new Error(
+              `Missing value for --${key} (use --${key}=<value> if the value matches a CLI option)`,
+            );
+          }
+          flags[key] = next;
+          i++;
+        } else if (
           next !== undefined &&
           !next.startsWith("-") &&
-          key !== "print" &&
-          key !== "no-copy" &&
-          key !== "recv" &&
-          key !== "help" &&
-          key !== "version"
+          !KNOWN_FLAGS.has(key)
         ) {
           flags[key] = next;
           i++;
@@ -119,6 +155,11 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     process.stdout.write(`peer> ${msg.text}\n`);
   });
 
+  // Drain any messages that arrived in the same read as handshake completion before the listener attached.
+  for (const msg of peer.drainUnread()) {
+    process.stdout.write(`peer> ${msg.text}\n`);
+  }
+
   const closedDone = new Promise<void>((resolve) => {
     peer.once("closed", ({ reason }: { reason?: string }) => {
       if (!closing) {
@@ -138,7 +179,9 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     }
     void peer.send(trimmed).then(
       (res) => {
-        if (!res.delivered) {
+        if (res.status === "queued_until_peer_joins") {
+          process.stderr.write(`  (queued #${res.queued_count} — will encrypt & send when peer joins)\n`);
+        } else if (!res.delivered) {
           process.stderr.write("  (sent — no ack yet)\n");
         }
       },
@@ -160,12 +203,14 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
 async function handleOpen(flags: Record<string, string | boolean>): Promise<void> {
   const relayUrl = resolveRelayUrl(typeof flags.relay === "string" ? flags.relay : undefined);
   const purpose = typeof flags.purpose === "string" ? flags.purpose : undefined;
+  const initialMessage = typeof flags.send === "string" ? flags.send : undefined;
   const ttlMinutes = typeof flags.ttl === "string" ? parseDurationMinutes(flags.ttl) : 30;
   const noCopy = flags["no-copy"] === true;
 
   const peer = await ChannelPeer.open({
     relayUrl,
     ...(purpose ? { purpose } : {}),
+    ...(initialMessage !== undefined ? { initialMessage } : {}),
     ttlMinutes,
   });
 
@@ -174,6 +219,9 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   process.stderr.write(`\nagentchannel open • ${peer.channelId}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${peer.purpose}\n`);
+  }
+  if (initialMessage !== undefined) {
+    process.stderr.write("Queued initial message (will send encrypted as soon as peer joins)\n");
   }
   process.stdout.write(`${peer.url}\n`);
   process.stderr.write(

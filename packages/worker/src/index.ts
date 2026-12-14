@@ -1,3 +1,8 @@
+import {
+  generateChannelId,
+  generateLegacyChannelId,
+  isValidChannelId,
+} from "@agentchannel/protocol/url";
 import favicon from "./ui/favicon.svg";
 import card from "./ui/og.png";
 import {
@@ -30,7 +35,6 @@ export interface Env {
   RATE_LIMIT_PER_MIN?: string;
 }
 
-const CHANNEL_ID_RE = /^[A-Za-z0-9_-]{16}$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const RATE_WINDOW_MS = 60_000;
 const DEFAULT_RATE_LIMIT = 30;
@@ -228,16 +232,6 @@ const JSON_HEADERS: Record<string, string> = {
 
 const rateLimiter = new FixedWindowRateLimiter();
 
-function generateChannelId(): string {
-  const bytes = new Uint8Array(12);
-  crypto.getRandomValues(bytes);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
 function getClientIp(request: Request): string {
   return (
     request.headers.get("cf-connecting-ip") ??
@@ -274,7 +268,7 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     );
   }
 
-  let body: { ttl_seconds?: unknown; sealed_meta?: unknown } = {};
+  let body: { ttl_seconds?: unknown; sealed_meta?: unknown; id_format?: unknown } = {};
   const contentLength = request.headers.get("content-length");
   if (contentLength !== "0") {
     const raw = await request.text();
@@ -320,9 +314,17 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     sealedMeta = body.sealed_meta;
   }
 
-  // Try up to 3 fresh 96-bit IDs in the astronomically unlikely event of a collision.
+  let idFormat: "legacy" | "friendly" = "legacy";
+  if (body.id_format !== undefined) {
+    if (body.id_format !== "legacy" && body.id_format !== "friendly") {
+      return jsonResponse({ error: 'Invalid id_format (expected "friendly" or "legacy")' }, 400);
+    }
+    idFormat = body.id_format;
+  }
+
+  // Try up to 3 fresh channel IDs in case of a 409 collision.
   for (let attempt = 0; attempt < 3; attempt++) {
-    const channelId = generateChannelId();
+    const channelId = idFormat === "friendly" ? generateChannelId() : generateLegacyChannelId();
     const stub = getRoomStub(env, channelId);
     const res = await stub.fetch("https://channel/init", {
       method: "POST",
@@ -352,7 +354,7 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     );
   }
 
-  return jsonResponse({ error: "Failed to allocate channel" }, 503);
+  return jsonResponse({ error: "Channel ID collision, please retry" }, 409);
 }
 
 export default {
@@ -411,7 +413,7 @@ export default {
     const apiMatch = /^\/api\/channels\/([^/]+)$/.exec(pathname);
     if (apiMatch && request.method === "GET") {
       const channelId = apiMatch[1]!;
-      if (!CHANNEL_ID_RE.test(channelId)) {
+      if (!isValidChannelId(channelId)) {
         return jsonResponse({ status: "closed", error: "Invalid channel ID" }, 404);
       }
       const stub = getRoomStub(env, channelId);
@@ -425,7 +427,7 @@ export default {
     const wsMatch = /^\/ws\/([^/]+)$/.exec(pathname);
     if (wsMatch && request.method === "GET") {
       const channelId = wsMatch[1]!;
-      if (!CHANNEL_ID_RE.test(channelId)) {
+      if (!isValidChannelId(channelId)) {
         return jsonResponse({ error: "Invalid channel ID" }, 404);
       }
       const stub = getRoomStub(env, channelId);
@@ -437,8 +439,12 @@ export default {
       );
     }
 
-    const inviteMatch = /^\/([A-Za-z0-9_-]{16})$/.exec(pathname);
-    if (inviteMatch && (request.method === "GET" || request.method === "HEAD")) {
+    const inviteMatch = /^\/([^/]+)$/.exec(pathname);
+    if (
+      inviteMatch &&
+      isValidChannelId(inviteMatch[1]!) &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
       const channelId = inviteMatch[1]!;
       const textType = negotiateTextMediaType(request.headers.get("accept"));
       if (textType) {
