@@ -6,10 +6,11 @@ Measured on local Node.js v22 over 2,000 typical developer debugging messages (w
 
 | Metric | Measured | Target |
 | --- | --- | --- |
-| Typical message p50 | `0.0036 ms` | `< 1.0 ms` |
-| Typical message p95 | `0.0056 ms` | `< 1.0 ms` |
-| Typical message p99 | `0.0141 ms` | `< 1.0 ms` |
-| Adversarial 120 KiB PEM input | `2.40 ms` | `< 50 ms` (ReDoS-proof) |
+| Typical message p50 | `0.0037 ms` | `< 1.0 ms` |
+| Typical message p95 | `0.0057 ms` | `< 1.0 ms` |
+| Typical message p99 | `0.0119 ms` | `< 1.0 ms` |
+| Adversarial 112 KiB repeated unterminated PEM headers | `1.68 ms` | `< 40 ms` (linear O(N)) |
+| Adversarial 120 KiB PEM body | `2.40 ms` | `< 50 ms` (ReDoS-proof) |
 
 ## Live Browser Visual & Interactive QA (MergeFoundry Session Browser)
 

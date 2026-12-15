@@ -841,6 +841,20 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       }),
     );
     expect(recvB3.messages[0]?.text).toBe(`Allow once ${secretKey}`);
+
+    // S1 regression: after Allow Once, Watch HTTP live SSE AND reconnect replay NEVER expose the raw secret!
+    const liveOutAfterAllow = await sseA.nextEvent((e) => e.type === "message_out" && typeof e.text === "string" && e.text.includes("Allow once"));
+    expect(JSON.stringify(liveOutAfterAllow)).not.toContain(secretKey);
+    expect(liveOutAfterAllow.text).toBe("Allow once [REDACTED:anthropic-api-key]");
+
+    const sseAReconnect = await openSseStream(parseOrigin(openA.watch_url), parseToken(openA.watch_url));
+    cleanups.push(async () => sseAReconnect.close());
+    await sseAReconnect.nextEvent((e) => e.type === "snapshot");
+    const replayedOut = await sseAReconnect.nextEvent(
+      (e) => e.type === "message_out" && typeof e.text === "string" && e.text.includes("Allow once"),
+    );
+    expect(JSON.stringify(replayedOut)).not.toContain(secretKey);
+    expect(replayedOut.text).toBe("Allow once [REDACTED:anthropic-api-key]");
   });
 
   it("enforces strict mode on both outbound and inbound (including channel_join initial_message), live guard toggle, and custom GuardEvaluator hook", async () => {
@@ -923,22 +937,22 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     expect(joinB.messages).toEqual([]);
     expect(joinB.pending_approvals).toBe(1);
 
-    // Connect Watch UI SSE for B -> snapshot includes the pending inbound approval
+      // Connect Watch UI SSE for B -> pending inbound approval streams individually right after snapshot
     const sseB = await openSseStream(parseOrigin(joinB.watch_url), parseToken(joinB.watch_url));
     cleanups.push(async () => sseB.close());
     const snapB = await sseB.nextEvent((e) => e.type === "snapshot");
     expect(snapB.guard).toBe("strict");
-    const pendingList = snapB.pending_approvals as Array<{ id: string; direction: string; preview: string }>;
-    expect(pendingList.length).toBe(1);
-    expect(pendingList[0]?.direction).toBe("in");
-    expect(pendingList[0]?.preview).toBe("Opening context from A");
+    const catchupPending = await sseB.nextEvent((e) => e.type === "approval_pending");
+    const pendingItem = catchupPending.approval as { id: string; direction: string; preview: string };
+    expect(pendingItem.direction).toBe("in");
+    expect(pendingItem.preview).toBe("Opening context from A");
 
     // B calls channel_recv -> waits until human approves in Watch UI
     const recvBPromise = clientB.callTool({
       name: "channel_recv",
       arguments: { channel_id: openA.channel_id, timeout_seconds: 5 },
     });
-    await fetch(`${parseOrigin(joinB.watch_url)}/approvals/${pendingList[0]!.id}`, {
+    await fetch(`${parseOrigin(joinB.watch_url)}/approvals/${pendingItem.id}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${parseToken(joinB.watch_url)}`,
@@ -1119,5 +1133,201 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       }),
     );
     expect(recvA.messages.map((m) => m.text)).toEqual(["Key: [REDACTED:stripe-secret-key]"]);
+  });
+
+  it("covers Round 1 security regressions: URI capture indices, Redis/Bearer-tab/Basic/AIza-/quoted/long/oversized DLP, O(N) PEM, Watch catchup backpressure, non-ASCII joiners, strict->standard switch, and evaluator block", async () => {
+    // S3: repeated password in DB path redacts ONLY the password
+    const dupUri = "postgres://u:Aq7n3gxRt9Zvb5@localhost/Aq7n3gxRt9Zvb5";
+    expect(redactSecrets(dupUri).text).toBe("postgres://u:[REDACTED:credential-uri]@localhost/Aq7n3gxRt9Zvb5");
+
+    // S4: password-only Redis URI, tab Bearer, short Basic, AIza ending in '-', quoted passwords with spaces/brackets
+    expect(redactSecrets("redis://:aK73gDpWt2Yv@db:6379/0").text).toBe(
+      "redis://:[REDACTED:credential-uri]@db:6379/0",
+    );
+    expect(scanSecrets("Authorization: Bearer\topaque_9aK3mP7xQ2vR8nL4wB6yF1zH").detected).toBe(true);
+    expect(scanSecrets("Authorization: Basic dTpROG0hcg==").detected).toBe(true);
+    expect(scanSecrets("AIzaSyB9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3-").detected).toBe(true);
+    expect(redactSecrets('PASSWORD="Qn9@7[5bEVx#HfGrT4"').text).toBe('PASSWORD="[REDACTED:env-secret]"');
+    expect(redactSecrets('PASSWORD="Aq7n3g xRt9Zvb5"').text).toBe('PASSWORD="[REDACTED:env-secret]"');
+
+    // S5: 330-char high-entropy assignment and 18 KiB PEM body redact completely with zero tail leak
+    const longSecret = Array.from({ length: 330 }, (_, i) =>
+      "aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zZ"[i % 38]!,
+    ).join("");
+    const longRed = redactSecrets(`TOKEN=${longSecret}`);
+    expect(longRed.text).toBe("TOKEN=[REDACTED:env-secret]");
+    expect(longRed.text).not.toContain(longSecret.slice(-16));
+
+    const bigPem = `-----BEGIN RSA PRIVATE KEY-----\n${"k9M2pQ7xR4vT8nL1wB6yF3zH5cJ0sW+/\n".repeat(600)}-----END RSA PRIVATE KEY-----`;
+    const pemRed = redactSecrets(`prefix ${bigPem} suffix`);
+    expect(pemRed.text).toBe("prefix [REDACTED:private-key] suffix");
+
+    // S7: > MAX_DLP_SCAN_CHARS never appends unscanned suffix verbatim
+    const oversized = `${"x".repeat(263_000)} sk-ant-api03-9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3mX7kN2qR8vT5wB1yF4zH6cJ0sW9a2f`;
+    const overScan = scanSecrets(oversized);
+    expect(overScan.detected).toBe(true);
+    expect(overScan.redacted_preview).toContain("[REDACTED:oversized-unscanned]");
+    expect(overScan.redacted_preview).not.toContain("sk-ant-api03-");
+
+    // S8: O(N) on repeated unterminated PEM headers (112 KiB) and 6,800 assignments
+    const repPem = "-----BEGIN PRIVATE KEY-----\n".repeat(4000);
+    const tPem = performance.now();
+    scanSecrets(repPem);
+    expect(performance.now() - tPem).toBeLessThan(40);
+
+    const manyEnv = "TOKEN=9aK3mP7xQ2vR8n\n".repeat(6000);
+    const tEnv = performance.now();
+    scanSecrets(manyEnv);
+    expect(performance.now() - tEnv).toBeLessThan(150);
+
+    // S7/S13/S14: non-ASCII deceptive joiners stripped while Arabic/emoji preserved
+    const nonAsciiJoiner = sanitizeInboundText("é\u200Dé\u200Cé é\u200Dñ 中\u200C文 \n\u200D\n");
+    expect(nonAsciiJoiner.text).toBe("ééé éñ 中文 \n\n");
+    expect(nonAsciiJoiner.sanitized_hidden_chars).toBe(5);
+    const legitEmoji = sanitizeInboundText("👨‍👩‍👧‍👦 👩‍💻");
+    expect(legitEmoji.sanitized_hidden_chars).toBe(0);
+
+    // S6/S9: 9 pending 120 KiB inbound approvals stream individually without disconnecting Watch SSE
+    const bigWatch = new WatchHttpServer({ onCloseChannel: () => {} });
+    cleanups.push(() => bigWatch.stop());
+    const bigUrl = await bigWatch.registerChannel({
+      channelId: "amber-lynx-4k9",
+      status: "connected",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      guard: "strict",
+    });
+    const bigBody = "a".repeat(120_000);
+    for (let i = 0; i < 9; i++) {
+      expect(
+        bigWatch.enqueueApproval("amber-lynx-4k9", {
+          direction: "in",
+          preview: `${i}:${bigBody}`,
+          reason: "strict_approval_required",
+        }),
+      ).toBeTruthy();
+    }
+    const bigSse = await openSseStream(parseOrigin(bigUrl), parseToken(bigUrl));
+    cleanups.push(async () => bigSse.close());
+    const bigSnap = await bigSse.nextEvent((e) => e.type === "snapshot");
+    expect(bigSnap.type).toBe("snapshot");
+    for (let i = 0; i < 9; i++) {
+      const ev = await bigSse.nextEvent((e) => e.type === "approval_pending", 5_000);
+      expect((ev.approval as { preview: string }).preview.startsWith(`${i}:`)).toBe(true);
+    }
+
+    // S2: standalone CLI `chnl open --guard strict` (without --send) fails closed immediately
+    const binPath = resolve(import.meta.dirname, "../dist/bin.js");
+    let openStrictFailed = false;
+    try {
+      await execFileAsync(process.execPath, [binPath, "open", "--guard", "strict", "--no-copy"]);
+    } catch (err) {
+      openStrictFailed = true;
+      const e = err as { code?: number; stdout?: string };
+      expect(e.code).toBe(1);
+      expect(JSON.parse(e.stdout ?? "{}").reason).toBe("strict_watch_unavailable");
+    }
+    expect(openStrictFailed).toBe(true);
+
+    // S9 + S12: switching strict -> standard with an unresolved hold does NOT stall new standard messages,
+    // AND custom GuardEvaluator returning block on standard inbound blocks MCP + Watch delivery.
+    const relay = await createLocalMockRelay();
+    cleanups.push(() => relay.close());
+
+    const blockingEvaluator: GuardEvaluator = {
+      name: "block-keyword-in-standard",
+      evaluate(input) {
+        if (input.direction === "inbound" && input.text.includes("FORBIDDEN_KEYWORD")) {
+          return {
+            action: "block",
+            reason: "custom_policy_block",
+            text: input.text,
+            findings: [],
+            evaluator: "block-keyword-in-standard",
+          };
+        }
+        return import("../src/guard.js").then(({ defaultGuardEvaluator }) =>
+          defaultGuardEvaluator.evaluate(input),
+        );
+      },
+    };
+
+    const rtA = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: true,
+    });
+    const rtB = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: true,
+      guardEvaluator: blockingEvaluator,
+    });
+    cleanups.push(() => rtA.shutdown(), () => rtB.shutdown());
+
+    const [cTA, sTA] = InMemoryTransport.createLinkedPair();
+    const [cTB, sTB] = InMemoryTransport.createLinkedPair();
+    const clientA = new Client({ name: "a", version: "1.0.0" });
+    const clientB = new Client({ name: "b", version: "1.0.0" });
+    await Promise.all([rtA.start(sTA), rtB.start(sTB), clientA.connect(cTA), clientB.connect(cTB)]);
+    cleanups.push(() => clientA.close(), () => clientB.close());
+
+    const openA = parseToolJson<{ channel_id: string; url: string }>(
+      await clientA.callTool({ name: "channel_open", arguments: {} }),
+    );
+    const joinB = parseToolJson<{ watch_url: string }>(
+      await clientB.callTool({ name: "channel_join", arguments: { url: openA.url, guard: "strict", initial_wait_ms: 50 } }),
+    );
+
+    // Send 1 message while B is strict -> held unresolved
+    await clientA.callTool({ name: "channel_send", arguments: { channel_id: openA.channel_id, message: "Held strict msg" } });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(rtB.getWatchHttpServer()?.getPendingApprovalCount(openA.channel_id)).toBe(1);
+
+    // Switch B live from strict -> standard while old approval remains pending
+    const sw = await fetch(`${parseOrigin(joinB.watch_url)}/guard`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${parseToken(joinB.watch_url)}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "standard" }),
+    });
+    expect(sw.status).toBe(200);
+
+    // Send a new clean message under standard -> must drain immediately without stalling on the old strict hold!
+    await clientA.callTool({ name: "channel_send", arguments: { channel_id: openA.channel_id, message: "Fresh standard msg" } });
+    const recvBStd = parseToolJson<{ messages: Array<{ text: string }>; pending_approvals: number }>(
+      await clientB.callTool({ name: "channel_recv", arguments: { channel_id: openA.channel_id, timeout_seconds: 2 } }),
+    );
+    expect(recvBStd.messages.map((m) => m.text)).toEqual(["Fresh standard msg"]);
+    expect(recvBStd.pending_approvals).toBe(1);
+
+    // S12: custom evaluator returning block on standard inbound prevents delivery to MCP and Watch UI
+    await clientA.callTool({
+      name: "channel_send",
+      arguments: { channel_id: openA.channel_id, message: "Contains FORBIDDEN_KEYWORD payload" },
+    });
+    const recvBBlocked = parseToolJson<{ messages: unknown[]; timed_out: boolean }>(
+      await clientB.callTool({ name: "channel_recv", arguments: { channel_id: openA.channel_id, timeout_seconds: 0.4 } }),
+    );
+    expect(recvBBlocked.messages).toEqual([]);
+    // Watch UI replay must NOT contain the blocked message
+    expect(rtB.getWatchHttpServer()?.getCachedMessageCount(openA.channel_id)).toBe(1); // only "Fresh standard msg"
+
+    // S10/S11: return_on_peer_join on connected joiner must NOT emit peer_joined
+    const joinerRecv = parseToolJson<{ event?: string; timed_out: boolean }>(
+      await clientB.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: openA.channel_id, timeout_seconds: 0.1, return_on_peer_join: true },
+      }),
+    );
+    expect(joinerRecv.event).toBeUndefined();
+    expect(joinerRecv.timed_out).toBe(true);
+
+    // S7: channel_send rejects > 128 KiB message before guard evaluation
+    const tooLargeRes = await clientA.callTool({
+      name: "channel_send",
+      arguments: { channel_id: openA.channel_id, message: "a".repeat(131_073) },
+    });
+    expect(tooLargeRes.isError).toBe(true);
   });
 });

@@ -5,7 +5,8 @@ export type DlpCategory =
   | "credential_uri"
   | "auth_header"
   | "jwt"
-  | "env_secret";
+  | "env_secret"
+  | "oversized";
 
 export interface DlpFinding {
   readonly rule_id: string;
@@ -24,10 +25,12 @@ export interface DlpScanResult {
 
 /**
  * Maximum character span scanned per message.
- * Valid chnl.dev messages are capped at 128 KiB (131,072 bytes), so 262,144 chars
- * covers 100% of valid messages while keeping worst-case runtime strictly bounded.
+ * Valid chnl.dev messages are capped at 128 KiB (131,072 UTF-8 bytes), so 262,144 chars
+ * covers 100% of valid messages; any tail past this cap is explicitly flagged and redacted
+ * rather than returned unscanned.
  */
 export const MAX_DLP_SCAN_CHARS = 262_144;
+const MAX_PEM_BLOCK_CHARS = 131_072;
 
 const BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -192,7 +195,6 @@ export function isPlaceholderSecret(raw: string): boolean {
   if (trimmed.length === 0) return true;
   if (TEMPLATE_VAR_RE.test(trimmed)) return true;
   if (REPEATED_CHAR_RE.test(trimmed)) return true;
-  // Masked strings like **** or ....
   if (/^[*•.xX_-]+$/.test(trimmed)) return true;
   const lower = trimmed.toLowerCase();
   if (PLACEHOLDER_EXACT.has(lower)) return true;
@@ -254,6 +256,9 @@ function isValidDiscordSnowflakeSegment(seg1: string): boolean {
  * Reveals at most a short recognizable prefix + final 4 characters (never more than 25% of total length).
  */
 export function maskSecret(raw: string, category?: DlpCategory): string {
+  if (category === "oversized") {
+    return "[OVERSIZED-UNSCANNED]";
+  }
   if (category === "private_key") {
     const firstLineEnd = raw.indexOf("\n");
     const header = (firstLineEnd === -1 ? raw.slice(0, 48) : raw.slice(0, firstLineEnd)).trim();
@@ -268,7 +273,6 @@ export function maskSecret(raw: string, category?: DlpCategory): string {
     return "****";
   }
 
-  // Known safe prefixes to show for operator recognition
   const knownPrefixes = [
     "github_pat_",
     "sk-ant-",
@@ -318,8 +322,8 @@ export function maskSecret(raw: string, category?: DlpCategory): string {
     return `${prefix}...${suffix}`;
   }
 
-  if (len < 20) {
-    return `****...${suffix}`;
+  if (category === "credential_uri" || len < 20) {
+    return len < 16 ? "****" : `****...${suffix}`;
   }
   const headLen = Math.min(4, Math.floor(len * 0.15));
   return `${raw.slice(0, headLen)}...${suffix}`;
@@ -348,6 +352,11 @@ const PEM_TYPES = new Set([
 
 function scanPrivateKeyBlocks(text: string, out: CandidateMatch[]): void {
   const marker = "-----BEGIN ";
+  // Track key types whose closing footer does not exist anywhere further in `text`
+  // so repeated unmatched headers never rescan the tail (guarantees strict O(N) runtime).
+  const missingEndTypes = new Set<string>();
+  const lastEndSearch = new Map<string, number>();
+
   let idx = text.indexOf(marker);
   while (idx !== -1) {
     const headerEnd = text.indexOf("-----", idx + marker.length);
@@ -362,9 +371,23 @@ function scanPrivateKeyBlocks(text: string, out: CandidateMatch[]): void {
     }
     const bodyStart = headerEnd + 5;
     const endMarker = `-----END ${keyType}-----`;
-    const searchLimit = Math.min(text.length, bodyStart + 16_384);
-    const endIdx = text.indexOf(endMarker, bodyStart);
-    if (endIdx !== -1 && endIdx <= searchLimit) {
+
+    let endIdx = -1;
+    if (!missingEndTypes.has(keyType)) {
+      const cached = lastEndSearch.get(keyType);
+      if (cached !== undefined && cached >= bodyStart) {
+        endIdx = cached;
+      } else {
+        endIdx = text.indexOf(endMarker, bodyStart);
+        if (endIdx === -1) {
+          missingEndTypes.add(keyType);
+        } else {
+          lastEndSearch.set(keyType, endIdx);
+        }
+      }
+    }
+
+    if (endIdx !== -1 && endIdx - bodyStart <= MAX_PEM_BLOCK_CHARS) {
       const end = endIdx + endMarker.length;
       const body = text.slice(bodyStart, endIdx).replace(/\s+/g, "");
       if (body.length >= 16 && !isPlaceholderSecret(body)) {
@@ -382,24 +405,51 @@ function scanPrivateKeyBlocks(text: string, out: CandidateMatch[]): void {
       continue;
     }
 
-    // Truncated PEM private key (header + at least 24 base64/key chars on following lines)
-    const slice = text.slice(bodyStart, Math.min(text.length, bodyStart + 4096));
-    const truncatedMatch = /^[ \t]*\r?\n([A-Za-z0-9+/=\r\n]{24,4096})/.exec(slice);
-    if (truncatedMatch) {
-      const end = bodyStart + truncatedMatch[0].length;
-      const bodyClean = truncatedMatch[1]!.replace(/\s+/g, "");
-      if (bodyClean.length >= 24 && !isPlaceholderSecret(bodyClean) && shannonEntropy(bodyClean) >= 3.0) {
-        out.push({
-          rule_id: "private-key",
-          category: "private_key",
-          label: "Private Key Block",
-          priority: 100,
-          start: idx,
-          end,
-          raw: text.slice(idx, end),
-        });
-        idx = text.indexOf(marker, end);
-        continue;
+    // Truncated PEM private key: linearly scan following base64/PEM body lines up to MAX_PEM_BLOCK_CHARS
+    let cursor = bodyStart;
+    while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) {
+      cursor++;
+    }
+    if (cursor < text.length && (text.charCodeAt(cursor) === 10 || text.charCodeAt(cursor) === 13)) {
+      if (text.charCodeAt(cursor) === 13 && text.charCodeAt(cursor + 1) === 10) cursor += 2;
+      else cursor++;
+      const pemBodyStart = cursor;
+      const limit = Math.min(text.length, pemBodyStart + MAX_PEM_BLOCK_CHARS);
+      let b64Count = 0;
+      while (cursor < limit) {
+        const ch = text.charCodeAt(cursor);
+        const isB64 =
+          (ch >= 65 && ch <= 90) ||
+          (ch >= 97 && ch <= 122) ||
+          (ch >= 48 && ch <= 57) ||
+          ch === 43 ||
+          ch === 47 ||
+          ch === 61;
+        if (isB64) {
+          b64Count++;
+          cursor++;
+        } else if (ch === 10 || ch === 13) {
+          cursor++;
+        } else {
+          break;
+        }
+      }
+      if (b64Count >= 24) {
+        const rawBlock = text.slice(idx, cursor);
+        const bodyClean = text.slice(pemBodyStart, cursor).replace(/\s+/g, "");
+        if (!isPlaceholderSecret(bodyClean) && shannonEntropy(bodyClean) >= 3.0) {
+          out.push({
+            rule_id: "private-key",
+            category: "private_key",
+            label: "Private Key Block",
+            priority: 100,
+            start: idx,
+            end: cursor,
+            raw: rawBlock,
+          });
+          idx = text.indexOf(marker, cursor);
+          continue;
+        }
       }
     }
 
@@ -418,6 +468,7 @@ interface RegexRule {
   readonly validate?: (matched: string, fullMatch: RegExpExecArray, text: string) => boolean;
 }
 
+// All rules use `/d` (hasIndices) for exact capture-group byte/char offsets (never `lastIndexOf`).
 const REGEX_RULES: readonly RegexRule[] = [
   {
     rule_id: "aws-access-key-id",
@@ -425,7 +476,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "AWS Access Key ID",
     priority: 95,
     keywords: ["akia", "asia"],
-    regex: /\b((?:AKIA|ASIA)[A-Z0-9]{16})\b/g,
+    regex: /(?<![A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})(?![A-Za-z0-9])/dg,
     group: 1,
     validate: (m) => m !== "AKIAIOSFODNN7EXAMPLE" && !isPlaceholderSecret(m) && shannonEntropy(m.slice(4)) >= 2.5,
   },
@@ -435,7 +486,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "GitHub Token",
     priority: 96,
     keywords: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
-    regex: /\b(gh[pousr]_[0-9A-Za-z]{36})\b/g,
+    regex: /(?<![A-Za-z0-9_])(gh[pousr]_[0-9A-Za-z]{36})(?![A-Za-z0-9_])/dg,
     group: 1,
     validate: (m) => verifyGithubTokenChecksum(m),
   },
@@ -445,7 +496,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "GitHub Fine-Grained PAT",
     priority: 96,
     keywords: ["github_pat_"],
-    regex: /\b(github_pat_[0-9A-Za-z]{22}_[0-9A-Za-z]{59})\b/g,
+    regex: /(?<![A-Za-z0-9_])(github_pat_[0-9A-Za-z]{22}_[0-9A-Za-z]{59})(?![A-Za-z0-9_])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice("github_pat_".length)) >= 3.4,
   },
@@ -455,7 +506,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Anthropic API Key",
     priority: 96,
     keywords: ["sk-ant-"],
-    regex: /\b(sk-ant-[A-Za-z0-9_-]{32,160})\b/g,
+    regex: /(?<![A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{32,200})(?![A-Za-z0-9_-])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice("sk-ant-".length)) >= 3.2,
   },
@@ -465,7 +516,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "OpenAI API Key",
     priority: 95,
     keywords: ["sk-proj-", "sk-svcacct-", "sk-admin-", "t3blbkfj", "sk-"],
-    regex: /\b(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,220}|[A-Za-z0-9]{16,32}T3BlbkFJ[A-Za-z0-9]{16,32}|[A-Za-z0-9]{48}))\b/g,
+    regex: /(?<![A-Za-z0-9_-])(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,240}|[A-Za-z0-9]{16,32}T3BlbkFJ[A-Za-z0-9]{16,32}|[A-Za-z0-9]{48}))(?![A-Za-z0-9_-])/dg,
     group: 1,
     validate: (m) => {
       if (m.startsWith("sk-ant-")) return false;
@@ -487,7 +538,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Stripe Secret Key",
     priority: 96,
     keywords: ["sk_live_", "rk_live_", "whsec_"],
-    regex: /\b((?:sk_live_|rk_live_)[A-Za-z0-9]{16,99}|whsec_[A-Za-z0-9]{24,99})\b/g,
+    regex: /(?<![A-Za-z0-9_])((?:sk_live_|rk_live_)[A-Za-z0-9]{16,99}|whsec_[A-Za-z0-9]{24,99})(?![A-Za-z0-9_])/dg,
     group: 1,
     validate: (m) => {
       const idx = m.lastIndexOf("_");
@@ -501,7 +552,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Google / GCP API Key",
     priority: 95,
     keywords: ["aiza"],
-    regex: /\b(AIza[0-9A-Za-z_-]{35})\b/g,
+    regex: /(?<![A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(4)) >= 3.2,
   },
@@ -511,7 +562,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Slack Token",
     priority: 95,
     keywords: ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-", "xapp-"],
-    regex: /\b(xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,100}|xapp-\d-[A-Z0-9]{6,20}-\d{10,16}-[0-9a-fA-F]{32,64})\b/g,
+    regex: /(?<![A-Za-z0-9_-])(xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,120}|xapp-\d-[A-Z0-9]{6,20}-\d{10,16}-[0-9a-fA-F]{32,64})(?![A-Za-z0-9_-])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(5)) >= 2.8,
   },
@@ -521,7 +572,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "npm Access Token",
     priority: 95,
     keywords: ["npm_"],
-    regex: /\b(npm_[A-Za-z0-9]{36})\b/g,
+    regex: /(?<![A-Za-z0-9_])(npm_[A-Za-z0-9]{36})(?![A-Za-z0-9_])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(4)) >= 3.0,
   },
@@ -531,7 +582,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Linear API Key",
     priority: 95,
     keywords: ["lin_api_"],
-    regex: /\b(lin_api_[A-Za-z0-9]{40})\b/g,
+    regex: /(?<![A-Za-z0-9_])(lin_api_[A-Za-z0-9]{40})(?![A-Za-z0-9_])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(8)) >= 3.0,
   },
@@ -541,7 +592,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Twilio API Key",
     priority: 92,
     keywords: ["sk"],
-    regex: /\b(SK[0-9a-f]{32})\b/g,
+    regex: /(?<![A-Za-z0-9])(SK[0-9a-f]{32})(?![A-Za-z0-9])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(2)) >= 2.8,
   },
@@ -551,7 +602,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "SendGrid API Key",
     priority: 95,
     keywords: ["sg."],
-    regex: /\b(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})\b/g,
+    regex: /(?<![A-Za-z0-9_.-])(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(3)) >= 3.2,
   },
@@ -561,7 +612,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "HuggingFace Access Token",
     priority: 95,
     keywords: ["hf_"],
-    regex: /\b(hf_[A-Za-z]{34})\b/g,
+    regex: /(?<![A-Za-z0-9_])(hf_[A-Za-z]{34})(?![A-Za-z0-9_])/dg,
     group: 1,
     validate: (m) => !isPlaceholderSecret(m) && shannonEntropy(m.slice(3)) >= 3.0,
   },
@@ -571,7 +622,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Discord Bot Token",
     priority: 95,
     keywords: ["."],
-    regex: /\b([MN][A-Za-z0-9_-]{23,27})\.([A-Za-z0-9_-]{6})\.([A-Za-z0-9_-]{27,40})\b/g,
+    regex: /(?<![A-Za-z0-9_-])([MN][A-Za-z0-9_-]{23,27})\.([A-Za-z0-9_-]{6})\.([A-Za-z0-9_-]{27,40})(?![A-Za-z0-9_-])/dg,
     group: 0,
     validate: (m, full) => {
       if (isPlaceholderSecret(m)) return false;
@@ -586,7 +637,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Telegram Bot Token",
     priority: 95,
     keywords: [":aa"],
-    regex: /\b(\d{8,11}:AA[A-Za-z0-9_-]{33})\b/g,
+    regex: /(?<![A-Za-z0-9_-])(\d{8,11}:AA[A-Za-z0-9_-]{33})(?![A-Za-z0-9_-])/dg,
     group: 1,
     validate: (m) => {
       const colon = m.indexOf(":");
@@ -600,11 +651,11 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "Credentialed Connection URI",
     priority: 92,
     keywords: ["://"],
-    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^/\s:@"'`<>]{1,64}:([^/\s@"'`<>]{4,256})@[^\s"'`<>]{1,256}/gi,
+    // Allow empty username (e.g. redis://:password@host:6379/0) and use `/d` exact group indices
+    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^/\s:@"'`<>]{0,64}:([^/\s@"'`<>]{4,512})@[^\s"'`<>]{1,256}/dgi,
     group: 1,
     validate: (pass) => {
       if (isPlaceholderSecret(pass)) return false;
-      // Ignore pure short dictionary words / ports
       if (pass.length < 6 && /^[a-z0-9]+$/i.test(pass)) return false;
       return shannonEntropy(pass) >= 2.2;
     },
@@ -615,7 +666,7 @@ const REGEX_RULES: readonly RegexRule[] = [
     label: "JSON Web Token (JWT)",
     priority: 88,
     keywords: ["eyj"],
-    regex: /\b(eyJ[A-Za-z0-9_-]{8,512})\.(eyJ[A-Za-z0-9_-]{8,2048})\.([A-Za-z0-9_-]{16,512})\b/g,
+    regex: /(?<![A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,512})\.(eyJ[A-Za-z0-9_-]{8,2048})\.([A-Za-z0-9_-]{16,512})(?![A-Za-z0-9_-])/dg,
     group: 0,
     validate: (m, full) => {
       if (isPlaceholderSecret(m)) return false;
@@ -627,8 +678,8 @@ const REGEX_RULES: readonly RegexRule[] = [
     category: "auth_header",
     label: "Authorization Bearer Token",
     priority: 82,
-    keywords: ["bearer "],
-    regex: /\bBearer[ \t]+([A-Za-z0-9._~+/=-]{18,2048})\b/gi,
+    keywords: ["bearer"],
+    regex: /\bBearer[ \t]+([A-Za-z0-9._~+/=-]{18,4096})(?![A-Za-z0-9._~+/=-])/dgi,
     group: 1,
     validate: (token) => {
       if (isPlaceholderSecret(token)) return false;
@@ -641,8 +692,8 @@ const REGEX_RULES: readonly RegexRule[] = [
     category: "auth_header",
     label: "Authorization Basic Credential",
     priority: 82,
-    keywords: ["basic "],
-    regex: /\bAuthorization[ \t]*:[ \t]*Basic[ \t]+([A-Za-z0-9+/]{12,512}={0,2})\b/gi,
+    keywords: ["basic"],
+    regex: /\bAuthorization[ \t]*:[ \t]*Basic[ \t]+([A-Za-z0-9+/]{8,1024}={0,2})(?![A-Za-z0-9+/=])/dgi,
     group: 1,
     validate: (b64) => {
       if (isPlaceholderSecret(b64)) return false;
@@ -659,17 +710,17 @@ const REGEX_RULES: readonly RegexRule[] = [
   },
 ];
 
-// Contextual AWS Secret Access Key (40 chars) & Cloudflare API Token (37-45 chars)
+// Contextual AWS Secret Access Key (40 chars), Cloudflare API Token (37-45 chars), Twilio Auth Token
 const AWS_SECRET_LINE_RE =
-  /(?:aws[_-]?secret(?:[_-]?access)?[_-]?key|secretaccesskey)["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9/+=]{40})["']?/gi;
+  /(?:aws[_-]?secret(?:[_-]?access)?[_-]?key|secretaccesskey)["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])["']?/dgi;
 const CLOUDFLARE_TOKEN_LINE_RE =
-  /(?:cloudflare[_-]?(?:api[_-]?)?(?:token|key)|cf[_-]?(?:api[_-]?)?(?:token|key)|wrangler[_-]?api[_-]?token)["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9_-]{37,45})["']?/gi;
+  /(?:cloudflare[_-]?(?:api[_-]?)?(?:token|key)|cf[_-]?(?:api[_-]?)?(?:token|key)|wrangler[_-]?api[_-]?token)["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9_-]{37,45})(?![A-Za-z0-9_-])["']?/dgi;
 const TWILIO_AUTH_LINE_RE =
-  /(?:twilio[_-]?auth[_-]?token)["']?[ \t]*[:=][ \t]*["']?([0-9a-fA-F]{32})["']?/gi;
+  /(?:twilio[_-]?auth[_-]?token)["']?[ \t]*[:=][ \t]*["']?([0-9a-fA-F]{32})(?![0-9a-fA-F])["']?/dgi;
 
-// Generic .env / JSON / YAML secret assignment on a single line (linear, no nested quantifiers)
-const ENV_ASSIGNMENT_RE =
-  /(?:^|[\s,{])(?:export[ \t]+)?["']?([A-Za-z][A-Za-z0-9_.-]{1,63})["']?[ \t]*[:=][ \t]*["']?([^\s"'`,;{}()\[\]<>]{12,256})["']?/g;
+// Key-prefix matcher on each line; value boundaries are scanned linearly (supports quoted values with spaces/brackets/commas and arbitrarily long secrets up to line end).
+const ENV_KEY_PREFIX_RE =
+  /(?:^|[\s,{])(?:export[ \t]+)?["']?([A-Za-z][A-Za-z0-9_.-]{1,63})["']?[ \t]*([:=])[ \t]*/dg;
 
 const SECRET_KEY_NAME_RE =
   /(?:^|[_.-])(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|signing[_-]?key|encryption[_-]?key|client[_-]?secret|webhook[_-]?secret|db[_-]?password|database[_-]?url|password|passwd|secret|token)$/i;
@@ -684,15 +735,67 @@ function isLikelyFilePathOrPlainUrl(val: string): boolean {
 }
 
 function isLikelyPlainIdentifier(val: string): boolean {
-  // Reject pure camelCase / snake_case / kebab-case code identifiers with no digits (e.g. myCustomHandlerName)
   if (!/[0-9]/.test(val) && /^[A-Za-z_.-]+$/.test(val) && shannonEntropy(val) < 4.1) {
     return true;
   }
   return false;
 }
 
+function extractEnvValue(
+  line: string,
+  valPos: number,
+): { start: number; end: number; value: string; nextPos: number } | null {
+  if (valPos >= line.length) return null;
+  const first = line[valPos]!;
+  if (first === '"' || first === "'") {
+    const start = valPos + 1;
+    let i = start;
+    while (i < line.length) {
+      const ch = line[i]!;
+      if (ch === "\\" && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === first) {
+        return { start, end: i, value: line.slice(start, i), nextPos: i + 1 };
+      }
+      i++;
+    }
+    return null;
+  }
+
+  // Unquoted value: consume until whitespace or structural terminator (comma/semicolon/closing brace)
+  const start = valPos;
+  let i = start;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (
+      ch === " " ||
+      ch === "\t" ||
+      ch === "\r" ||
+      ch === "," ||
+      ch === ";" ||
+      ch === "}" ||
+      ch === ")" ||
+      ch === "]" ||
+      ch === '"' ||
+      ch === "'" ||
+      ch === "`"
+    ) {
+      break;
+    }
+    i++;
+  }
+  let end = i;
+  // Trim trailing sentence punctuation when an unquoted assignment appears in prose (e.g. "TOKEN=<uuid>.")
+  while (end > start && ".,!?;:".includes(line[end - 1]!)) {
+    end--;
+  }
+  if (end <= start) return null;
+  return { start, end, value: line.slice(start, end), nextPos: i };
+}
+
 function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMatch[]): void {
-  // Contextual AWS secret access key
   if (
     lowerText.includes("secret") &&
     (lowerText.includes("aws") || lowerText.includes("secretaccesskey"))
@@ -701,27 +804,27 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
     let m: RegExpExecArray | null;
     while ((m = AWS_SECRET_LINE_RE.exec(text)) !== null) {
       const val = m[1]!;
+      const span = m.indices?.[1];
       if (
+        span &&
         val !== "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" &&
         !isPlaceholderSecret(val) &&
         shannonEntropy(val) >= 3.5 &&
         charClassCount(val) >= 2
       ) {
-        const start = m.index + m[0].lastIndexOf(val);
         out.push({
           rule_id: "aws-secret-access-key",
           category: "cloud",
           label: "AWS Secret Access Key",
           priority: 94,
-          start,
-          end: start + val.length,
+          start: span[0],
+          end: span[1],
           raw: val,
         });
       }
     }
   }
 
-  // Contextual Cloudflare token
   if (
     lowerText.includes("cloudflare") ||
     lowerText.includes("cf_api") ||
@@ -732,67 +835,66 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
     let m: RegExpExecArray | null;
     while ((m = CLOUDFLARE_TOKEN_LINE_RE.exec(text)) !== null) {
       const val = m[1]!;
-      if (!isPlaceholderSecret(val) && shannonEntropy(val) >= 3.3 && charClassCount(val) >= 2) {
-        const start = m.index + m[0].lastIndexOf(val);
+      const span = m.indices?.[1];
+      if (span && !isPlaceholderSecret(val) && shannonEntropy(val) >= 3.3 && charClassCount(val) >= 2) {
         out.push({
           rule_id: "cloudflare-api-token",
           category: "cloud",
           label: "Cloudflare API Token",
           priority: 93,
-          start,
-          end: start + val.length,
+          start: span[0],
+          end: span[1],
           raw: val,
         });
       }
     }
   }
 
-  // Contextual Twilio auth token
   if (lowerText.includes("twilio")) {
     TWILIO_AUTH_LINE_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = TWILIO_AUTH_LINE_RE.exec(text)) !== null) {
       const val = m[1]!;
-      if (!isPlaceholderSecret(val) && shannonEntropy(val) >= 2.9) {
-        const start = m.index + m[0].lastIndexOf(val);
+      const span = m.indices?.[1];
+      if (span && !isPlaceholderSecret(val) && shannonEntropy(val) >= 2.9) {
         out.push({
           rule_id: "twilio-auth-token",
           category: "saas",
           label: "Twilio Auth Token",
           priority: 93,
-          start,
-          end: start + val.length,
+          start: span[0],
+          end: span[1],
           raw: val,
         });
       }
     }
   }
 
-  // Fast check: only run .env/config assignment scanner if '=' or ':' is present
   if (!text.includes("=") && !text.includes(":")) {
     return;
   }
 
-  // Scan line by line so regex work is strictly bounded per line
   let lineOffset = 0;
   const lines = text.split("\n");
   for (const line of lines) {
     if (line.length >= 16 && (line.includes("=") || line.includes(":"))) {
-      ENV_ASSIGNMENT_RE.lastIndex = 0;
+      ENV_KEY_PREFIX_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
-      while ((m = ENV_ASSIGNMENT_RE.exec(line)) !== null) {
+      while ((m = ENV_KEY_PREFIX_RE.exec(line)) !== null) {
         const key = m[1]!;
-        const rawVal = m[2]!;
-        // Trim trailing sentence punctuation when an assignment appears in prose (e.g. "TOKEN=<uuid>.")
-        const val = rawVal.replace(/[.,!?;:]+$/, "");
-        if (val.length < 12) continue;
         if (!SECRET_KEY_NAME_RE.test(key) || NON_SECRET_KEY_NAME_RE.test(key)) {
           continue;
         }
-        // DATABASE_URL without embedded credentials (e.g. sqlite:///tmp/jobs.db) is not a secret
-        if (/database[_-]?url$/i.test(key)) {
-          if (!val.includes("@")) continue;
+        const extracted = extractEnvValue(line, ENV_KEY_PREFIX_RE.lastIndex);
+        if (!extracted) continue;
+        // Advance regex past the extracted value to keep scanning strictly O(N)
+        if (extracted.nextPos > ENV_KEY_PREFIX_RE.lastIndex) {
+          ENV_KEY_PREFIX_RE.lastIndex = extracted.nextPos;
         }
+
+        const val = extracted.value;
+        if (val.length < 12) continue;
+        if (/database[_-]?url$/i.test(key) && !val.includes("@")) continue;
         if (isPlaceholderSecret(val)) continue;
         if (UUID_RE.test(val)) continue;
         if (isLikelyFilePathOrPlainUrl(val)) continue;
@@ -804,15 +906,13 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         if (entropy < minEntropy) continue;
         if (!isHex && charClassCount(val) < 2) continue;
 
-        const valIdxInMatch = m[0].lastIndexOf(rawVal);
-        const start = lineOffset + m.index + valIdxInMatch;
         out.push({
           rule_id: "env-secret",
           category: "env_secret",
           label: `Secret Assignment (${key})`,
           priority: 70,
-          start,
-          end: start + val.length,
+          start: lineOffset + extracted.start,
+          end: lineOffset + extracted.end,
           raw: val,
         });
       }
@@ -821,32 +921,68 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
   }
 }
 
-function resolveOverlaps(candidates: CandidateMatch[]): CandidateMatch[] {
+/**
+ * O(N log N) sweep-line overlap resolution.
+ * Merges overlapping spans so an inner high-priority token inside a wider secret assignment
+ * never leaves outer secret bytes exposed, while preserving the highest-priority rule metadata.
+ * Exception: a `credential-uri` password span inside a `DATABASE_URL=...` `env-secret` keeps
+ * the tight password span so host/database context remains debuggable while password is removed.
+ */
+function resolveOverlaps(candidates: CandidateMatch[], text: string): CandidateMatch[] {
   if (candidates.length <= 1) return candidates;
-  // Sort by priority desc, then span length desc, then start asc
   const sorted = [...candidates].sort((a, b) => {
-    if (b.priority !== a.priority) return b.priority - a.priority;
-    const lenDiff = b.end - b.start - (a.end - a.start);
-    if (lenDiff !== 0) return lenDiff;
-    return a.start - b.start;
+    if (a.start !== b.start) return a.start - b.start;
+    if (b.end !== a.end) return b.end - a.end;
+    return b.priority - a.priority;
   });
 
-  const accepted: CandidateMatch[] = [];
+  const merged: CandidateMatch[] = [];
   for (const cand of sorted) {
-    let overlaps = false;
-    for (const existing of accepted) {
-      if (cand.start < existing.end && cand.end > existing.start) {
-        overlaps = true;
-        break;
-      }
+    if (merged.length === 0) {
+      merged.push(cand);
+      continue;
     }
-    if (!overlaps) {
-      accepted.push(cand);
+    const prev = merged[merged.length - 1]!;
+    if (cand.start >= prev.end) {
+      merged.push(cand);
+      continue;
     }
-  }
 
-  accepted.sort((a, b) => a.start - b.start);
-  return accepted;
+    // Special case: `credential-uri` password sits strictly inside `DATABASE_URL=...` (`env-secret`).
+    // Keep only the tight `credential-uri` password span so non-secret host/db stay visible.
+    if (
+      prev.rule_id === "env-secret" &&
+      cand.rule_id === "credential-uri" &&
+      cand.start >= prev.start &&
+      cand.end <= prev.end
+    ) {
+      merged[merged.length - 1] = cand;
+      continue;
+    }
+    if (
+      cand.rule_id === "env-secret" &&
+      prev.rule_id === "credential-uri" &&
+      prev.start >= cand.start &&
+      prev.end <= cand.end
+    ) {
+      continue;
+    }
+
+    // Otherwise merge to full union [min(start), max(end)] using the higher-priority rule metadata
+    const winner = cand.priority > prev.priority ? cand : prev;
+    const unionStart = prev.start;
+    const unionEnd = Math.max(prev.end, cand.end);
+    merged[merged.length - 1] = {
+      rule_id: winner.rule_id,
+      category: winner.category,
+      label: winner.label,
+      priority: winner.priority,
+      start: unionStart,
+      end: unionEnd,
+      raw: text.slice(unionStart, unionEnd),
+    };
+  }
+  return merged;
 }
 
 function applyRedactions(text: string, matches: readonly { rule_id: string; start: number; end: number }[]): string {
@@ -872,7 +1008,8 @@ export function scanSecrets(text: string): DlpScanResult {
     return { detected: false, findings: [], redacted_preview: text };
   }
 
-  const bounded = text.length > MAX_DLP_SCAN_CHARS ? text.slice(0, MAX_DLP_SCAN_CHARS) : text;
+  const isOversized = text.length > MAX_DLP_SCAN_CHARS;
+  const bounded = isOversized ? text.slice(0, MAX_DLP_SCAN_CHARS) : text;
   const lower = bounded.toLowerCase();
   const candidates: CandidateMatch[] = [];
 
@@ -895,18 +1032,17 @@ export function scanSecrets(text: string): DlpScanResult {
     while ((m = rule.regex.exec(bounded)) !== null) {
       const grpIdx = rule.group ?? 0;
       const raw = m[grpIdx];
-      if (!raw) continue;
+      const span = m.indices?.[grpIdx];
+      if (!raw || !span) continue;
       if (rule.validate && !rule.validate(raw, m, bounded)) continue;
 
-      const offsetInFull = grpIdx === 0 ? 0 : m[0].lastIndexOf(raw);
-      const start = m.index + Math.max(0, offsetInFull);
       candidates.push({
         rule_id: rule.rule_id,
         category: rule.category,
         label: rule.label,
         priority: rule.priority,
-        start,
-        end: start + raw.length,
+        start: span[0],
+        end: span[1],
         raw,
       });
     }
@@ -914,11 +1050,24 @@ export function scanSecrets(text: string): DlpScanResult {
 
   scanContextualAndEnv(bounded, lower, candidates);
 
+  if (isOversized) {
+    // Never append unscanned plaintext verbatim to redacted_preview.
+    candidates.push({
+      rule_id: "oversized-unscanned",
+      category: "oversized",
+      label: "Oversized Unscanned Suffix",
+      priority: 100,
+      start: MAX_DLP_SCAN_CHARS,
+      end: text.length,
+      raw: "",
+    });
+  }
+
   if (candidates.length === 0) {
     return { detected: false, findings: [], redacted_preview: text };
   }
 
-  const resolved = resolveOverlaps(candidates);
+  const resolved = resolveOverlaps(candidates, text);
   const findings: DlpFinding[] = resolved.map((c) => ({
     rule_id: c.rule_id,
     category: c.category,
@@ -928,10 +1077,7 @@ export function scanSecrets(text: string): DlpScanResult {
     masked_preview: maskSecret(c.raw, c.category),
   }));
 
-  const redactedPreview =
-    text.length > MAX_DLP_SCAN_CHARS
-      ? applyRedactions(bounded, resolved) + text.slice(MAX_DLP_SCAN_CHARS)
-      : applyRedactions(text, resolved);
+  const redactedPreview = applyRedactions(text, resolved);
 
   return {
     detected: findings.length > 0,

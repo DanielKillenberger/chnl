@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_BYTES, utf8Encode } from "@agentchannel/protocol";
 import { lstatSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -301,6 +302,16 @@ function checkCliOutbound(
   redact: boolean,
   guard: GuardMode,
 ): { ok: true; text: string; redacted: boolean; findings: ReturnType<typeof scanSecrets>["findings"] } | { ok: false; payload: Record<string, unknown> } {
+  if (utf8Encode(text).length > MAX_MESSAGE_BYTES) {
+    return {
+      ok: false,
+      payload: {
+        blocked: true,
+        reason: "message_too_large",
+        error: `Message exceeds maximum size of ${MAX_MESSAGE_BYTES} bytes`,
+      },
+    };
+  }
   const dlp = scanSecrets(text);
   if (guard === "strict") {
     return {
@@ -362,6 +373,18 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
       throw new Error("--max-peers must be an integer between 2 and 16");
     }
     maxPeers = parsedMax;
+  }
+
+  // Fail closed whenever strict mode is requested on standalone CLI (no Watch UI approval server).
+  if (guard === "strict") {
+    process.stdout.write(
+      `${JSON.stringify({
+        blocked: true,
+        reason: "strict_watch_unavailable",
+        error: "Strict guard requires the local Watch UI approval gate (use `chnl mcp --guard strict`).",
+      })}\n`,
+    );
+    return 1;
   }
 
   if (purpose) {
@@ -456,6 +479,24 @@ async function handleJoin(
     throw new Error("Invalid --timeout value");
   }
 
+  // Fail closed whenever strict mode is requested on standalone CLI (both TTY and non-TTY).
+  if (guard === "strict") {
+    const check = sendMsg !== undefined ? checkCliOutbound(sendMsg, redact, guard) : null;
+    process.stdout.write(
+      `${JSON.stringify(
+        check && !check.ok
+          ? check.payload
+          : {
+              blocked: true,
+              reason: "strict_watch_unavailable",
+              error:
+                "Strict guard requires the local Watch UI approval gate (use `chnl mcp --guard strict`).",
+            },
+      )}\n`,
+    );
+    return 1;
+  }
+
   if (sendMsg === undefined && !recvOnce && !process.stdin.isTTY) {
     throw new Error(
       'Interactive join requires a TTY. For scripts or agents without MCP, pass --send "<message>" and/or --recv.',
@@ -470,15 +511,6 @@ async function handleJoin(
       return 1;
     }
     preparedSend = { text: check.text, redacted: check.redacted, findings: check.findings };
-  } else if (recvOnce && guard === "strict") {
-    process.stdout.write(
-      `${JSON.stringify({
-        blocked: true,
-        reason: "strict_watch_unavailable",
-        error: "Strict guard requires the local Watch UI (use `chnl mcp --guard strict`).",
-      })}\n`,
-    );
-    return 1;
   }
 
   const peer = await ChannelPeer.join({ url, mode, ...(name ? { name } : {}) });

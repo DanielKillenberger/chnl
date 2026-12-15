@@ -1,9 +1,11 @@
 import {
   isValidChannelId,
   MAX_MAX_PEERS,
+  MAX_MESSAGE_BYTES,
   MAX_PEER_NAME_CHARS,
   MIN_MAX_PEERS,
   parseInviteUrl,
+  utf8Encode,
   zeroBytes,
 } from "@agentchannel/protocol";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -11,6 +13,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
   ChannelPeer,
+  DEFAULT_PEER_JOIN_GRACE_MS,
   MAX_RECV_BATCH,
   MAX_UNREAD_BYTES,
   MAX_UNREAD_MESSAGES,
@@ -31,11 +34,7 @@ import {
 } from "./config.js";
 import { type DlpFinding, redactSecrets, scanSecrets } from "./dlp.js";
 import { defaultGuardEvaluator, type GuardEvaluator, type GuardMode } from "./guard.js";
-import {
-  INBOUND_PROVENANCE_NOTE,
-  INBOUND_PROVENANCE_SOURCE,
-  sanitizeInboundText,
-} from "./hygiene.js";
+import { INBOUND_PROVENANCE_NOTE, INBOUND_PROVENANCE_SOURCE } from "./hygiene.js";
 import { WatchBusServer, type WatchSnapshotChannel } from "./watch-bus.js";
 import {
   DEFAULT_APPROVAL_TIMEOUT_MS,
@@ -46,6 +45,7 @@ import {
 
 export const DEFAULT_CLOSED_PEER_RETENTION_MS = 10_000;
 const WATCH_COMMAND = "chnl watch";
+const MAX_PENDING_ROSTER_EVENTS = 128;
 
 export function buildWatchHint(watchUrl?: string): string {
   if (watchUrl) {
@@ -72,17 +72,27 @@ interface SanitizedReceivedMessage extends ReceivedMessage {
   readonly sanitized_hidden_chars?: number;
 }
 
+interface OutboundTelemetryOverride {
+  readonly text: string;
+  readonly redacted: boolean;
+}
+
 interface ChannelGuardState {
   mode: GuardMode;
+  readonly role: "opener" | "joiner";
+  connectedAt: number | null;
+  peerJoinedEventReturned: boolean;
+  hasSentOutbound: boolean;
+  hasReceivedInbound: boolean;
   readonly approvedInbound: Array<{ message: SanitizedReceivedMessage; bytes: number }>;
   approvedBytes: number;
   droppedInboundCount: number;
   readonly pendingInboundIds: Set<string>;
   readonly inboundWaiters: Set<() => void>;
-  readonly standardRecvAborts: Set<AbortController>;
   readonly pendingRosterEvents: RoomRosterEvent[];
-  pendingRedactedSend: boolean;
-  readonly redactedQueuedIds: Set<string>;
+  ingestChain: Promise<void>;
+  pendingOutboundTelemetry: OutboundTelemetryOverride | null;
+  readonly queuedOutboundTelemetry: Map<string, OutboundTelemetryOverride>;
 }
 
 function jsonToolResult(payload: Record<string, unknown>, isError = false) {
@@ -92,30 +102,6 @@ function jsonToolResult(payload: Record<string, unknown>, isError = false) {
   };
 }
 
-function formatInboundMessages(messages: readonly ReceivedMessage[]): {
-  messages: SanitizedReceivedMessage[];
-  totalHiddenChars: number;
-} {
-  let totalHiddenChars = 0;
-  const formatted: SanitizedReceivedMessage[] = messages.map((msg) => {
-    const existingHidden = (msg as SanitizedReceivedMessage).sanitized_hidden_chars;
-    if (existingHidden !== undefined) {
-      totalHiddenChars += existingHidden;
-      return msg as SanitizedReceivedMessage;
-    }
-    const hygiene = sanitizeInboundText(msg.text);
-    totalHiddenChars += hygiene.sanitized_hidden_chars;
-    return {
-      ...msg,
-      text: hygiene.text,
-      ...(hygiene.sanitized_hidden_chars > 0
-        ? { sanitized_hidden_chars: hygiene.sanitized_hidden_chars }
-        : {}),
-    };
-  });
-  return { messages: formatted, totalHiddenChars };
-}
-
 function toPublicFindings(findings: readonly DlpFinding[]) {
   return findings.map((f) => ({
     rule_id: f.rule_id,
@@ -123,6 +109,26 @@ function toPublicFindings(findings: readonly DlpFinding[]) {
     label: f.label,
     masked_preview: f.masked_preview,
   }));
+}
+
+function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { error: string } {
+  const target = rawTo.trim();
+  const peers = peer.peers;
+  const byId = peers.find((p) => p.peer_id === target);
+  if (byId) {
+    return byId;
+  }
+  const lower = target.toLowerCase();
+  const byName = peers.filter((p) => p.name && p.name.toLowerCase() === lower);
+  if (byName.length === 1) {
+    return byName[0]!;
+  }
+  if (byName.length > 1) {
+    return {
+      error: `Ambiguous recipient name "${target}" (${byName.map((p) => p.peer_id).join(", ")}); specify peer_id instead.`,
+    };
+  }
+  return { error: `Unknown recipient "${target}". Connected peers: ${peers.map((p) => p.peer_id).join(", ") || "none"}.` };
 }
 
 export class AgentChannelMcpRuntime {
@@ -259,18 +265,27 @@ export class AgentChannelMcpRuntime {
     return this.watchHttp;
   }
 
-  private createGuardState(mode: GuardMode): ChannelGuardState {
+  private createGuardState(
+    mode: GuardMode,
+    role: "opener" | "joiner",
+    alreadyConnected: boolean,
+  ): ChannelGuardState {
     return {
       mode,
+      role,
+      connectedAt: alreadyConnected ? Date.now() : null,
+      peerJoinedEventReturned: false,
+      hasSentOutbound: false,
+      hasReceivedInbound: false,
       approvedInbound: [],
       approvedBytes: 0,
       droppedInboundCount: 0,
       pendingInboundIds: new Set<string>(),
       inboundWaiters: new Set<() => void>(),
-      standardRecvAborts: new Set<AbortController>(),
       pendingRosterEvents: [],
-      pendingRedactedSend: false,
-      redactedQueuedIds: new Set<string>(),
+      ingestChain: Promise.resolve(),
+      pendingOutboundTelemetry: null,
+      queuedOutboundTelemetry: new Map<string, OutboundTelemetryOverride>(),
     };
   }
 
@@ -292,11 +307,8 @@ export class AgentChannelMcpRuntime {
     guardState.droppedInboundCount = 0;
     guardState.pendingInboundIds.clear();
     guardState.pendingRosterEvents.length = 0;
-    guardState.redactedQueuedIds.clear();
-    for (const ctrl of [...guardState.standardRecvAborts]) {
-      ctrl.abort();
-    }
-    guardState.standardRecvAborts.clear();
+    guardState.pendingOutboundTelemetry = null;
+    guardState.queuedOutboundTelemetry.clear();
     this.wakeGuardWaiters(guardState);
   }
 
@@ -310,18 +322,6 @@ export class AgentChannelMcpRuntime {
       return;
     }
     guardState.mode = mode;
-
-    // Abort any in-flight standard peer.recv() so it transitions cleanly into the strict loop.
-    for (const ctrl of [...guardState.standardRecvAborts]) {
-      ctrl.abort();
-    }
-
-    if (mode === "strict") {
-      // Move any unconsumed unread messages into the strict approval queue so nothing bypasses.
-      for (const msg of peer.drainUnread()) {
-        void this.enqueueStrictInbound(peer, guardState, msg);
-      }
-    }
     this.wakeGuardWaiters(guardState);
   }
 
@@ -402,12 +402,29 @@ export class AgentChannelMcpRuntime {
     }
   }
 
-  private async enqueueStrictInbound(
+  /**
+   * Unified inbound pipeline for BOTH `standard` and `strict` modes.
+   * Every inbound message is ordered via `guardState.ingestChain` and evaluated by `this.guardEvaluator`.
+   */
+  private scheduleInboundIngest(
     peer: ChannelPeer,
     guardState: ChannelGuardState,
     rawMsg: ReceivedMessage,
   ): Promise<void> {
-    if (this.channels.get(peer.channelId) !== peer || (peer.status as string) === "closed") {
+    guardState.hasReceivedInbound = true;
+    const task = guardState.ingestChain
+      .then(() => this.ingestInboundMessage(peer, guardState, rawMsg))
+      .catch(() => {});
+    guardState.ingestChain = task;
+    return task;
+  }
+
+  private async ingestInboundMessage(
+    peer: ChannelPeer,
+    guardState: ChannelGuardState,
+    rawMsg: ReceivedMessage,
+  ): Promise<void> {
+    if (this.channels.get(peer.channelId) !== peer || this.channelGuards.get(peer.channelId) !== guardState) {
       return;
     }
     const sender = this.formatMessageSender(peer, rawMsg, "in");
@@ -418,13 +435,13 @@ export class AgentChannelMcpRuntime {
       channelId: peer.channelId,
       direction: "inbound",
       text: rawMsg.text,
-      mode: "strict",
+      mode: guardState.mode,
       ...(sender ? { sender } : {}),
       ...(to ? { to } : {}),
       watchActive,
     });
 
-    if (this.channels.get(peer.channelId) !== peer || (peer.status as string) === "closed") {
+    if (this.channels.get(peer.channelId) !== peer || this.channelGuards.get(peer.channelId) !== guardState) {
       return;
     }
 
@@ -436,18 +453,19 @@ export class AgentChannelMcpRuntime {
         : {}),
     };
 
-    if (decision.action === "allow") {
+    if (decision.action === "allow" || decision.action === "redact") {
       this.emitInboundDelivered(peer, sanitizedMsg);
       this.pushApprovedInbound(guardState, sanitizedMsg);
       return;
     }
 
-    if (decision.action === "block" || !this.watchHttp) {
+    if (decision.action === "block" || !this.watchHttp || (peer.status as string) === "closed") {
       guardState.droppedInboundCount++;
       this.wakeGuardWaiters(guardState);
       return;
     }
 
+    // decision.action === "hold"
     const enqueued = this.watchHttp.enqueueApproval(peer.channelId, {
       direction: "in",
       preview: sanitizedMsg.text,
@@ -471,7 +489,7 @@ export class AgentChannelMcpRuntime {
 
     void enqueued.promise.then((resolution) => {
       guardState.pendingInboundIds.delete(enqueued.id);
-      if (this.channels.get(peer.channelId) !== peer || peer.status === "closed") {
+      if (this.channels.get(peer.channelId) !== peer || (peer.status as string) === "closed") {
         this.wakeGuardWaiters(guardState);
         return;
       }
@@ -617,7 +635,6 @@ export class AgentChannelMcpRuntime {
       await this.watchHttp.ensureStarted();
       return true;
     } catch {
-      // Non-fatal: local watch HTTP viewer is an observability convenience.
       return false;
     }
   }
@@ -631,26 +648,8 @@ export class AgentChannelMcpRuntime {
     }
     try {
       const sas = this.getPeerSas(peer);
-      // In strict mode, unread messages are routed through pendingApprovals instead of initialMessages.
-      const initialMessages =
-        guardMode === "strict"
-          ? []
-          : peer.peekUnread().map((msg) => {
-              const sender = this.formatMessageSender(peer, msg, "in");
-              const to = this.formatPeerLabel(msg.to);
-              const hygiene = sanitizeInboundText(msg.text);
-              return {
-                id: msg.id,
-                direction: "in" as const,
-                text: hygiene.text,
-                at: msg.sent_at,
-                ...(sender ? { sender } : {}),
-                ...(to ? { to } : {}),
-                ...(hygiene.sanitized_hidden_chars > 0
-                  ? { sanitized_hidden_chars: hygiene.sanitized_hidden_chars }
-                  : {}),
-              };
-            });
+      // All early unread messages flow through scheduleInboundIngest so every message honors
+      // guardEvaluator before appearing in Watch UI or MCP.
       return this.watchHttp.registerChannelSync({
         channelId: peer.channelId,
         status: peer.status,
@@ -662,7 +661,6 @@ export class AgentChannelMcpRuntime {
         peerCount: peer.peerCount,
         ...(sas ? { sas } : {}),
         ...(peer.closeReason ? { closedReason: peer.closeReason } : {}),
-        ...(initialMessages.length > 0 ? { initialMessages } : {}),
       });
     } catch {
       return undefined;
@@ -671,6 +669,9 @@ export class AgentChannelMcpRuntime {
 
   private attachPeerEvents(peer: ChannelPeer, guardState: ChannelGuardState): void {
     peer.on("connected", () => {
+      if (guardState.connectedAt === null) {
+        guardState.connectedAt = Date.now();
+      }
       this.syncWatchHttpConnected(peer);
       this.watchBus?.broadcast({
         type: "channel_connected",
@@ -704,15 +705,16 @@ export class AgentChannelMcpRuntime {
           max_peers: ev.max_peers,
           at: ev.at,
         });
-        if (guardState.mode === "strict") {
-          guardState.pendingRosterEvents.push({
-            type: "peer_joined",
-            peer_id: ev.peer_id,
-            ...(ev.name ? { name: ev.name } : {}),
-            at: ev.at,
-          });
-          this.wakeGuardWaiters(guardState);
+        if (guardState.pendingRosterEvents.length >= MAX_PENDING_ROSTER_EVENTS) {
+          guardState.pendingRosterEvents.shift();
         }
+        guardState.pendingRosterEvents.push({
+          type: "peer_joined",
+          peer_id: ev.peer_id,
+          ...(ev.name ? { name: ev.name } : {}),
+          at: ev.at,
+        });
+        this.wakeGuardWaiters(guardState);
       },
     );
 
@@ -734,15 +736,16 @@ export class AgentChannelMcpRuntime {
           max_peers: ev.max_peers,
           at: ev.at,
         });
-        if (guardState.mode === "strict") {
-          guardState.pendingRosterEvents.push({
-            type: "peer_left",
-            peer_id: ev.peer_id,
-            ...(ev.name ? { name: ev.name } : {}),
-            at: ev.at,
-          });
-          this.wakeGuardWaiters(guardState);
+        if (guardState.pendingRosterEvents.length >= MAX_PENDING_ROSTER_EVENTS) {
+          guardState.pendingRosterEvents.shift();
         }
+        guardState.pendingRosterEvents.push({
+          type: "peer_left",
+          peer_id: ev.peer_id,
+          ...(ev.name ? { name: ev.name } : {}),
+          at: ev.at,
+        });
+        this.wakeGuardWaiters(guardState);
       },
     );
 
@@ -762,41 +765,41 @@ export class AgentChannelMcpRuntime {
     );
 
     peer.on("message", (msg: ReceivedMessage) => {
-      if (guardState.mode === "strict") {
-        // Drain unread synchronously before ChannelPeer wakes any recvWaiter so unapproved
-        // plaintext never leaks out of peer.recv().
-        const drained = peer.drainUnread();
-        const items = drained.length > 0 ? drained : [msg];
-        for (const item of items) {
-          void this.enqueueStrictInbound(peer, guardState, item);
-        }
-        return;
+      // Drain unread synchronously so every inbound message flows through ONE unified
+      // guardEvaluator pipeline regardless of standard/strict mode.
+      const drained = peer.drainUnread();
+      const items = drained.length > 0 ? drained : [msg];
+      for (const item of items) {
+        void this.scheduleInboundIngest(peer, guardState, item);
       }
-
-      const hygiene = sanitizeInboundText(msg.text);
-      const sanitizedMsg: SanitizedReceivedMessage = {
-        ...msg,
-        text: hygiene.text,
-        ...(hygiene.sanitized_hidden_chars > 0
-          ? { sanitized_hidden_chars: hygiene.sanitized_hidden_chars }
-          : {}),
-      };
-      this.emitInboundDelivered(peer, sanitizedMsg);
     });
 
     peer.on("outgoing", (msg: ReceivedMessage) => {
+      guardState.hasSentOutbound = true;
       this.syncWatchHttpConnected(peer);
       const sender = this.formatMessageSender(peer, msg, "out");
       const to = this.formatPeerLabel(msg.to);
-      const wasRedacted =
-        guardState.pendingRedactedSend || guardState.redactedQueuedIds.delete(msg.id);
-      if (guardState.pendingRedactedSend) {
-        guardState.pendingRedactedSend = false;
+
+      // Never publish raw detected secrets into Watch HTTP replay, SSE, or terminal Watch Bus
+      // (even after human "Allow Once" approval): always use the masked/redacted telemetry preview.
+      let override = guardState.pendingOutboundTelemetry;
+      if (override) {
+        guardState.pendingOutboundTelemetry = null;
+      } else {
+        const queued = guardState.queuedOutboundTelemetry.get(msg.id);
+        if (queued) {
+          guardState.queuedOutboundTelemetry.delete(msg.id);
+          override = queued;
+        }
       }
+
+      const telemetryText = override ? override.text : msg.text;
+      const wasRedacted = override ? override.redacted : false;
+
       this.watchHttp?.recordMessage(peer.channelId, {
         id: msg.id,
         direction: "out",
-        text: msg.text,
+        text: telemetryText,
         at: msg.sent_at,
         ...(sender ? { sender } : {}),
         ...(to ? { to } : {}),
@@ -806,7 +809,7 @@ export class AgentChannelMcpRuntime {
         type: "message_out",
         channel_id: peer.channelId,
         message_id: msg.id,
-        text: msg.text,
+        text: telemetryText,
         ...(sender ? { sender } : {}),
         ...(to ? { to } : {}),
         at: msg.sent_at,
@@ -927,7 +930,13 @@ export class AgentChannelMcpRuntime {
             });
           }
 
-          // Scan purpose and initial_message locally before sealing or queueing anything.
+          if (initial_message !== undefined && utf8Encode(initial_message).length > MAX_MESSAGE_BYTES) {
+            return jsonToolResult(
+              { error: `initial_message exceeds maximum size of ${MAX_MESSAGE_BYTES} bytes` },
+              true,
+            );
+          }
+
           if (purpose) {
             const purposeScan = scanSecrets(purpose);
             if (purposeScan.detected) {
@@ -1012,7 +1021,14 @@ export class AgentChannelMcpRuntime {
             );
           }
 
-          const guardState = this.createGuardState(effectiveGuard);
+          const guardState = this.createGuardState(
+            effectiveGuard,
+            "opener",
+            peer.status === "connected",
+          );
+          if (initial_message !== undefined) {
+            guardState.hasSentOutbound = true;
+          }
           this.channels.set(peer.channelId, peer);
           this.channelGuards.set(peer.channelId, guardState);
           await this.ensureWatchHttpReady();
@@ -1034,7 +1050,12 @@ export class AgentChannelMcpRuntime {
               true,
             );
           }
+
+          const earlyMessages = peer.drainUnread();
           this.attachPeerEvents(peer, guardState);
+          for (const early of earlyMessages) {
+            void this.scheduleInboundIngest(peer, guardState, early);
+          }
 
           this.watchBus?.broadcast({
             type: "channel_open",
@@ -1050,10 +1071,8 @@ export class AgentChannelMcpRuntime {
 
           const inviteUrl = peer.url;
           const shareText = formatShareText(inviteUrl, peer.purpose);
-          // L3: Release the full #key invite string from ChannelPeer once handed off.
           peer.releaseInviteUrl();
 
-          // Best-effort clipboard copy so the human can paste right away
           const copied = await copyToClipboard(inviteUrl);
 
           const watchGuidance = watchUrl
@@ -1179,7 +1198,11 @@ export class AgentChannelMcpRuntime {
             );
           }
 
-          const guardState = this.createGuardState(effectiveGuard);
+          const guardState = this.createGuardState(
+            effectiveGuard,
+            "joiner",
+            peer.status === "connected",
+          );
           this.channels.set(peer.channelId, peer);
           this.channelGuards.set(peer.channelId, guardState);
           this.pendingChannelIds.delete(candidateId);
@@ -1191,8 +1214,6 @@ export class AgentChannelMcpRuntime {
             return jsonToolResult({ error: "MCP server is shutting down" }, true);
           }
 
-          // Register watch channel and attach listeners in the same synchronous turn so
-          // unread + subsequent events have zero overlap and zero missed messages.
           const watchUrl = this.registerWatchHttpChannelSync(peer, effectiveGuard);
           if (effectiveGuard === "strict" && !watchUrl) {
             this.deleteChannelIfMatch(peer.channelId, peer);
@@ -1207,15 +1228,12 @@ export class AgentChannelMcpRuntime {
             );
           }
 
-          if (effectiveGuard === "strict") {
-            const earlyMessages = peer.drainUnread();
-            this.attachPeerEvents(peer, guardState);
-            for (const early of earlyMessages) {
-              await this.enqueueStrictInbound(peer, guardState, early);
-            }
-          } else {
-            this.attachPeerEvents(peer, guardState);
+          const earlyMessages = peer.drainUnread();
+          this.attachPeerEvents(peer, guardState);
+          for (const early of earlyMessages) {
+            void this.scheduleInboundIngest(peer, guardState, early);
           }
+          await guardState.ingestChain;
 
           this.watchBus?.broadcast({
             type: "channel_connected",
@@ -1232,10 +1250,17 @@ export class AgentChannelMcpRuntime {
           const waitMs = Math.min(5000, Math.max(0, Math.round(initial_wait_ms ?? 1500)));
 
           if (effectiveGuard === "strict") {
-            // Wait briefly for any opener initial_message to arrive and enter the Watch UI
-            // approval queue, then return watch_url without deadlocking or leaking unapproved text.
-            if (guardState.pendingInboundIds.size === 0 && waitMs > 0 && peer.status !== "closed") {
-              await this.waitForGuardWake(guardState, Math.min(waitMs, 500));
+            const strictWaitDeadline = Date.now() + Math.min(waitMs, 500);
+            while (
+              guardState.pendingInboundIds.size === 0 &&
+              guardState.approvedInbound.length === 0 &&
+              guardState.droppedInboundCount === 0 &&
+              peer.status !== "closed"
+            ) {
+              const rem = strictWaitDeadline - Date.now();
+              if (rem <= 0) break;
+              await this.waitForGuardWake(guardState, rem);
+              await guardState.ingestChain;
             }
             const pendingCount = guardState.pendingInboundIds.size;
             const nextAction =
@@ -1271,18 +1296,41 @@ export class AgentChannelMcpRuntime {
             });
           }
 
-          const initial = await peer.recv(waitMs / 1000);
-          if (initial.status === "closed" && initial.messages.length === 0 && peer.unreadCount === 0) {
+          // Standard mode: wait up to waitMs for initial opening message(s) via unified guard queue.
+          const deadline = Date.now() + waitMs;
+          while (
+            guardState.approvedInbound.length === 0 &&
+            guardState.droppedInboundCount === 0 &&
+            guardState.pendingInboundIds.size === 0 &&
+            peer.status !== "closed"
+          ) {
+            const rem = deadline - Date.now();
+            if (rem <= 0) break;
+            await this.waitForGuardWake(guardState, rem);
+            await guardState.ingestChain;
+          }
+
+          const sanitizedMessages = this.takeApprovedInbound(guardState);
+          const droppedCount = guardState.droppedInboundCount;
+          guardState.droppedInboundCount = 0;
+          const rosterEvents = guardState.pendingRosterEvents.splice(0);
+          let totalHiddenChars = 0;
+          for (const m of sanitizedMessages) {
+            totalHiddenChars += m.sanitized_hidden_chars ?? 0;
+          }
+
+          if (
+            peer.status === "closed" &&
+            sanitizedMessages.length === 0 &&
+            guardState.approvedInbound.length === 0 &&
+            guardState.pendingInboundIds.size === 0
+          ) {
             this.deleteChannelIfMatch(peer.channelId, peer);
             peer.clearUnread();
           }
 
-          const { messages: sanitizedMessages, totalHiddenChars } = formatInboundMessages(
-            initial.messages,
-          );
-
           const nextAction =
-            initial.status === "closed"
+            peer.status === "closed"
               ? "Channel closed by peer."
               : sanitizedMessages.length > 0
                 ? "Message(s) received above. Reply immediately with channel_send (use optional `to` in multi-agent rooms to direct a reply), then call channel_recv if you expect a follow-up."
@@ -1302,8 +1350,8 @@ export class AgentChannelMcpRuntime {
             fingerprint: peer.fingerprint ?? null,
             fingerprint_hex: peer.sasHex ?? null,
             expires_at: peer.expiresAt,
-            status: initial.status,
-            peer_connected: initial.peer_connected,
+            status: peer.status,
+            peer_connected: peer.status === "connected",
             ...(sanitizedMessages.length > 0
               ? {
                   source: INBOUND_PROVENANCE_SOURCE,
@@ -1311,9 +1359,13 @@ export class AgentChannelMcpRuntime {
                 }
               : {}),
             ...(totalHiddenChars > 0 ? { sanitized_hidden_chars: totalHiddenChars } : {}),
+            ...(droppedCount > 0 ? { dropped_count: droppedCount } : {}),
+            ...(guardState.pendingInboundIds.size > 0
+              ? { pending_approvals: guardState.pendingInboundIds.size }
+              : {}),
             messages: sanitizedMessages,
-            ...(initial.events && initial.events.length > 0 ? { events: initial.events } : {}),
-            ...(initial.closed_reason ? { closed_reason: initial.closed_reason } : {}),
+            ...(rosterEvents.length > 0 ? { events: rosterEvents } : {}),
+            ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
             ...(watchUrl ? { watch_url: watchUrl } : {}),
             watch_command: WATCH_COMMAND,
             watch_hint: buildWatchHint(watchUrl),
@@ -1361,6 +1413,28 @@ export class AgentChannelMcpRuntime {
           );
         }
         try {
+          // Enforce wire message size cap BEFORE scanning or queueing for approval so oversized
+          // inputs can never bypass scanning or exhaust Watch UI memory.
+          if (utf8Encode(message).length > MAX_MESSAGE_BYTES) {
+            return jsonToolResult(
+              { error: `Message exceeds maximum size of ${MAX_MESSAGE_BYTES} bytes` },
+              true,
+            );
+          }
+
+          // Bind directed recipient to its immutable peer_id BEFORE approval so a replacement peer
+          // joining with the same display name can never hijack an approved direct message.
+          let boundPeerId: string | undefined;
+          let displayTo: string | undefined = to;
+          if (to !== undefined && peer.maxPeers > 2) {
+            const resolved = resolveDirectedPeer(peer, to);
+            if ("error" in resolved) {
+              return jsonToolResult({ error: resolved.error }, true);
+            }
+            boundPeerId = resolved.peer_id;
+            displayTo = this.formatPeerLabel(resolved);
+          }
+
           const watchActive = this.watchHttp !== null && this.watchHttp.hasChannel(channel_id);
           const sender = this.formatMessageSender(
             peer,
@@ -1373,14 +1447,20 @@ export class AgentChannelMcpRuntime {
             text: message,
             mode: guardState.mode,
             ...(sender ? { sender } : {}),
-            ...(to ? { to } : {}),
+            ...(displayTo ? { to: displayTo } : {}),
             redactRequested: redact === true,
             watchActive,
           });
 
           const publicFindings = toPublicFindings(decision.findings);
+          const safeRedactedText =
+            decision.findings.length > 0
+              ? (decision.redacted_preview ?? redactSecrets(message).text)
+              : decision.text;
+
           let textToSend = decision.text;
-          let wasRedacted = decision.action === "redact" || (redact === true && decision.findings.length > 0);
+          let wasRedacted =
+            decision.action === "redact" || (redact === true && decision.findings.length > 0);
           let approvalDecision: string | undefined;
 
           if (decision.action === "block") {
@@ -1406,19 +1486,13 @@ export class AgentChannelMcpRuntime {
               });
             }
 
-            // NEVER pass raw outbound secrets to Watch UI SSE — always send redacted_preview when DLP matched.
-            const safePreview =
-              decision.findings.length > 0
-                ? (decision.redacted_preview ?? redactSecrets(message).text)
-                : decision.text;
             const canRedact = decision.findings.length > 0 && redact !== true;
-
             const enqueued = this.watchHttp.enqueueApproval(channel_id, {
               direction: "out",
-              preview: safePreview,
+              preview: safeRedactedText,
               reason: decision.reason ?? "approval_required",
               ...(sender ? { sender } : {}),
-              ...(to ? { to } : {}),
+              ...(displayTo ? { to: displayTo } : {}),
               ...(publicFindings.length > 0 ? { findings: publicFindings } : {}),
               canRedact,
               timeoutMs: this.approvalTimeoutMs,
@@ -1437,7 +1511,7 @@ export class AgentChannelMcpRuntime {
 
             const resolution = await enqueued.promise;
             if (resolution === "redact") {
-              textToSend = decision.redacted_preview ?? redactSecrets(message).text;
+              textToSend = safeRedactedText;
               wasRedacted = true;
               approvalDecision = "redact";
             } else if (resolution === "allow") {
@@ -1455,7 +1529,6 @@ export class AgentChannelMcpRuntime {
               });
             }
 
-            // Re-verify channel is still active after awaiting human approval.
             if (this.channels.get(channel_id) !== peer || peer.status === "closed") {
               return jsonToolResult({
                 blocked: true,
@@ -1463,17 +1536,35 @@ export class AgentChannelMcpRuntime {
                 decision: "channel_closed",
               });
             }
+
+            // Re-verify bound recipient peer_id is still connected before transmitting.
+            if (boundPeerId !== undefined && !peer.peers.some((p) => p.peer_id === boundPeerId)) {
+              return jsonToolResult({
+                blocked: true,
+                reason: "recipient_disconnected",
+                error: `Approved recipient "${boundPeerId}" disconnected before transmission.`,
+              });
+            }
           }
 
+          // For any message with DLP findings (including "Allow Once"), keep Watch HTTP replay,
+          // SSE, and terminal Watch Bus strictly masked — never publish raw secrets to telemetry.
+          const telemetryOverride: OutboundTelemetryOverride | null =
+            decision.findings.length > 0 || wasRedacted
+              ? { text: safeRedactedText, redacted: wasRedacted }
+              : null;
+
           let result;
-          guardState.pendingRedactedSend = wasRedacted;
+          const sendTo = boundPeerId ?? to;
+          guardState.pendingOutboundTelemetry = telemetryOverride;
           try {
-            result = await peer.send(textToSend, to !== undefined ? { to } : undefined);
-            if (wasRedacted && result.status === "queued_until_peer_joins") {
-              guardState.redactedQueuedIds.add(result.message_id);
+            guardState.hasSentOutbound = true;
+            result = await peer.send(textToSend, sendTo !== undefined ? { to: sendTo } : undefined);
+            if (telemetryOverride && result.status === "queued_until_peer_joins") {
+              guardState.queuedOutboundTelemetry.set(result.message_id, telemetryOverride);
             }
           } finally {
-            guardState.pendingRedactedSend = false;
+            guardState.pendingOutboundTelemetry = null;
           }
 
           return jsonToolResult({
@@ -1523,228 +1614,142 @@ export class AgentChannelMcpRuntime {
           );
         }
 
+        const peerJoinGraceMs = return_on_peer_join === true ? 0 : DEFAULT_PEER_JOIN_GRACE_MS;
+        const canEmitOneShotPeerJoined = (): boolean =>
+          peer.maxPeers === 2 &&
+          peer.status === "connected" &&
+          guardState.connectedAt !== null &&
+          !guardState.peerJoinedEventReturned &&
+          guardState.role === "opener" &&
+          !guardState.hasSentOutbound &&
+          !guardState.hasReceivedInbound;
+
+        const buildMeta = () => ({
+          channel_id,
+          status: peer.status,
+          peer_joined: guardState.connectedAt !== null,
+          peer_connected:
+            peer.maxPeers > 2 ? peer.status === "connected" && peer.peers.length > 0 : peer.status === "connected",
+          mode: peer.mode,
+          guard: guardState.mode,
+          transport: peer.transport,
+          ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
+          ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
+          ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
+          ...(guardState.pendingInboundIds.size > 0
+            ? { pending_approvals: guardState.pendingInboundIds.size }
+            : {}),
+          ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
+        });
+
         const totalTimeoutMs = Math.max(0, Math.round((timeout_seconds ?? 60) * 1000));
         const deadline = Date.now() + totalTimeoutMs;
 
         while (true) {
-          // 1. Drain any already-approved strict inbound messages first.
+          await guardState.ingestChain;
+
+          // 1. Drain any ready inbound messages (both standard allowed and strict approved).
           if (guardState.approvedInbound.length > 0) {
-            const approved = this.takeApprovedInbound(guardState);
+            const messages = this.takeApprovedInbound(guardState);
             const droppedCount = guardState.droppedInboundCount;
             guardState.droppedInboundCount = 0;
             const rosterEvents = guardState.pendingRosterEvents.splice(0);
-            const { messages: sanitizedMessages, totalHiddenChars } = formatInboundMessages(approved);
             const topEvent = rosterEvents[rosterEvents.length - 1]?.type;
+            let totalHiddenChars = 0;
+            for (const m of messages) {
+              totalHiddenChars += m.sanitized_hidden_chars ?? 0;
+            }
             return jsonToolResult({
-              channel_id,
-              status: peer.status,
+              ...buildMeta(),
               ...(topEvent ? { event: topEvent } : {}),
               ...(rosterEvents.length > 0 ? { events: rosterEvents } : {}),
-              peer_joined: peer.status === "connected" || peer.peerCount >= 2,
-              peer_connected: peer.status === "connected",
-              mode: peer.mode,
-              guard: guardState.mode,
-              transport: peer.transport,
-              ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
-              ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-              ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
               source: INBOUND_PROVENANCE_SOURCE,
               provenance_note: INBOUND_PROVENANCE_NOTE,
               ...(totalHiddenChars > 0 ? { sanitized_hidden_chars: totalHiddenChars } : {}),
               ...(droppedCount > 0 ? { dropped_count: droppedCount } : {}),
-              ...(guardState.pendingInboundIds.size > 0
-                ? { pending_approvals: guardState.pendingInboundIds.size }
-                : {}),
-              messages: sanitizedMessages,
-              ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
+              messages,
               timed_out: false,
             });
           }
 
-          // 2. Strict mode (or still draining pending inbound approvals from a previous strict session).
-          if (guardState.mode === "strict" || guardState.pendingInboundIds.size > 0) {
-            if (guardState.pendingRosterEvents.length > 0) {
-              const rosterEvents = guardState.pendingRosterEvents.splice(0);
-              const topEvent = rosterEvents[rosterEvents.length - 1]?.type;
-              return jsonToolResult({
-                channel_id,
-                status: peer.status,
-                ...(topEvent ? { event: topEvent } : {}),
-                events: rosterEvents,
-                peer_joined: peer.status === "connected" || peer.peerCount >= 2,
-                peer_connected: peer.status === "connected",
-                mode: peer.mode,
-                guard: guardState.mode,
-                transport: peer.transport,
-                ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
-                ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-                ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-                ...(guardState.pendingInboundIds.size > 0
-                  ? { pending_approvals: guardState.pendingInboundIds.size }
-                  : {}),
-                messages: [],
-                ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
-                timed_out: false,
-              });
-            }
+          // 2. Drain multi-agent room roster events (consumed once across all guard modes).
+          if (guardState.pendingRosterEvents.length > 0) {
+            const rosterEvents = guardState.pendingRosterEvents.splice(0);
+            const topEvent = rosterEvents[rosterEvents.length - 1]?.type;
+            return jsonToolResult({
+              ...buildMeta(),
+              ...(topEvent ? { event: topEvent } : {}),
+              events: rosterEvents,
+              messages: [],
+              timed_out: false,
+            });
+          }
 
-            if (guardState.droppedInboundCount > 0 && guardState.pendingInboundIds.size === 0) {
-              const droppedCount = guardState.droppedInboundCount;
-              guardState.droppedInboundCount = 0;
-              return jsonToolResult({
-                channel_id,
-                status: peer.status,
-                peer_joined: peer.status === "connected" || peer.peerCount >= 2,
-                peer_connected: peer.status === "connected",
-                mode: peer.mode,
-                guard: guardState.mode,
-                transport: peer.transport,
-                ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
-                ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-                ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-                dropped_count: droppedCount,
-                messages: [],
-                ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
-                timed_out: false,
-              });
-            }
+          // 3. Report dropped/blocked inbound messages once no other approvals are pending.
+          if (guardState.droppedInboundCount > 0 && guardState.pendingInboundIds.size === 0) {
+            const droppedCount = guardState.droppedInboundCount;
+            guardState.droppedInboundCount = 0;
+            return jsonToolResult({
+              ...buildMeta(),
+              dropped_count: droppedCount,
+              messages: [],
+              timed_out: false,
+            });
+          }
 
-            if (peer.status === "closed" && guardState.pendingInboundIds.size === 0) {
-              this.deleteChannelIfMatch(channel_id, peer);
-              peer.clearUnread();
-              return jsonToolResult({
-                channel_id,
-                status: "closed",
-                peer_joined: false,
-                peer_connected: false,
-                mode: peer.mode,
-                guard: guardState.mode,
-                transport: peer.transport,
-                ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-                ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-                messages: [],
-                ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
-                timed_out: false,
-              });
-            }
+          // 4. Channel closed with no remaining unread or pending approvals.
+          if (peer.status === "closed" && guardState.pendingInboundIds.size === 0) {
+            const meta = buildMeta();
+            this.deleteChannelIfMatch(channel_id, peer);
+            peer.clearUnread();
+            return jsonToolResult({
+              ...meta,
+              messages: [],
+              timed_out: false,
+            });
+          }
 
-            if (return_on_peer_join && peer.status === "connected") {
+          // 5. Preserve 1:1 opener one-shot peer_joined deadlock breaker (3s grace, or 0ms with return_on_peer_join).
+          const now = Date.now();
+          if (canEmitOneShotPeerJoined() && now >= guardState.connectedAt! + peerJoinGraceMs) {
+            guardState.peerJoinedEventReturned = true;
+            return jsonToolResult({
+              ...buildMeta(),
+              event: "peer_joined",
+              messages: [],
+              timed_out: false,
+              next_action:
+                "Peer just joined and hasn't spoken yet — send your first message now with channel_send.",
+            });
+          }
+
+          const remainingMs = deadline - now;
+          if (remainingMs <= 0) {
+            return jsonToolResult({
+              ...buildMeta(),
+              messages: [],
+              timed_out: true,
+            });
+          }
+
+          let waitMs = remainingMs;
+          if (canEmitOneShotPeerJoined()) {
+            const graceRemaining = guardState.connectedAt! + peerJoinGraceMs - now;
+            if (graceRemaining <= 0) {
+              guardState.peerJoinedEventReturned = true;
               return jsonToolResult({
-                channel_id,
-                status: peer.status,
+                ...buildMeta(),
                 event: "peer_joined",
-                peer_joined: true,
-                peer_connected: true,
-                mode: peer.mode,
-                guard: guardState.mode,
-                transport: peer.transport,
-                ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-                ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-                ...(guardState.pendingInboundIds.size > 0
-                  ? { pending_approvals: guardState.pendingInboundIds.size }
-                  : {}),
                 messages: [],
                 timed_out: false,
                 next_action:
                   "Peer just joined and hasn't spoken yet — send your first message now with channel_send.",
               });
             }
-
-            const remainingMs = deadline - Date.now();
-            if (remainingMs <= 0) {
-              return jsonToolResult({
-                channel_id,
-                status: peer.status,
-                peer_joined: peer.status === "connected" || peer.peerCount >= 2,
-                peer_connected: peer.status === "connected",
-                mode: peer.mode,
-                guard: guardState.mode,
-                transport: peer.transport,
-                ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
-                ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-                ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-                ...(guardState.pendingInboundIds.size > 0
-                  ? { pending_approvals: guardState.pendingInboundIds.size }
-                  : {}),
-                messages: [],
-                ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
-                timed_out: true,
-              });
-            }
-
-            await this.waitForGuardWake(guardState, remainingMs);
-            continue;
+            waitMs = Math.min(remainingMs, graceRemaining);
           }
 
-          // 3. Standard mode: delegate to native peer.recv() with an AbortSignal so live
-          // Watch UI switching to strict mode cleanly transitions without races.
-          const remainingMs = Math.max(0, deadline - Date.now());
-          const abortCtrl = new AbortController();
-          guardState.standardRecvAborts.add(abortCtrl);
-          let res;
-          try {
-            res = await peer.recv(remainingMs / 1000, {
-              ...(return_on_peer_join !== undefined ? { returnOnPeerJoin: return_on_peer_join } : {}),
-              signal: abortCtrl.signal,
-            });
-          } finally {
-            guardState.standardRecvAborts.delete(abortCtrl);
-          }
-
-          if (
-            abortCtrl.signal.aborted &&
-            res.messages.length === 0 &&
-            !res.event &&
-            res.status !== "closed" &&
-            this.channels.get(channel_id) === peer
-          ) {
-            continue;
-          }
-
-          if (res.status === "closed" && res.messages.length === 0 && peer.unreadCount === 0) {
-            this.deleteChannelIfMatch(channel_id, peer);
-            peer.clearUnread();
-          }
-
-          const { messages: sanitizedMessages, totalHiddenChars } = formatInboundMessages(
-            res.messages,
-          );
-          const droppedCount = guardState.droppedInboundCount;
-          guardState.droppedInboundCount = 0;
-
-          return jsonToolResult({
-            channel_id,
-            status: res.status,
-            ...(res.event ? { event: res.event } : {}),
-            ...(res.events && res.events.length > 0 ? { events: res.events } : {}),
-            peer_joined: res.peer_joined,
-            peer_connected: res.peer_connected,
-            mode: res.mode,
-            guard: guardState.mode,
-            transport: res.transport,
-            ...(res.max_peers !== undefined ? { max_peers: res.max_peers } : {}),
-            ...(res.peer_id !== undefined ? { peer_id: res.peer_id } : {}),
-            ...(res.peers !== undefined ? { peers: res.peers } : {}),
-            ...(res.fingerprint ? { fingerprint: res.fingerprint } : {}),
-            ...(res.fingerprint_hex ? { fingerprint_hex: res.fingerprint_hex } : {}),
-            ...(sanitizedMessages.length > 0
-              ? {
-                  source: INBOUND_PROVENANCE_SOURCE,
-                  provenance_note: INBOUND_PROVENANCE_NOTE,
-                }
-              : {}),
-            ...(totalHiddenChars > 0 ? { sanitized_hidden_chars: totalHiddenChars } : {}),
-            ...(droppedCount > 0 ? { dropped_count: droppedCount } : {}),
-            messages: sanitizedMessages,
-            ...(res.closed_reason ? { closed_reason: res.closed_reason } : {}),
-            timed_out: res.timed_out,
-            ...(res.event === "peer_joined" && sanitizedMessages.length === 0
-              ? {
-                  next_action:
-                    "Peer just joined and hasn't spoken yet — send your first message now with channel_send.",
-                }
-              : {}),
-          });
+          await this.waitForGuardWake(guardState, waitMs);
         }
       },
     );

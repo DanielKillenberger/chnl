@@ -29,14 +29,32 @@ const REPEATED_JOINER_RE = /[\u200C\u200D]{2,}/g;
 // Variation Selectors Supplement (U+E0100..U+E01EF) used in invisible emoji/text smuggling
 const VARIATION_SUPPLEMENT_RE = /[\u{E0100}-\u{E01EF}]/gu;
 
-// ASCII word/punctuation characters where an embedded lone ZWJ/ZWNJ is deceptive (not emoji/Indic/Arabic)
-function isAsciiChar(cp: number): boolean {
-  return cp >= 0x20 && cp <= 0x7e;
+// Legitimate emoji ZWJ sequence neighbors (Extended_Pictographic, VS16, skin tone modifiers, keycap/tag base)
+const EMOJI_LEFT_RE = /^(?:\p{Extended_Pictographic}|\uFE0F|\p{Emoji_Modifier})$/u;
+const EMOJI_RIGHT_RE = /^\p{Extended_Pictographic}$/u;
+
+// Legitimate complex-script joining contexts (Arabic/Syriac/Indic/Sinhala/Myanmar/Khmer)
+const JOINING_SCRIPT_RE =
+  /^(?:\p{Script=Arabic}|\p{Script=Syriac}|\p{Script=Devanagari}|\p{Script=Bengali}|\p{Script=Gurmukhi}|\p{Script=Gujarati}|\p{Script=Oriya}|\p{Script=Tamil}|\p{Script=Telugu}|\p{Script=Kannada}|\p{Script=Malayalam}|\p{Script=Sinhala}|\p{Script=Myanmar}|\p{Script=Khmer})$/u;
+
+function isLegitimateJoiner(ch: string, prev: string | undefined, next: string | undefined): boolean {
+  if (!prev || !next) return false;
+  if (ch === "\u200D") {
+    if (EMOJI_LEFT_RE.test(prev) && EMOJI_RIGHT_RE.test(next)) {
+      return true;
+    }
+    return JOINING_SCRIPT_RE.test(prev) && JOINING_SCRIPT_RE.test(next);
+  }
+  if (ch === "\u200C") {
+    return JOINING_SCRIPT_RE.test(prev) && JOINING_SCRIPT_RE.test(next);
+  }
+  return false;
 }
 
 /**
  * Strip stealth/deceptive invisible Unicode from inbound peer messages while preserving
- * legitimate emoji ZWJ sequences (e.g. 👨‍👩‍👧‍👦), VS16 presentation selectors (⚡), and normal RTL/Indic scripts.
+ * legitimate emoji ZWJ sequences (e.g. 👨‍👩‍👧‍👦), VS16 presentation selectors (⚡), and
+ * genuine Arabic/Indic complex-script joining sequences.
  */
 export function sanitizeInboundText(input: string): InboundHygieneResult {
   if (input.length === 0) {
@@ -76,19 +94,16 @@ export function sanitizeInboundText(input: string): InboundHygieneResult {
     return "";
   });
 
-  // Strip lone U+200C (ZWNJ) or U+200D (ZWJ) embedded adjacent to ASCII or at string boundaries
-  // (legitimate ZWJ connects emoji/Indic/Arabic code points > 0x7E on both sides).
+  // Strip any U+200C (ZWNJ) or U+200D (ZWJ) outside recognized emoji ZWJ or complex-script joining contexts.
   if (out.includes("\u200C") || out.includes("\u200D")) {
     const codePoints = Array.from(out);
     const kept: string[] = [];
     for (let i = 0; i < codePoints.length; i++) {
       const ch = codePoints[i]!;
       if (ch === "\u200C" || ch === "\u200D") {
-        const prev = i > 0 ? codePoints[i - 1]!.codePointAt(0)! : -1;
-        const next = i + 1 < codePoints.length ? codePoints[i + 1]!.codePointAt(0)! : -1;
-        const atBoundary = prev === -1 || next === -1;
-        const touchesAscii = (prev !== -1 && isAsciiChar(prev)) || (next !== -1 && isAsciiChar(next));
-        if (atBoundary || touchesAscii) {
+        const prev = i > 0 ? codePoints[i - 1] : undefined;
+        const next = i + 1 < codePoints.length ? codePoints[i + 1] : undefined;
+        if (!isLegitimateJoiner(ch, prev, next)) {
           stripped++;
           categories.add("zero_width");
           continue;

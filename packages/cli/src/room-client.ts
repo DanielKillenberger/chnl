@@ -717,7 +717,7 @@ export class GroupRoomPeer extends EventEmitter {
     return this.pendingRosterEvents.splice(0, this.pendingRosterEvents.length);
   }
 
-  async recv(timeoutSeconds = 60, options: RecvOptions = {}): Promise<RecvResult> {
+  async recv(timeoutSeconds = 60, _options: RecvOptions = {}): Promise<RecvResult> {
     const buildResult = (
       messages: ReceivedMessage[],
       timedOut: boolean,
@@ -756,13 +756,11 @@ export class GroupRoomPeer extends EventEmitter {
       return buildResult([], true, []);
     }
 
-    const signal = options.signal;
     const deadline = Date.now() + timeoutMs;
     while (
       this.unread.length === 0 &&
       this.pendingRosterEvents.length === 0 &&
-      this.status !== "closed" &&
-      !signal?.aborted
+      this.status !== "closed"
     ) {
       const now = Date.now();
       const remaining = deadline - now;
@@ -774,19 +772,14 @@ export class GroupRoomPeer extends EventEmitter {
         const onWake = () => {
           clearTimeout(timer);
           this.recvWaiters.delete(onWake);
-          signal?.removeEventListener("abort", onWake);
           resolve();
         };
-        const timer = setTimeout(onWake, remaining);
+        const timer = setTimeout(() => {
+          this.recvWaiters.delete(onWake);
+          resolve();
+        }, remaining);
         timer.unref();
         this.recvWaiters.add(onWake);
-        if (signal) {
-          if (signal.aborted) {
-            onWake();
-          } else {
-            signal.addEventListener("abort", onWake, { once: true });
-          }
-        }
       });
     }
 

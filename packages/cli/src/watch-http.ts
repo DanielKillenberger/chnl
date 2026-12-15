@@ -1052,9 +1052,13 @@ export class WatchHttpServer {
       res.flushHeaders?.();
 
       const isClosed = record.status === "closed";
-      const pendingApprovals = isClosed
+      const pendingApprovalFrames = isClosed
         ? []
-        : [...record.pendingApprovals.values()].map((entry) => entry.publicItem);
+        : [...record.pendingApprovals.values()].map((entry) =>
+            sseFrame({ type: "approval_pending", approval: entry.publicItem }),
+          );
+      // Keep the snapshot frame compact (never pack large pending approvals into one SSE frame);
+      // stream each pending approval individually through bounded catch-up frames.
       const snapshotPayload = sseFrame({
         type: "snapshot",
         channel_id: record.channelId,
@@ -1068,7 +1072,7 @@ export class WatchHttpServer {
         ...(!isClosed && record.sas ? { sas: record.sas } : {}),
         ...(record.closedReason ? { reason: record.closedReason } : {}),
         messages: [],
-        pending_approvals: pendingApprovals,
+        pending_approvals: [],
       });
 
       if (isClosed) {
@@ -1079,7 +1083,10 @@ export class WatchHttpServer {
       const client: WatchSseClient = {
         res,
         draining: true,
-        backlogFrames: record.messages.map((entry) => sseFrame(toMessageEvent(entry.message))),
+        backlogFrames: [
+          ...record.messages.map((entry) => sseFrame(toMessageEvent(entry.message))),
+          ...pendingApprovalFrames,
+        ],
         queuedFrames: [],
         queuedBytes: 0,
         closedFrame: null,
