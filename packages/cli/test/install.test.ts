@@ -868,6 +868,29 @@ describe("CLI install and config helpers", () => {
       },
     );
 
+    it.each([
+      ["auto-detect", undefined],
+      ["--target antigravity", "antigravity"],
+    ])("still updates a valid legacy config when the 2.0 config is malformed (%s)", (_label, target) => {
+      const home = makeTempHome();
+      seedStrictConfig(legacyPath(home));
+      mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+      writeFileSync(agy2Path(home), "{", "utf8");
+      expect(() => runInstall({ homeDir: home, ...(target ? { target } : {}) })).toThrow();
+      expect(readFileSync(agy2Path(home), "utf8")).toBe("{");
+      expect(readMcp(legacyPath(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+      expectStrictPreserved(legacyPath(home));
+    });
+
+    it("refuses to overwrite a non-object mcpServers instead of dropping its entries", () => {
+      const home = makeTempHome();
+      mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+      const original = JSON.stringify({ mcpServers: [{ name: "other", command: "echo" }] });
+      writeFileSync(agy2Path(home), original, "utf8");
+      expect(() => runInstall({ homeDir: home })).toThrow(/"mcpServers" to be a JSON object/);
+      expect(readFileSync(agy2Path(home), "utf8")).toBe(original);
+    });
+
     it("refuses a symlinked ~/.gemini/config directory or mcp_config.json without writing through it", () => {
       const home = makeTempHome();
       const elsewhere = makeTempHome();

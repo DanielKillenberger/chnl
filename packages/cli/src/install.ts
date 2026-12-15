@@ -466,18 +466,20 @@ export function detectHarnesses(home = getHomeDir()): HarnessTarget[] {
       probeDirs: [join(home, ".cursor")],
       format: "json",
     },
-    {
-      id: "antigravity",
-      label: "Antigravity",
-      configPath: join(gemini, "config", "mcp_config.json"),
-      probeDirs: [join(gemini, "config"), join(gemini, "antigravity-cli"), join(gemini, "antigravity-acp")],
-      format: "json",
-    },
+    // Legacy first: installs stop at the first failing config, so an unreadable 2.0 config must
+    // not stop the legacy config from being updated as it was before 2.0 support existed.
     {
       id: "antigravity",
       label: "Antigravity (legacy IDE)",
       configPath: join(gemini, "antigravity", "mcp_config.json"),
       probeDirs: [join(gemini, "antigravity")],
+      format: "json",
+    },
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      configPath: join(gemini, "config", "mcp_config.json"),
+      probeDirs: [join(gemini, "config"), join(gemini, "antigravity-cli"), join(gemini, "antigravity-acp")],
       format: "json",
     },
     {
@@ -570,12 +572,13 @@ function upsertJsonConfig(
       root = parsed as Record<string, unknown>;
     }
   }
-  const existingServers =
-    typeof root.mcpServers === "object" &&
-    root.mcpServers !== null &&
-    !Array.isArray(root.mcpServers)
-      ? (root.mcpServers as Record<string, unknown>)
-      : {};
+  if (
+    root.mcpServers !== undefined &&
+    (typeof root.mcpServers !== "object" || root.mcpServers === null || Array.isArray(root.mcpServers))
+  ) {
+    throw new Error(`Expected "mcpServers" to be a JSON object in ${filePath}; refusing to overwrite it`);
+  }
+  const existingServers = (root.mcpServers ?? {}) as Record<string, unknown>;
 
   const preserved = extractExistingGuardConfig(existingServers.agentchannel);
   const effective = applyPreservedGuard(invocation, relayUrl, preserved);
@@ -877,9 +880,9 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
       const ids = [...new Set(targets.map((t) => t.id))];
       throw new Error(`Unknown target "${options.target}". Choose one of: ${ids.join(", ")}`);
     }
-    // An explicit target always writes its primary (first) config, plus any other config of the
-    // same harness already present on this machine (e.g. a legacy Antigravity IDE install).
-    selected = matches.filter((t, i) => i === 0 || t.detected);
+    // An explicit target always writes its current (last-listed) config, plus any other config of
+    // the same harness already present on this machine (e.g. a legacy Antigravity IDE install).
+    selected = matches.filter((t, i) => i === matches.length - 1 || t.detected);
   }
 
   if (usesIsolatedLauncher) {
