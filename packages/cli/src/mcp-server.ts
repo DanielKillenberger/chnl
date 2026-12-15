@@ -72,11 +72,6 @@ interface SanitizedReceivedMessage extends ReceivedMessage {
   readonly sanitized_hidden_chars?: number;
 }
 
-interface OutboundTelemetryOverride {
-  readonly text: string;
-  readonly redacted: boolean;
-}
-
 interface ChannelGuardState {
   mode: GuardMode;
   readonly role: "opener" | "joiner";
@@ -91,9 +86,10 @@ interface ChannelGuardState {
   readonly inboundWaiters: Set<() => void>;
   readonly pendingRosterEvents: RoomRosterEvent[];
   ingestChain: Promise<void>;
-  pendingOutboundTelemetry: OutboundTelemetryOverride | null;
-  readonly queuedOutboundTelemetry: Map<string, OutboundTelemetryOverride>;
+  readonly redactedOutgoingIds: Set<string>;
 }
+
+const PEER_ID_SYNTAX_RE = /^p[1-9]\d*$/;
 
 function jsonToolResult(payload: Record<string, unknown>, isError = false) {
   return {
@@ -113,22 +109,29 @@ function toPublicFindings(findings: readonly DlpFinding[]) {
 
 function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { error: string } {
   const target = rawTo.trim();
+  if (!target) {
+    return { error: "Target recipient `to` must not be empty" };
+  }
   const peers = peer.peers;
-  const byId = peers.find((p) => p.peer_id === target);
-  if (byId) {
+  // Reserve valid peer-ID syntax (`p1`, `p2`, ...) exclusively for ID lookup so a departed
+  // peer_id can never resolve to another peer's display name (mirrors GroupRoomPeer.resolveTargetPeer).
+  if (PEER_ID_SYNTAX_RE.test(target)) {
+    const byId = peers.find((p) => p.peer_id === target);
+    if (!byId) {
+      return { error: `Unknown or disconnected recipient "${target}"` };
+    }
     return byId;
   }
-  const lower = target.toLowerCase();
-  const byName = peers.filter((p) => p.name && p.name.toLowerCase() === lower);
+  const byName = peers.filter((p) => p.name === target);
   if (byName.length === 1) {
     return byName[0]!;
   }
   if (byName.length > 1) {
     return {
-      error: `Ambiguous recipient name "${target}" (${byName.map((p) => p.peer_id).join(", ")}); specify peer_id instead.`,
+      error: `Multiple peers share the name "${target}" (${byName.map((p) => p.peer_id).join(", ")}). Specify the target peer_id instead.`,
     };
   }
-  return { error: `Unknown recipient "${target}". Connected peers: ${peers.map((p) => p.peer_id).join(", ") || "none"}.` };
+  return { error: `Unknown or disconnected recipient "${target}"` };
 }
 
 export class AgentChannelMcpRuntime {
@@ -284,8 +287,7 @@ export class AgentChannelMcpRuntime {
       inboundWaiters: new Set<() => void>(),
       pendingRosterEvents: [],
       ingestChain: Promise.resolve(),
-      pendingOutboundTelemetry: null,
-      queuedOutboundTelemetry: new Map<string, OutboundTelemetryOverride>(),
+      redactedOutgoingIds: new Set<string>(),
     };
   }
 
@@ -307,8 +309,7 @@ export class AgentChannelMcpRuntime {
     guardState.droppedInboundCount = 0;
     guardState.pendingInboundIds.clear();
     guardState.pendingRosterEvents.length = 0;
-    guardState.pendingOutboundTelemetry = null;
-    guardState.queuedOutboundTelemetry.clear();
+    guardState.redactedOutgoingIds.clear();
     this.wakeGuardWaiters(guardState);
   }
 
@@ -325,19 +326,22 @@ export class AgentChannelMcpRuntime {
     this.wakeGuardWaiters(guardState);
   }
 
-  private pushApprovedInbound(guardState: ChannelGuardState, msg: SanitizedReceivedMessage): void {
+  private pushApprovedInbound(
+    peer: ChannelPeer,
+    guardState: ChannelGuardState,
+    msg: SanitizedReceivedMessage,
+  ): void {
     const bytes = Buffer.byteLength(msg.text, "utf8") + 64;
-    if (bytes > MAX_UNREAD_BYTES) {
-      return;
-    }
-    while (
+    // Preserve ChannelPeer / GroupRoomPeer bounded unread contract: never silently drop
+    // acknowledged messages when the consumer falls behind; close cleanly on overflow.
+    if (
       guardState.approvedInbound.length >= MAX_UNREAD_MESSAGES ||
-      (guardState.approvedInbound.length > 0 && guardState.approvedBytes + bytes > MAX_UNREAD_BYTES)
+      guardState.approvedBytes + bytes > MAX_UNREAD_BYTES
     ) {
-      const dropped = guardState.approvedInbound.shift();
-      if (dropped) {
-        guardState.approvedBytes = Math.max(0, guardState.approvedBytes - dropped.bytes);
-      }
+      this.watchHttp?.markClosed(peer.channelId, "unread_queue_overflow");
+      void peer.close("unread_queue_overflow");
+      this.wakeGuardWaiters(guardState);
+      return;
     }
     guardState.approvedInbound.push({ message: msg, bytes });
     guardState.approvedBytes += bytes;
@@ -455,7 +459,7 @@ export class AgentChannelMcpRuntime {
 
     if (decision.action === "allow" || decision.action === "redact") {
       this.emitInboundDelivered(peer, sanitizedMsg);
-      this.pushApprovedInbound(guardState, sanitizedMsg);
+      this.pushApprovedInbound(peer, guardState, sanitizedMsg);
       return;
     }
 
@@ -495,7 +499,7 @@ export class AgentChannelMcpRuntime {
       }
       if (resolution === "allow") {
         this.emitInboundDelivered(peer, sanitizedMsg);
-        this.pushApprovedInbound(guardState, sanitizedMsg);
+        this.pushApprovedInbound(peer, guardState, sanitizedMsg);
       } else if (resolution === "drop" || resolution === "timeout" || resolution === "cancel") {
         guardState.droppedInboundCount++;
         this.wakeGuardWaiters(guardState);
@@ -780,21 +784,14 @@ export class AgentChannelMcpRuntime {
       const sender = this.formatMessageSender(peer, msg, "out");
       const to = this.formatPeerLabel(msg.to);
 
-      // Never publish raw detected secrets into Watch HTTP replay, SSE, or terminal Watch Bus
-      // (even after human "Allow Once" approval): always use the masked/redacted telemetry preview.
-      let override = guardState.pendingOutboundTelemetry;
-      if (override) {
-        guardState.pendingOutboundTelemetry = null;
-      } else {
-        const queued = guardState.queuedOutboundTelemetry.get(msg.id);
-        if (queued) {
-          guardState.queuedOutboundTelemetry.delete(msg.id);
-          override = queued;
-        }
-      }
-
-      const telemetryText = override ? override.text : msg.text;
-      const wasRedacted = override ? override.redacted : false;
+      // Independently redact at the telemetry boundary so concurrent sends, pre-join flushes,
+      // or transport recovery can NEVER leak raw detected secrets into Watch HTTP or Watch Bus.
+      const telemetryScan = scanSecrets(msg.text);
+      const telemetryText = telemetryScan.detected ? telemetryScan.redacted_preview : msg.text;
+      const wasRedacted =
+        telemetryScan.detected ||
+        guardState.redactedOutgoingIds.delete(msg.id) ||
+        msg.text.includes("[REDACTED:");
 
       this.watchHttp?.recordMessage(peer.channelId, {
         id: msg.id,
@@ -1547,24 +1544,14 @@ export class AgentChannelMcpRuntime {
             }
           }
 
-          // For any message with DLP findings (including "Allow Once"), keep Watch HTTP replay,
-          // SSE, and terminal Watch Bus strictly masked — never publish raw secrets to telemetry.
-          const telemetryOverride: OutboundTelemetryOverride | null =
-            decision.findings.length > 0 || wasRedacted
-              ? { text: safeRedactedText, redacted: wasRedacted }
-              : null;
-
-          let result;
           const sendTo = boundPeerId ?? to;
-          guardState.pendingOutboundTelemetry = telemetryOverride;
-          try {
-            guardState.hasSentOutbound = true;
-            result = await peer.send(textToSend, sendTo !== undefined ? { to: sendTo } : undefined);
-            if (telemetryOverride && result.status === "queued_until_peer_joins") {
-              guardState.queuedOutboundTelemetry.set(result.message_id, telemetryOverride);
-            }
-          } finally {
-            guardState.pendingOutboundTelemetry = null;
+          guardState.hasSentOutbound = true;
+          const result = await peer.send(
+            textToSend,
+            sendTo !== undefined ? { to: sendTo } : undefined,
+          );
+          if (wasRedacted && result.status === "queued_until_peer_joins") {
+            guardState.redactedOutgoingIds.add(result.message_id);
           }
 
           return jsonToolResult({

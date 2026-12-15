@@ -718,9 +718,13 @@ const CLOUDFLARE_TOKEN_LINE_RE =
 const TWILIO_AUTH_LINE_RE =
   /(?:twilio[_-]?auth[_-]?token)["']?[ \t]*[:=][ \t]*["']?([0-9a-fA-F]{32})(?![0-9a-fA-F])["']?/dgi;
 
-// Key-prefix matcher on each line; value boundaries are scanned linearly (supports quoted values with spaces/brackets/commas and arbitrarily long secrets up to line end).
+// Key-prefix matcher on each line using zero-width lookbehind so skipping an unrelated key
+// (e.g. `config: PASSWORD = ...` or `env: TOKEN="..."`) never consumes the separator before the next key.
 const ENV_KEY_PREFIX_RE =
-  /(?:^|[\s,{])(?:export[ \t]+)?["']?([A-Za-z][A-Za-z0-9_.-]{1,63})["']?[ \t]*([:=])[ \t]*/dg;
+  /(?<=^|[\s,{])(?:export[ \t]+)?["']?([A-Za-z][A-Za-z0-9_.-]{1,63})["']?[ \t]*([:=])/dg;
+
+const STANDALONE_CRED_URI_RE =
+  /^(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/\S+$/i;
 
 const SECRET_KEY_NAME_RE =
   /(?:^|[_.-])(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|signing[_-]?key|encryption[_-]?key|client[_-]?secret|webhook[_-]?secret|db[_-]?password|database[_-]?url|password|passwd|secret|token)$/i;
@@ -795,11 +799,12 @@ function extractEnvValue(
   return { start, end, value: line.slice(start, end), nextPos: i };
 }
 
-function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMatch[]): void {
+function scanContextualAndEnv(text: string, lowerText: string, streams: CandidateMatch[][]): void {
   if (
     lowerText.includes("secret") &&
     (lowerText.includes("aws") || lowerText.includes("secretaccesskey"))
   ) {
+    const awsStream: CandidateMatch[] = [];
     AWS_SECRET_LINE_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = AWS_SECRET_LINE_RE.exec(text)) !== null) {
@@ -812,7 +817,7 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         shannonEntropy(val) >= 3.5 &&
         charClassCount(val) >= 2
       ) {
-        out.push({
+        awsStream.push({
           rule_id: "aws-secret-access-key",
           category: "cloud",
           label: "AWS Secret Access Key",
@@ -823,6 +828,7 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         });
       }
     }
+    if (awsStream.length > 0) streams.push(awsStream);
   }
 
   if (
@@ -831,13 +837,14 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
     lowerText.includes("cf_token") ||
     lowerText.includes("wrangler_api_token")
   ) {
+    const cfStream: CandidateMatch[] = [];
     CLOUDFLARE_TOKEN_LINE_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = CLOUDFLARE_TOKEN_LINE_RE.exec(text)) !== null) {
       const val = m[1]!;
       const span = m.indices?.[1];
       if (span && !isPlaceholderSecret(val) && shannonEntropy(val) >= 3.3 && charClassCount(val) >= 2) {
-        out.push({
+        cfStream.push({
           rule_id: "cloudflare-api-token",
           category: "cloud",
           label: "Cloudflare API Token",
@@ -848,16 +855,18 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         });
       }
     }
+    if (cfStream.length > 0) streams.push(cfStream);
   }
 
   if (lowerText.includes("twilio")) {
+    const twStream: CandidateMatch[] = [];
     TWILIO_AUTH_LINE_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = TWILIO_AUTH_LINE_RE.exec(text)) !== null) {
       const val = m[1]!;
       const span = m.indices?.[1];
       if (span && !isPlaceholderSecret(val) && shannonEntropy(val) >= 2.9) {
-        out.push({
+        twStream.push({
           rule_id: "twilio-auth-token",
           category: "saas",
           label: "Twilio Auth Token",
@@ -868,12 +877,14 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         });
       }
     }
+    if (twStream.length > 0) streams.push(twStream);
   }
 
   if (!text.includes("=") && !text.includes(":")) {
     return;
   }
 
+  const envStream: CandidateMatch[] = [];
   let lineOffset = 0;
   const lines = text.split("\n");
   for (const line of lines) {
@@ -885,9 +896,14 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         if (!SECRET_KEY_NAME_RE.test(key) || NON_SECRET_KEY_NAME_RE.test(key)) {
           continue;
         }
-        const extracted = extractEnvValue(line, ENV_KEY_PREFIX_RE.lastIndex);
+        // Skip horizontal whitespace after '=' or ':' only for secret keys so unrelated prefixes
+        // like `config: PASSWORD = ...` keep their separator intact for the next regex step.
+        let valStart = ENV_KEY_PREFIX_RE.lastIndex;
+        while (valStart < line.length && (line[valStart] === " " || line[valStart] === "\t")) {
+          valStart++;
+        }
+        const extracted = extractEnvValue(line, valStart);
         if (!extracted) continue;
-        // Advance regex past the extracted value to keep scanning strictly O(N)
         if (extracted.nextPos > ENV_KEY_PREFIX_RE.lastIndex) {
           ENV_KEY_PREFIX_RE.lastIndex = extracted.nextPos;
         }
@@ -906,7 +922,7 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
         if (entropy < minEntropy) continue;
         if (!isHex && charClassCount(val) < 2) continue;
 
-        out.push({
+        envStream.push({
           rule_id: "env-secret",
           category: "env_secret",
           label: `Secret Assignment (${key})`,
@@ -919,25 +935,58 @@ function scanContextualAndEnv(text: string, lowerText: string, out: CandidateMat
     }
     lineOffset += line.length + 1;
   }
+  if (envStream.length > 0) streams.push(envStream);
+}
+
+function compareCandidates(a: CandidateMatch, b: CandidateMatch): number {
+  if (a.start !== b.start) return a.start - b.start;
+  if (b.end !== a.end) return b.end - a.end;
+  return b.priority - a.priority;
+}
+
+function mergeTwoSortedStreams(a: readonly CandidateMatch[], b: readonly CandidateMatch[]): CandidateMatch[] {
+  const out: CandidateMatch[] = new Array(a.length + b.length);
+  let i = 0;
+  let j = 0;
+  let k = 0;
+  while (i < a.length && j < b.length) {
+    if (compareCandidates(a[i]!, b[j]!) <= 0) {
+      out[k++] = a[i++]!;
+    } else {
+      out[k++] = b[j++]!;
+    }
+  }
+  while (i < a.length) out[k++] = a[i++]!;
+  while (j < b.length) out[k++] = b[j++]!;
+  return out;
 }
 
 /**
- * O(N log N) sweep-line overlap resolution.
- * Merges overlapping spans so an inner high-priority token inside a wider secret assignment
- * never leaves outer secret bytes exposed, while preserving the highest-priority rule metadata.
- * Exception: a `credential-uri` password span inside a `DATABASE_URL=...` `env-secret` keeps
- * the tight password span so host/database context remains debuggable while password is removed.
+ * Strictly O(N) K-way merge of K <= 25 already-sorted per-rule match streams (fixed constant K),
+ * followed by a single linear sweep to resolve overlaps.
+ * Merges overlapping spans into their full union so inner high-priority matches never expose
+ * outer secret bytes. Only preserves a tight `credential-uri` password span when the enclosing
+ * `env-secret` value is itself strictly a standalone recognized connection URI.
  */
-function resolveOverlaps(candidates: CandidateMatch[], text: string): CandidateMatch[] {
-  if (candidates.length <= 1) return candidates;
-  const sorted = [...candidates].sort((a, b) => {
-    if (a.start !== b.start) return a.start - b.start;
-    if (b.end !== a.end) return b.end - a.end;
-    return b.priority - a.priority;
-  });
+function resolveOverlapsLinear(streams: CandidateMatch[][], text: string): CandidateMatch[] {
+  if (streams.length === 0) return [];
+  let current = streams;
+  while (current.length > 1) {
+    const next: CandidateMatch[][] = [];
+    for (let i = 0; i < current.length; i += 2) {
+      if (i + 1 < current.length) {
+        next.push(mergeTwoSortedStreams(current[i]!, current[i + 1]!));
+      } else {
+        next.push(current[i]!);
+      }
+    }
+    current = next;
+  }
+  const ordered = current[0]!;
+  if (ordered.length <= 1) return ordered;
 
   const merged: CandidateMatch[] = [];
-  for (const cand of sorted) {
+  for (const cand of ordered) {
     if (merged.length === 0) {
       merged.push(cand);
       continue;
@@ -948,13 +997,14 @@ function resolveOverlaps(candidates: CandidateMatch[], text: string): CandidateM
       continue;
     }
 
-    // Special case: `credential-uri` password sits strictly inside `DATABASE_URL=...` (`env-secret`).
-    // Keep only the tight `credential-uri` password span so non-secret host/db stay visible.
+    // Preserve tight password-only redaction ONLY when the enclosing env-secret value is
+    // strictly a standalone connection URI (e.g. DATABASE_URL=postgres://user:pass@host/db).
     if (
       prev.rule_id === "env-secret" &&
       cand.rule_id === "credential-uri" &&
       cand.start >= prev.start &&
-      cand.end <= prev.end
+      cand.end <= prev.end &&
+      STANDALONE_CRED_URI_RE.test(prev.raw)
     ) {
       merged[merged.length - 1] = cand;
       continue;
@@ -963,12 +1013,12 @@ function resolveOverlaps(candidates: CandidateMatch[], text: string): CandidateM
       cand.rule_id === "env-secret" &&
       prev.rule_id === "credential-uri" &&
       prev.start >= cand.start &&
-      prev.end <= cand.end
+      prev.end <= cand.end &&
+      STANDALONE_CRED_URI_RE.test(cand.raw)
     ) {
       continue;
     }
 
-    // Otherwise merge to full union [min(start), max(end)] using the higher-priority rule metadata
     const winner = cand.priority > prev.priority ? cand : prev;
     const unionStart = prev.start;
     const unionEnd = Math.max(prev.end, cand.end);
@@ -1000,7 +1050,7 @@ function applyRedactions(text: string, matches: readonly { rule_id: string; star
 }
 
 /**
- * Scan text locally for secrets/credentials.
+ * Scan text locally for secrets/credentials in strictly linear O(N) time.
  * Never returns raw secrets in findings; provides safe masked previews and redacted text.
  */
 export function scanSecrets(text: string): DlpScanResult {
@@ -1011,10 +1061,12 @@ export function scanSecrets(text: string): DlpScanResult {
   const isOversized = text.length > MAX_DLP_SCAN_CHARS;
   const bounded = isOversized ? text.slice(0, MAX_DLP_SCAN_CHARS) : text;
   const lower = bounded.toLowerCase();
-  const candidates: CandidateMatch[] = [];
+  const streams: CandidateMatch[][] = [];
 
   if (bounded.includes("-----BEGIN ")) {
-    scanPrivateKeyBlocks(bounded, candidates);
+    const pemStream: CandidateMatch[] = [];
+    scanPrivateKeyBlocks(bounded, pemStream);
+    if (pemStream.length > 0) streams.push(pemStream);
   }
 
   for (const rule of REGEX_RULES) {
@@ -1027,6 +1079,7 @@ export function scanSecrets(text: string): DlpScanResult {
     }
     if (!hasKeyword) continue;
 
+    const ruleStream: CandidateMatch[] = [];
     rule.regex.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = rule.regex.exec(bounded)) !== null) {
@@ -1036,7 +1089,7 @@ export function scanSecrets(text: string): DlpScanResult {
       if (!raw || !span) continue;
       if (rule.validate && !rule.validate(raw, m, bounded)) continue;
 
-      candidates.push({
+      ruleStream.push({
         rule_id: rule.rule_id,
         category: rule.category,
         label: rule.label,
@@ -1046,28 +1099,30 @@ export function scanSecrets(text: string): DlpScanResult {
         raw,
       });
     }
+    if (ruleStream.length > 0) streams.push(ruleStream);
   }
 
-  scanContextualAndEnv(bounded, lower, candidates);
+  scanContextualAndEnv(bounded, lower, streams);
 
   if (isOversized) {
-    // Never append unscanned plaintext verbatim to redacted_preview.
-    candidates.push({
-      rule_id: "oversized-unscanned",
-      category: "oversized",
-      label: "Oversized Unscanned Suffix",
-      priority: 100,
-      start: MAX_DLP_SCAN_CHARS,
-      end: text.length,
-      raw: "",
-    });
+    streams.push([
+      {
+        rule_id: "oversized-unscanned",
+        category: "oversized",
+        label: "Oversized Unscanned Suffix",
+        priority: 100,
+        start: MAX_DLP_SCAN_CHARS,
+        end: text.length,
+        raw: "",
+      },
+    ]);
   }
 
-  if (candidates.length === 0) {
+  if (streams.length === 0) {
     return { detected: false, findings: [], redacted_preview: text };
   }
 
-  const resolved = resolveOverlaps(candidates, text);
+  const resolved = resolveOverlapsLinear(streams, text);
   const findings: DlpFinding[] = resolved.map((c) => ({
     rule_id: c.rule_id,
     category: c.category,

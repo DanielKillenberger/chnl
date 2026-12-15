@@ -1162,6 +1162,20 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     const pemRed = redactSecrets(`prefix ${bigPem} suffix`);
     expect(pemRed.text).toBe("prefix [REDACTED:private-key] suffix");
 
+    // S5 (Round 2): quoted SECRET with high-entropy prefix + URI must NOT expose the prefix
+    const mixedSecretUri = 'SECRET="x9K2mP7qR4vT8nL1 postgres://u:Aq7n3gxRt9Zvb5@db.internal/app"';
+    const mixedRed = redactSecrets(mixedSecretUri);
+    expect(mixedRed.text).not.toContain("x9K2mP7qR4vT8nL1");
+    expect(mixedRed.text).not.toContain("Aq7n3gxRt9Zvb5");
+
+    // S15 (Round 2): prefixed log lines (`config: PASSWORD = ...`, `env: TOKEN="..."`) still detected
+    expect(scanSecrets("config: PASSWORD = Z2WPxY@405bKp9").detected).toBe(true);
+    expect(redactSecrets("config: PASSWORD = Z2WPxY@405bKp9").text).toBe(
+      "config: PASSWORD = [REDACTED:env-secret]",
+    );
+    expect(scanSecrets('env: TOKEN="q2B3zcT301hJ"').detected).toBe(true);
+    expect(redactSecrets('env: TOKEN="q2B3zcT301hJ"').text).toBe('env: TOKEN="[REDACTED:env-secret]"');
+
     // S7: > MAX_DLP_SCAN_CHARS never appends unscanned suffix verbatim
     const oversized = `${"x".repeat(263_000)} sk-ant-api03-9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3mX7kN2qR8vT5wB1yF4zH6cJ0sW9a2f`;
     const overScan = scanSecrets(oversized);
