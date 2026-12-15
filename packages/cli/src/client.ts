@@ -6,6 +6,7 @@ import {
   formatInviteUrl,
   generatePsk,
   InitiatorHandshake,
+  isRoomFrameTag,
   isValidChannelId,
   isValidIsoTimestamp,
   isValidMaxPeers,
@@ -54,9 +55,7 @@ const MAX_RELAY_ERROR_BYTES = 1024;
 
 const CreateChannelResponseSchema = z.object({
   channel_id: z.string().refine(isValidChannelId, "Invalid channel_id from relay"),
-  expires_at: z
-    .string()
-    .refine((value) => Number.isFinite(Date.parse(value)), "Invalid expires_at from relay"),
+  expires_at: z.string().refine(isValidIsoTimestamp, "Invalid expires_at from relay"),
   max_peers: z.number().int().min(MIN_MAX_PEERS).max(MAX_MAX_PEERS).optional(),
 });
 
@@ -64,7 +63,7 @@ const ChannelStatusResponseSchema = z.object({
   status: z.enum(["waiting", "active", "closed"]),
   expires_at: z
     .string()
-    .refine((value) => Number.isFinite(Date.parse(value)), "Invalid expires_at from relay")
+    .refine(isValidIsoTimestamp, "Invalid expires_at from relay")
     .optional(),
   max_peers: z.number().int().min(MIN_MAX_PEERS).max(MAX_MAX_PEERS).optional(),
   peer_count: z.number().int().min(0).max(MAX_MAX_PEERS).optional(),
@@ -376,6 +375,7 @@ export class ChannelPeer extends EventEmitter {
   private session: ChannelSession | null = null;
   private state: PeerState = "waiting";
   private closedReason?: string;
+  private unexpectedRoomFrameError: string | null = null;
   private connectedAt: number | null = null;
   private hasSentOutbound = false;
   private hasReceivedInbound = false;
@@ -592,6 +592,14 @@ export class ChannelPeer extends EventEmitter {
       throw new Error("Relay returned invalid channel creation response");
     }
 
+    if (created.max_peers !== undefined && created.max_peers !== maxPeers) {
+      zeroBytes(psk);
+      throw new Error(
+        `Relay returned mismatched max_peers (${created.max_peers}; expected ${maxPeers})`,
+      );
+    }
+
+    const canonicalExpiresAt = new Date(Date.parse(created.expires_at)).toISOString();
     const endpoints = deriveRelayEndpoints(cleanOrigin, created.channel_id);
     const inviteUrl = formatInviteUrl(endpoints.origin, created.channel_id, psk);
 
@@ -607,7 +615,7 @@ export class ChannelPeer extends EventEmitter {
       throw err;
     }
 
-    const effectiveMaxPeers = created.max_peers ?? maxPeers;
+    const effectiveMaxPeers = maxPeers;
     let peer: ChannelPeer | undefined;
     try {
       if (effectiveMaxPeers > 2) {
@@ -622,7 +630,7 @@ export class ChannelPeer extends EventEmitter {
           p2pStun,
           inviteUrl,
           publicUrl: endpoints.publicUrl,
-          expiresAt: created.expires_at,
+          expiresAt: canonicalExpiresAt,
           purpose: trimmedPurpose,
           ws,
           openedSocket,
@@ -640,13 +648,20 @@ export class ChannelPeer extends EventEmitter {
           p2pStun,
           inviteUrl,
           publicUrl: endpoints.publicUrl,
-          expiresAt: created.expires_at,
+          expiresAt: canonicalExpiresAt,
           purpose: trimmedPurpose,
           ws,
           psk,
           group,
         });
         await group.waitForWelcome(timeoutMs);
+        if (peer.status === "closed") {
+          throw new Error(
+            peer.closeReason
+              ? `Room closed during open: ${peer.closeReason}`
+              : "Room closed during open",
+          );
+        }
         if (options.initialMessage !== undefined) {
           group.enqueueInitialMessage(
             options.initialMessage,
@@ -670,7 +685,7 @@ export class ChannelPeer extends EventEmitter {
         p2pStun,
         inviteUrl,
         publicUrl: endpoints.publicUrl,
-        expiresAt: created.expires_at,
+        expiresAt: canonicalExpiresAt,
         purpose: trimmedPurpose,
         ws,
         openedSocket,
@@ -761,7 +776,17 @@ export class ChannelPeer extends EventEmitter {
         throw new Error("Channel is already closed");
       }
       maxPeers = meta.max_peers ?? DEFAULT_MAX_PEERS;
-      if (maxPeers === 2 && meta.status === "active") {
+      if (!isValidMaxPeers(maxPeers)) {
+        zeroBytes(parsed.psk);
+        throw new Error("Relay returned invalid max_peers");
+      }
+      if (meta.peer_count !== undefined && meta.peer_count > maxPeers) {
+        zeroBytes(parsed.psk);
+        throw new Error(
+          `Relay returned inconsistent peer_count (${meta.peer_count}) exceeding max_peers (${maxPeers})`,
+        );
+      }
+      if (maxPeers === 2 && (meta.status === "active" || (meta.peer_count !== undefined && meta.peer_count >= 2))) {
         zeroBytes(parsed.psk);
         throw new Error("Channel already has two peers connected");
       }
@@ -770,7 +795,7 @@ export class ChannelPeer extends EventEmitter {
         throw new Error(`Room is full (${meta.peer_count}/${maxPeers} peers connected)`);
       }
       if (meta.expires_at) {
-        expiresAt = meta.expires_at;
+        expiresAt = new Date(Date.parse(meta.expires_at)).toISOString();
       }
       if (meta.sealed_meta) {
         const rawPurpose = unsealMeta(parsed.psk, meta.sealed_meta);
@@ -1012,6 +1037,9 @@ export class ChannelPeer extends EventEmitter {
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+    if (this.status === "closed" && this.unexpectedRoomFrameError) {
+      throw new Error(`Channel closed before connected: ${this.unexpectedRoomFrameError}`);
     }
   }
 
@@ -1316,6 +1344,14 @@ export class ChannelPeer extends EventEmitter {
 
   private handleIncomingFrame(frame: Uint8Array): void {
     try {
+      if (frame.length === 0) {
+        throw new ProtocolError("INVALID_FRAME", "Empty frame on 2-agent channel");
+      }
+      if (isRoomFrameTag(frame[0]!)) {
+        const msg = `Unexpected group room frame (0x${frame[0]!.toString(16)}) on 2-agent channel`;
+        this.unexpectedRoomFrameError = `protocol_error: ${msg}`;
+        throw new ProtocolError("INVALID_FRAME", msg);
+      }
       if (this.state === "waiting") {
         if (this.role === "initiator" && this.initiatorHs) {
           if (frame.length === 1 && frame[0] === 0x00 && this.pendingClientHello) {
@@ -1930,7 +1966,13 @@ export class ChannelPeer extends EventEmitter {
 
     if (!this.connectedSettled) {
       this.connectedSettled = true;
-      this.rejectConnected(new Error("Channel closed before connected"));
+      this.rejectConnected(
+        new Error(
+          this.unexpectedRoomFrameError
+            ? `Channel closed before connected: ${this.unexpectedRoomFrameError}`
+            : "Channel closed before connected",
+        ),
+      );
     }
 
     for (const [, resolve] of this.pendingAcks) {

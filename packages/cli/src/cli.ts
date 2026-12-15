@@ -3,7 +3,7 @@ import { lstatSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { ChannelPeer } from "./client.js";
+import { ChannelPeer, type PeerInfo } from "./client.js";
 import { copyToClipboard } from "./clipboard.js";
 import {
   formatTtlRemaining,
@@ -16,7 +16,14 @@ import {
   resolveRelayUrl,
   type TransportKind,
 } from "./config.js";
-import { redactSecrets, scanSecrets } from "./dlp.js";
+import {
+  maskIfSecret,
+  maskPeerInfo,
+  maskPeers,
+  REDACTED_PLACEHOLDER_RE,
+  redactSecrets,
+  scanSecrets,
+} from "./dlp.js";
 import { type GuardMode } from "./guard.js";
 import {
   INBOUND_PROVENANCE_NOTE,
@@ -216,12 +223,12 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
   });
 
   peer.on("peer_joined", (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number }) => {
-    const who = ev.name ? `${sanitizeTerminalText(ev.name)} (${sanitizeTerminalText(ev.peer_id)})` : sanitizeTerminalText(ev.peer_id);
+    const who = ev.name ? `${sanitizeTerminalText(maskIfSecret(ev.name))} (${sanitizeTerminalText(ev.peer_id)})` : sanitizeTerminalText(ev.peer_id);
     process.stderr.write(`\n[joined] ${who} (${ev.peer_count}/${ev.max_peers} peers)\n`);
   });
 
   peer.on("peer_left", (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number }) => {
-    const who = ev.name ? `${sanitizeTerminalText(ev.name)} (${sanitizeTerminalText(ev.peer_id)})` : sanitizeTerminalText(ev.peer_id);
+    const who = ev.name ? `${sanitizeTerminalText(maskIfSecret(ev.name))} (${sanitizeTerminalText(ev.peer_id)})` : sanitizeTerminalText(ev.peer_id);
     process.stderr.write(`\n[left] ${who} (${ev.peer_count}/${ev.max_peers} peers • Sender Keys rotated)\n`);
   });
 
@@ -230,7 +237,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     for (const msg of peer.drainUnread()) {
       const hygiene = sanitizeInboundText(msg.text);
       const sender = msg.from
-        ? `[${sanitizeTerminalText(msg.from.name ?? msg.from.peer_id)}]`
+        ? `[${sanitizeTerminalText(msg.from.name ? maskIfSecret(msg.from.name) : msg.from.peer_id)}]`
         : "peer";
       const toSuffix = msg.to ? ` (direct)` : "";
       const warnSuffix =
@@ -250,7 +257,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
       flushUnreadToStdout();
       if (!closing) {
         process.stderr.write(
-          `\nChannel ended (${sanitizeTerminalText(reason ?? "closed")}). Owned key buffers zeroed.\n`,
+          `\nChannel ended (${sanitizeTerminalText(maskIfSecret(reason ?? "closed"))}). Owned key buffers zeroed.\n`,
         );
         rl.close();
       }
@@ -283,6 +290,12 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
       }
       to = match[1]!;
       body = match[2]!.trim();
+      if (REDACTED_PLACEHOLDER_RE.test(to)) {
+        process.stderr.write(
+          "  ! Cannot route directed message by a redacted display name. Specify the target peer_id instead.\n",
+        );
+        return;
+      }
     }
     if (!body) return;
     const dlp = scanSecrets(body);
@@ -536,6 +549,11 @@ async function handleJoin(
     throw new Error("--to requires a non-empty peer_id or peer name");
   }
   const to = toProvided ? (rawTo as string).trim() : undefined;
+  if (to !== undefined && REDACTED_PLACEHOLDER_RE.test(to)) {
+    throw new Error(
+      "Cannot route directed message by a redacted display name. Specify the target peer_id instead.",
+    );
+  }
   const sendMsg = typeof flags.send === "string" ? flags.send : undefined;
   const recvOnce = flags.recv === true;
   if (toProvided && sendMsg === undefined) {
@@ -630,7 +648,7 @@ async function handleJoin(
   const peer = await ChannelPeer.join({ url, mode, ...(name ? { name } : {}) });
   process.stderr.write(`✓ Connected — ${statusLine(peer)}\n`);
   if (peer.purpose) {
-    process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
+    process.stderr.write(`Purpose: ${sanitizeTerminalText(maskIfSecret(peer.purpose))}\n`);
   }
 
   // Non-interactive script/agent mode (--send and/or --recv)
@@ -642,6 +660,7 @@ async function handleJoin(
           process.stdout.write(
             `${JSON.stringify({
               ...res,
+              ...(res.to ? { to: maskPeerInfo(res.to) } : {}),
               ...(preparedSend.redacted
                 ? {
                     redacted: true,
@@ -665,6 +684,8 @@ async function handleJoin(
           totalHidden += h.sanitized_hidden_chars;
           return {
             ...m,
+            ...(m.from ? { from: maskPeerInfo(m.from) } : {}),
+            ...(m.to ? { to: maskPeerInfo(m.to) } : {}),
             text: h.text,
             ...(h.sanitized_hidden_chars > 0
               ? { sanitized_hidden_chars: h.sanitized_hidden_chars }
@@ -674,6 +695,18 @@ async function handleJoin(
         process.stdout.write(
           `${JSON.stringify({
             ...res,
+            ...(res.peers ? { peers: maskPeers(res.peers) } : {}),
+            ...(res.events
+              ? {
+                  events: res.events.map((ev) => ({
+                    ...ev,
+                    ...(ev.name !== undefined ? { name: maskIfSecret(ev.name) } : {}),
+                  })),
+                }
+              : {}),
+            ...(res.closed_reason !== undefined
+              ? { closed_reason: maskIfSecret(res.closed_reason) }
+              : {}),
             ...(sanitized.length > 0
               ? {
                   source: INBOUND_PROVENANCE_SOURCE,

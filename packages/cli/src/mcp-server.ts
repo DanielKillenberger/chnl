@@ -38,7 +38,15 @@ import {
   resolveRelayUrl,
   type TransportKind,
 } from "./config.js";
-import { type DlpFinding, redactSecrets, scanSecrets } from "./dlp.js";
+import {
+  type DlpFinding,
+  maskIfSecret,
+  maskPeerInfo,
+  maskPeers,
+  REDACTED_PLACEHOLDER_RE,
+  redactSecrets,
+  scanSecrets,
+} from "./dlp.js";
 import {
   DEFAULT_APPROVAL_TIMEOUT_MS,
   defaultGuardEvaluator,
@@ -157,11 +165,6 @@ function formatFindingSummary(findings: readonly DlpFinding[]): string {
   return findings.map((f) => `${f.label} (${f.masked_preview})`).join(", ");
 }
 
-function maskIfSecret(text: string): string {
-  const scan = scanSecrets(text);
-  return scan.detected ? scan.redacted_preview : text;
-}
-
 function formatSafeMcpError(errOrMessage: unknown, maxChars = 200): string {
   const raw =
     errOrMessage instanceof Error
@@ -189,6 +192,11 @@ function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { err
   const target = rawTo.trim();
   if (!target) {
     return { error: "Target recipient `to` must not be empty" };
+  }
+  if (REDACTED_PLACEHOLDER_RE.test(target)) {
+    return {
+      error: "Cannot route directed message by a redacted display name. Specify the target peer_id instead.",
+    };
   }
   const peers = peer.peers;
   // Reserve valid peer-ID syntax (`p1`, `p2`, ...) exclusively for ID lookup so a departed
@@ -841,6 +849,8 @@ export class AgentChannelMcpRuntime {
 
       const sanitizedMsg: SanitizedReceivedMessage = {
         ...rawMsg,
+        ...(rawMsg.from ? { from: maskPeerInfo(rawMsg.from) } : {}),
+        ...(rawMsg.to ? { to: maskPeerInfo(rawMsg.to) } : {}),
         text: decision.text,
         ...(decision.sanitized_hidden_chars && decision.sanitized_hidden_chars > 0
           ? { sanitized_hidden_chars: decision.sanitized_hidden_chars }
@@ -1273,7 +1283,7 @@ export class AgentChannelMcpRuntime {
         guardState.pendingRosterEvents.push({
           type: "peer_joined",
           peer_id: ev.peer_id,
-          ...(ev.name ? { name: ev.name } : {}),
+          ...(safeName ? { name: safeName } : {}),
           at: ev.at,
         });
         this.wakeGuardWaiters(guardState);
@@ -1331,7 +1341,7 @@ export class AgentChannelMcpRuntime {
         guardState.pendingRosterEvents.push({
           type: "peer_left",
           peer_id: ev.peer_id,
-          ...(ev.name ? { name: ev.name } : {}),
+          ...(safeName ? { name: safeName } : {}),
           at: ev.at,
         });
         this.wakeGuardWaiters(guardState);
@@ -1428,7 +1438,8 @@ export class AgentChannelMcpRuntime {
       guardState.closeAbort.abort();
       guardState.pendingInbound.length = 0;
       guardState.pendingInboundBytes = 0;
-      this.watchHttp?.markClosed(peer.channelId, peer.closeReason);
+      const safeCloseReason = peer.closeReason ? maskIfSecret(peer.closeReason) : undefined;
+      this.watchHttp?.markClosed(peer.channelId, safeCloseReason);
       this.scheduleClosedEviction(peer);
     }
   }
@@ -1835,7 +1846,7 @@ export class AgentChannelMcpRuntime {
             peer_id: peer.peerId,
             max_peers: peer.maxPeers,
             ...(peer.name ? { name: peer.name } : {}),
-            ...(peer.maxPeers > 2 ? { peers: peer.peers } : {}),
+            ...(peer.maxPeers > 2 ? { peers: maskPeers(peer.peers) } : {}),
             mode: peer.mode,
             guard: effectiveGuard,
             transport: peer.transport,
@@ -2112,11 +2123,11 @@ export class AgentChannelMcpRuntime {
               peer_id: peer.peerId,
               max_peers: peer.maxPeers,
               ...(peer.name ? { name: peer.name } : {}),
-              peers: peer.peers,
+              peers: maskPeers(peer.peers),
               mode: peer.mode,
               guard: effectiveGuard,
               transport: peer.transport,
-              purpose: peer.purpose ?? null,
+              purpose: peer.purpose ? maskIfSecret(peer.purpose) : null,
               fingerprint: peer.fingerprint ?? null,
               fingerprint_hex: peer.sasHex ?? null,
               expires_at: peer.expiresAt,
@@ -2164,11 +2175,11 @@ export class AgentChannelMcpRuntime {
             peer_id: peer.peerId,
             max_peers: peer.maxPeers,
             ...(peer.name ? { name: peer.name } : {}),
-            peers: peer.peers,
+            peers: maskPeers(peer.peers),
             mode: peer.mode,
             guard: effectiveGuard,
             transport: peer.transport,
-            purpose: peer.purpose ?? null,
+            purpose: peer.purpose ? maskIfSecret(peer.purpose) : null,
             fingerprint: peer.fingerprint ?? null,
             fingerprint_hex: peer.sasHex ?? null,
             expires_at: peer.expiresAt,
@@ -2184,7 +2195,7 @@ export class AgentChannelMcpRuntime {
             ...(droppedCount > 0 ? { dropped_count: droppedCount } : {}),
             messages: sanitizedMessages,
             ...(rosterEvents.length > 0 ? { events: rosterEvents } : {}),
-            ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
+            ...(peer.closeReason ? { closed_reason: maskIfSecret(peer.closeReason) } : {}),
             ...(watchUrl ? { watch_url: watchUrl } : {}),
             watch_command: WATCH_COMMAND,
             watch_hint: buildWatchHint(watchUrl),
@@ -2424,7 +2435,7 @@ export class AgentChannelMcpRuntime {
             status: result.status,
             delivered: result.delivered,
             transport: result.transport,
-            ...(result.to ? { to: result.to } : {}),
+            ...(result.to ? { to: maskPeerInfo(result.to) } : {}),
             ...(result.recipient_count !== undefined ? { recipient_count: result.recipient_count } : {}),
             ...(result.queued_count !== undefined ? { queued_count: result.queued_count } : {}),
             ...(wasRedacted ? { redacted: true } : {}),
@@ -2485,10 +2496,10 @@ export class AgentChannelMcpRuntime {
           mode: peer.mode,
           guard: guardState.mode,
           transport: peer.transport,
-          ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
+          ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: maskPeers(peer.peers) } : {}),
           ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
           ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-          ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
+          ...(peer.closeReason ? { closed_reason: maskIfSecret(peer.closeReason) } : {}),
         });
 
         const totalTimeoutMs = Math.max(0, Math.round((timeout_seconds ?? 60) * 1000));

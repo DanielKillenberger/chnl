@@ -14,12 +14,14 @@ import {
   FRAME_DATA,
   FRAME_GROUP_DATA,
   InitiatorHandshake,
+  isValidGroupMaxPeers,
   isValidIsoTimestamp,
   isValidMessageId,
   LocalSenderKey,
   MAX_GROUP_ENVELOPE_BYTES,
   MAX_GROUP_FRAME_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_ROOM_LIFETIME_JOINS,
   normalizePeerName,
   P2P_CAP_ACK_ID,
   ProtocolError,
@@ -177,9 +179,11 @@ export class GroupRoomPeer extends EventEmitter {
   private initialAuthFailureMessage: string | null = null;
   private welcomeGraceTimer: NodeJS.Timeout | null = null;
   private readonly failedPeerNums = new Set<number>();
+  private readonly retiredPeerNums = new Set<number>();
 
   private state: PeerState = "waiting";
   private closedReason?: string;
+  private localProtocolError: string | null = null;
   private connectedAt: number | null = null;
   private hasSentOutbound = false;
   private hasReceivedInbound = false;
@@ -218,6 +222,12 @@ export class GroupRoomPeer extends EventEmitter {
 
   constructor(params: GroupRoomPeerParams) {
     super();
+    if (!isValidGroupMaxPeers(params.maxPeers)) {
+      throw new ProtocolError(
+        "INVALID_FRAME",
+        `Invalid group room max_peers: ${String(params.maxPeers)}`,
+      );
+    }
     this.channelId = params.channelId;
     this.role = params.role;
     this.maxPeers = params.maxPeers;
@@ -386,12 +396,16 @@ export class GroupRoomPeer extends EventEmitter {
     return this.enqueuePreJoinMessage(text, redacted);
   }
 
+  private formatClosedBeforeError(prefix: string): Error {
+    return new Error(this.localProtocolError ? `${prefix}: ${this.localProtocolError}` : prefix);
+  }
+
   async waitForWelcome(timeoutMs = 15_000): Promise<void> {
+    if (this.state === "closed") {
+      throw this.formatClosedBeforeError("Room closed before welcome");
+    }
     if (this.welcomeReceived) {
       return;
-    }
-    if (this.state === "closed") {
-      throw new Error("Channel is closed");
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -405,15 +419,18 @@ export class GroupRoomPeer extends EventEmitter {
     } finally {
       if (timer) clearTimeout(timer);
     }
+    if (this.status === "closed") {
+      throw this.formatClosedBeforeError("Room closed before welcome");
+    }
   }
 
   async waitUntilConnected(timeoutMs = 15_000): Promise<void> {
     await this.waitForWelcome(timeoutMs);
-    if (this.connectedSettled && this.state !== "closed") {
-      return;
-    }
     if (this.state === "closed") {
-      throw new Error("Channel is closed");
+      throw this.formatClosedBeforeError("Room closed before connected");
+    }
+    if (this.connectedSettled) {
+      return;
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -429,6 +446,9 @@ export class GroupRoomPeer extends EventEmitter {
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+    if (this.status === "closed" && this.localProtocolError) {
+      throw this.formatClosedBeforeError("Room closed before connected");
     }
   }
 
@@ -675,6 +695,12 @@ export class GroupRoomPeer extends EventEmitter {
   }
 
   private fanOutGroupFrame(groupFrame: Uint8Array, recipients: readonly RemotePeerEntry[]): void {
+    if (recipients.length > this.maxPeers - 1) {
+      throw new ProtocolError(
+        "INVALID_FRAME",
+        `Group broadcast recipient count (${recipients.length}) exceeds room capacity (${this.maxPeers - 1})`,
+      );
+    }
     const p2pPeers: RemotePeerEntry[] = [];
     const relayTargets: number[] = [];
     for (const peer of recipients) {
@@ -704,7 +730,13 @@ export class GroupRoomPeer extends EventEmitter {
       if (this.ws.readyState !== WebSocket.OPEN) {
         throw new Error("Room relay WebSocket is not open; broadcast could not be sent");
       }
-      this.ws.send(encodeRoomMulticast(relayTargets, groupFrame), { binary: true });
+      this.ws.send(
+        encodeRoomMulticast(relayTargets, groupFrame, {
+          maxPeers: this.maxPeers,
+          senderPeerNum: this.myPeerNum,
+        }),
+        { binary: true },
+      );
     }
   }
 
@@ -877,6 +909,9 @@ export class GroupRoomPeer extends EventEmitter {
   }
 
   private enqueuePreJoinMessage(text: string, redacted = false): ReceivedMessage {
+    if (this.state === "closed") {
+      throw new Error("Channel is closed");
+    }
     if (this.preJoinQueue.length >= MAX_PRE_JOIN_QUEUE) {
       throw new Error(
         `Pre-join outbound queue is full (max ${MAX_PRE_JOIN_QUEUE} messages). Wait for a peer to join before sending more.`,
@@ -930,7 +965,7 @@ export class GroupRoomPeer extends EventEmitter {
         return;
       }
       if (!isBinary) {
-        this.finalizeClose("protocol_error: non-binary frame", true);
+        this.finalizeClose("protocol_error: non-binary frame", true, false, true);
         return;
       }
       this.handleWsFrame(toUint8Array(data));
@@ -956,7 +991,7 @@ export class GroupRoomPeer extends EventEmitter {
 
   private handleWsFrame(frame: Uint8Array): void {
     if (frame.length === 0) {
-      this.finalizeClose("protocol_error: empty frame", true);
+      this.finalizeClose("protocol_error: empty frame", true, false, true);
       return;
     }
 
@@ -967,6 +1002,18 @@ export class GroupRoomPeer extends EventEmitter {
           throw new ProtocolError("INVALID_FRAME", "Expected ROOM_WELCOME as first room frame");
         }
         const welcome = decodeRoomWelcome(frame);
+        if (welcome.maxPeers !== this.maxPeers) {
+          throw new ProtocolError(
+            "INVALID_FRAME",
+            `ROOM_WELCOME max_peers mismatch (got ${welcome.maxPeers}, expected ${this.maxPeers})`,
+          );
+        }
+        if (welcome.peerNums.length > this.maxPeers - 1) {
+          throw new ProtocolError(
+            "INVALID_FRAME",
+            `ROOM_WELCOME peer count (${welcome.peerNums.length}) exceeds room capacity (${this.maxPeers - 1})`,
+          );
+        }
         this.myPeerNum = welcome.myPeerNum;
         this.myPeerId = welcome.myPeerId;
         this.ownerPeerNum = welcome.ownerPeerNum;
@@ -1000,6 +1047,18 @@ export class GroupRoomPeer extends EventEmitter {
       if (tag === ROOM_TAG_PEER_JOINED) {
         const ev = decodeRoomPeerEvent(frame);
         if (ev.peerNum !== this.myPeerNum && !this.remotePeers.has(ev.peerNum)) {
+          if (this.retiredPeerNums.has(ev.peerNum)) {
+            throw new ProtocolError(
+              "INVALID_FRAME",
+              `ROOM_PEER_JOINED reused retired peer number ${ev.peerNum}`,
+            );
+          }
+          if (this.remotePeers.size >= this.maxPeers - 1) {
+            throw new ProtocolError(
+              "INVALID_FRAME",
+              `ROOM_PEER_JOINED exceeds room capacity (${this.maxPeers} max_peers)`,
+            );
+          }
           this.startPeerHandshake(ev.peerNum);
         }
         return;
@@ -1031,7 +1090,7 @@ export class GroupRoomPeer extends EventEmitter {
       throw new ProtocolError("INVALID_FRAME", `Unknown room frame tag: 0x${tag.toString(16)}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "protocol_error";
-      this.finalizeClose(`protocol_error: ${msg}`, true);
+      this.finalizeClose(`protocol_error: ${msg}`, true, false, true);
     }
   }
 
@@ -1040,9 +1099,22 @@ export class GroupRoomPeer extends EventEmitter {
       !this.psk ||
       peerNum === this.myPeerNum ||
       this.remotePeers.has(peerNum) ||
-      this.failedPeerNums.has(peerNum)
+      this.failedPeerNums.has(peerNum) ||
+      this.retiredPeerNums.has(peerNum)
     ) {
       return;
+    }
+    if (this.remotePeers.size >= this.maxPeers - 1) {
+      throw new ProtocolError(
+        "INVALID_FRAME",
+        `Room peer count exceeds capacity (${this.maxPeers} max_peers)`,
+      );
+    }
+    if (1 + this.remotePeers.size + this.retiredPeerNums.size >= MAX_ROOM_LIFETIME_JOINS) {
+      throw new ProtocolError(
+        "INVALID_FRAME",
+        `Room lifetime peer admission budget (${MAX_ROOM_LIFETIME_JOINS}) exceeded`,
+      );
     }
     const peerId = formatPeerId(peerNum);
     const pairRole: "initiator" | "responder" = this.myPeerNum < peerNum ? "initiator" : "responder";
@@ -1142,6 +1214,7 @@ export class GroupRoomPeer extends EventEmitter {
     }
 
     this.failedPeerNums.add(entry.peerNum);
+    this.retiredPeerNums.add(entry.peerNum);
     this.remotePeers.delete(entry.peerNum);
     entry.stage = "failed";
     entry.authenticated = false;
@@ -1190,6 +1263,10 @@ export class GroupRoomPeer extends EventEmitter {
   private handlePairRelayPayload(fromPeerNum: number, payload: Uint8Array): void {
     let entry = this.remotePeers.get(fromPeerNum);
     if (!entry) {
+      // Never re-admit a retired/failed peer via late or raced frames.
+      if (this.retiredPeerNums.has(fromPeerNum) || this.failedPeerNums.has(fromPeerNum)) {
+        return;
+      }
       // Peer frame raced slightly ahead of ROOM_PEER_JOINED; only accept if responder
       if (this.myPeerNum > fromPeerNum && this.psk) {
         this.startPeerHandshake(fromPeerNum);
@@ -1626,6 +1703,7 @@ export class GroupRoomPeer extends EventEmitter {
       this.maybeResolveJoinHandshakes();
       return;
     }
+    this.retiredPeerNums.add(peerNum);
     const wasAuthenticated = entry.authenticated;
     const hadSenderKey = entry.senderKeySent || entry.authenticated;
     const leftName = entry.name;
@@ -2155,6 +2233,8 @@ export class GroupRoomPeer extends EventEmitter {
         this.finalizeClose(
           `protocol_error: ${this.initialAuthFailureMessage ?? "handshake_auth_failed"}`,
           true,
+          false,
+          true,
         );
         return;
       }
@@ -2237,7 +2317,12 @@ export class GroupRoomPeer extends EventEmitter {
     }
   }
 
-  private finalizeClose(reason: string, closeSocket: boolean, clearUnread = false): void {
+  private finalizeClose(
+    reason: string,
+    closeSocket: boolean,
+    clearUnread = false,
+    isLocalProtocolError = false,
+  ): void {
     if (this.state === "closed") {
       if (clearUnread) {
         this.clearUnread();
@@ -2246,6 +2331,9 @@ export class GroupRoomPeer extends EventEmitter {
     }
     this.state = "closed";
     this.closedReason = reason;
+    if (isLocalProtocolError) {
+      this.localProtocolError = reason;
+    }
     this.inviteUrl = null;
 
     if (clearUnread) {
@@ -2262,6 +2350,7 @@ export class GroupRoomPeer extends EventEmitter {
       this.welcomeGraceTimer = null;
     }
     this.failedPeerNums.clear();
+    this.retiredPeerNums.clear();
     if (this.meshHelper) {
       const helper = this.meshHelper;
       this.meshHelper = null;
@@ -2291,11 +2380,11 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (!this.welcomeSettled) {
       this.welcomeSettled = true;
-      this.rejectWelcome(new Error("Room closed before welcome"));
+      this.rejectWelcome(this.formatClosedBeforeError("Room closed before welcome"));
     }
     if (!this.connectedSettled) {
       this.connectedSettled = true;
-      this.rejectConnected(new Error("Room closed before connected"));
+      this.rejectConnected(this.formatClosedBeforeError("Room closed before connected"));
     }
 
     for (const [, resolve] of this.pendingAcks) {

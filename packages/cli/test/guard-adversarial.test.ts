@@ -21,7 +21,7 @@ import {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -2240,5 +2240,560 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     }
     expect(inboundPrompts.some((m) => m.includes("from-p1-departed-during-join"))).toBe(false);
     expect(allTexts).toEqual(["from-p2-still-connected"]);
+  });
+
+  it("Exploit 20 (B4.1 — Mask secret-bearing closed_reason in channel_join, channel_recv, and Watch UI)", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const rt = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: true,
+    });
+    cleanups.push(() => rt.shutdown());
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cli = new Client({ name: "b41-check", version: "1.0.0" });
+    await Promise.all([rt.start(sT), cli.connect(cT)]);
+    cleanups.push(() => cli.close());
+
+    // Case A: Opener immediately sends encrypted close carrying a canary secret during channel_join
+    const openerA = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      initialMessage: "hi before secret close",
+    });
+    cleanups.push(() => openerA.close());
+    openerA.once("connected", () => {
+      void openerA.close(`closing with ${OPENAI_CANARY}`);
+    });
+
+    const joinA = parseToolJson<{
+      channel_id: string;
+      status: string;
+      closed_reason?: string;
+      watch_url?: string;
+      messages: Array<{ text: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_join",
+        arguments: { url: openerA.url, initial_wait_ms: 400 },
+      }),
+    );
+    expect(joinA.status).toBe("closed");
+    expect(joinA.closed_reason).toContain("[REDACTED:");
+    expect(joinA.closed_reason).not.toContain(OPENAI_CANARY);
+    expect(JSON.stringify(joinA)).not.toContain(OPENAI_CANARY);
+
+    // Watch HTTP SSE stream must also mask the already-closed channel's close reason
+    expect(joinA.watch_url).toBeTruthy();
+    const parsedWatch = new URL(joinA.watch_url!);
+    const token = parsedWatch.hash.slice(1);
+    const sseRes = await fetch(`${parsedWatch.origin}/events`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        origin: parsedWatch.origin,
+        "sec-fetch-site": "same-origin",
+      },
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    const sseText = await sseRes.text();
+    expect(sseText).not.toContain(OPENAI_CANARY);
+    const dataLine = sseText
+      .split("\n")
+      .find((line) => line.startsWith("data: "));
+    expect(dataLine).toBeTruthy();
+    const snapshot = JSON.parse(dataLine!.slice("data: ".length)) as {
+      type: string;
+      status: string;
+      reason?: string;
+    };
+    expect(snapshot.type).toBe("snapshot");
+    expect(snapshot.status).toBe("closed");
+    expect(snapshot.reason).toContain("[REDACTED:openai-api-key]");
+    expect(snapshot.reason).not.toContain(OPENAI_CANARY);
+
+    // Case B: Peer closes with a canary secret after join; channel_recv must mask closed_reason
+    const openerB = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+    });
+    cleanups.push(() => openerB.close());
+
+    const joinB = parseToolJson<{ channel_id: string; status: string }>(
+      await cli.callTool({
+        name: "channel_join",
+        arguments: { url: openerB.url, initial_wait_ms: 100 },
+      }),
+    );
+    expect(joinB.status).toBe("connected");
+
+    await openerB.close(`goodbye ${OPENAI_CANARY}`);
+    const recvB = parseToolJson<{ status: string; closed_reason?: string }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinB.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    expect(recvB.status).toBe("closed");
+    expect(recvB.closed_reason).toContain("[REDACTED:");
+    expect(recvB.closed_reason).not.toContain(OPENAI_CANARY);
+    expect(JSON.stringify(recvB)).not.toContain(OPENAI_CANARY);
+  });
+
+  it("Exploit 21 (B5.1 — Canonical ISO-8601 expires_at validation rejects non-canonical/secret-bearing relay timestamps and canonicalizes valid offsets)", async () => {
+    let returnedExpiresAt = "";
+    let wsUpgrades = 0;
+
+    const hostileServer = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "POST" && url.pathname === "/api/channels") {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              channel_id: "amber-lynx-4k9",
+              expires_at: returnedExpiresAt,
+              max_peers: 2,
+            }),
+          );
+        });
+        return;
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/api/channels/")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "waiting",
+            expires_at: returnedExpiresAt,
+            max_peers: 2,
+            peer_count: 1,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const hostileWss = new WebSocketServer({ noServer: true });
+    const relaySockets: WebSocket[] = [];
+    hostileServer.on("upgrade", (req, socket, head) => {
+      wsUpgrades += 1;
+      hostileWss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("error", () => {});
+        const slot = relaySockets.length;
+        relaySockets.push(ws);
+        ws.on("message", (data, isBinary) => {
+          const other = relaySockets[slot === 0 ? 1 : 0];
+          if (other && other.readyState === WebSocket.OPEN) {
+            other.send(data, { binary: isBinary });
+          }
+        });
+        if (slot === 1 && relaySockets[0]?.readyState === WebSocket.OPEN) {
+          relaySockets[0].send(new Uint8Array([0x00]), { binary: true });
+        }
+      });
+    });
+    await new Promise<void>((r) => hostileServer.listen(0, "127.0.0.1", () => r()));
+    cleanups.push(async () => {
+      for (const ws of hostileWss.clients) ws.terminate();
+      await new Promise<void>((r) => hostileWss.close(() => r()));
+      await new Promise<void>((r) => hostileServer.close(() => r()));
+    });
+    const hostileOrigin = `http://127.0.0.1:${(hostileServer.address() as { port: number }).port}`;
+    const pskB64 = Buffer.alloc(16, 9).toString("base64url");
+    const joinUrl = `${hostileOrigin}/amber-lynx-4k9#${pskB64}`;
+
+    // Verify loose Date.parse()-accepted hostile timestamps are all rejected BEFORE any WebSocket upgrade
+    const hostileTimestamps = [
+      `Tue Dec 15 2026 20:00:00 GMT+0000 (${OPENAI_CANARY})`,
+      `2026-12-15T20:00:00Z (${OPENAI_CANARY})`,
+      "2026-02-31T12:00:00Z",
+      "Dec 15, 2026 20:00:00 UTC",
+    ];
+    for (const badTs of hostileTimestamps) {
+      returnedExpiresAt = badTs;
+      await expect(
+        ChannelPeer.open({ relayUrl: hostileOrigin, mode: "relay", timeoutMs: 2_000 }),
+      ).rejects.toThrow(/invalid channel creation response/i);
+      await expect(
+        ChannelPeer.join({ url: joinUrl, mode: "relay", handshakeTimeoutMs: 2_000 }),
+      ).rejects.toThrow(/invalid channel status response/i);
+    }
+    expect(wsUpgrades).toBe(0);
+
+    // MCP channel_open must also reject and never echo the hostile expires_at secret
+    const rt = new AgentChannelMcpRuntime({
+      relayUrl: hostileOrigin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rt.shutdown());
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cli = new Client({ name: "b51-check", version: "1.0.0" });
+    await Promise.all([rt.start(sT), cli.connect(cT)]);
+    cleanups.push(() => cli.close());
+
+    returnedExpiresAt = `Tue Dec 15 2026 20:00:00 GMT+0000 (${OPENAI_CANARY})`;
+    const mcpOpenErr = await cli.callTool({ name: "channel_open", arguments: {} });
+    expect(mcpOpenErr.isError).toBe(true);
+    expect(JSON.stringify(mcpOpenErr)).not.toContain(OPENAI_CANARY);
+
+    // Valid non-UTC offset ISO-8601 timestamp is accepted and stored as canonical UTC `.toISOString()`
+    const futureDate = new Date(Date.now() + 600_000);
+    const futureUtcMs = Math.floor(futureDate.getTime() / 1000) * 1000;
+    const plus2 = new Date(futureUtcMs + 2 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "+02:00");
+    const expectedCanonicalUtc = new Date(futureUtcMs).toISOString();
+    returnedExpiresAt = plus2;
+
+    const peer = await ChannelPeer.open({ relayUrl: hostileOrigin, mode: "relay", timeoutMs: 2_000 });
+    cleanups.push(() => peer.close());
+    expect(peer.expiresAt).toBe(expectedCanonicalUtc);
+
+    const joiner = await ChannelPeer.join({ url: peer.url, mode: "relay", handshakeTimeoutMs: 2_000 });
+    cleanups.push(() => joiner.close());
+    expect(joiner.expiresAt).toBe(expectedCanonicalUtc);
+  });
+
+  it("Exploit 22 (SEC8 — Mask secret-bearing peer metadata across MCP channel_join, channel_recv, and channel_send)", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const rt = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rt.shutdown());
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cli = new Client({ name: "sec8-check", version: "1.0.0" });
+    await Promise.all([rt.start(sT), cli.connect(cT)]);
+    cleanups.push(() => cli.close());
+
+    // Legacy room opener sets secret-bearing purpose and display name
+    const legacyOpener = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      maxPeers: 4,
+      purpose: `secret topic ${OPENAI_CANARY}`,
+      name: `owner-${GITHUB_CANARY}`,
+    });
+    cleanups.push(() => legacyOpener.close());
+
+    // 1. channel_join must mask purpose and opener's peer name while preserving canonical peer_id
+    const joinRes = parseToolJson<{
+      channel_id: string;
+      peer_id: string;
+      purpose: string | null;
+      peers: Array<{ peer_id: string; name?: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_join",
+        arguments: { url: legacyOpener.url, name: "clean-mcp-agent", initial_wait_ms: 150 },
+      }),
+    );
+    expect(joinRes.purpose).toContain("[REDACTED:openai-api-key]");
+    expect(joinRes.purpose).not.toContain(OPENAI_CANARY);
+    const p1InJoin = joinRes.peers.find((p) => p.peer_id === "p1");
+    expect(p1InJoin?.name).toBe("owner-[REDACTED:github-token]");
+    expect(JSON.stringify(joinRes)).not.toContain(OPENAI_CANARY);
+    expect(JSON.stringify(joinRes)).not.toContain(GITHUB_CANARY);
+
+    // 2. Legacy 3rd peer joins with secret-bearing name -> channel_recv roster event & peers must mask name
+    const legacyPeer3 = await ChannelPeer.join({
+      url: legacyOpener.url,
+      mode: "relay",
+      name: `bot-${GITHUB_CANARY}`,
+    });
+    cleanups.push(() => legacyPeer3.close());
+
+    const recvJoin = parseToolJson<{
+      peers?: Array<{ peer_id: string; name?: string }>;
+      events?: Array<{ type: string; peer_id: string; name?: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinRes.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    const joinEvent = recvJoin.events?.find((e) => e.type === "peer_joined" && e.peer_id === legacyPeer3.peerId);
+    expect(joinEvent?.name).toBe("bot-[REDACTED:github-token]");
+    const p3InPeers = recvJoin.peers?.find((p) => p.peer_id === legacyPeer3.peerId);
+    expect(p3InPeers?.name).toBe("bot-[REDACTED:github-token]");
+    expect(JSON.stringify(recvJoin)).not.toContain(GITHUB_CANARY);
+
+    // 3. channel_send directed to legacyPeer3 by canonical peer_id masks returned `to.name`
+    const sendRes = parseToolJson<{
+      status: string;
+      to?: { peer_id: string; name?: string };
+    }>(
+      await cli.callTool({
+        name: "channel_send",
+        arguments: {
+          channel_id: joinRes.channel_id,
+          to: legacyPeer3.peerId,
+          message: "hello peer 3",
+        },
+      }),
+    );
+    expect(sendRes.status).toBe("sent");
+    expect(sendRes.to).toEqual({
+      peer_id: legacyPeer3.peerId,
+      name: "bot-[REDACTED:github-token]",
+    });
+    expect(JSON.stringify(sendRes)).not.toContain(GITHUB_CANARY);
+
+    // 4. Inbound message from legacyPeer3 preserves normal text while masking msg.from.name
+    await legacyPeer3.send("ordinary message body", { to: joinRes.peer_id });
+    const recvMsg = parseToolJson<{
+      messages: Array<{
+        text: string;
+        from?: { peer_id: string; name?: string };
+        to?: { peer_id: string; name?: string };
+      }>;
+    }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinRes.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    expect(recvMsg.messages).toHaveLength(1);
+    expect(recvMsg.messages[0]!.text).toBe("ordinary message body");
+    expect(recvMsg.messages[0]!.from).toEqual({
+      peer_id: legacyPeer3.peerId,
+      name: "bot-[REDACTED:github-token]",
+    });
+    expect(JSON.stringify(recvMsg)).not.toContain(GITHUB_CANARY);
+
+    // 5. S7: Spoofed peer registering the literal masked name of p1 cannot hijack directed sends
+    const spoofedPeer = await ChannelPeer.join({
+      url: legacyOpener.url,
+      mode: "relay",
+      name: "owner-[REDACTED:github-token]",
+    });
+    cleanups.push(() => spoofedPeer.close());
+    // Wait for MCP peer to register spoofedPeer in its roster
+    const recvSpoofJoin = parseToolJson<{
+      events?: Array<{ type: string; peer_id: string; name?: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinRes.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    expect(recvSpoofJoin.events?.some((e) => e.peer_id === spoofedPeer.peerId)).toBe(true);
+
+    // Attempting to send directed message using the redacted display name MUST fail closed
+    const misroutedRes = await cli.callTool({
+      name: "channel_send",
+      arguments: {
+        channel_id: joinRes.channel_id,
+        to: "owner-[REDACTED:github-token]",
+        message: "private for p1 only",
+      },
+    });
+    expect(misroutedRes.isError).toBe(true);
+    expect(JSON.stringify(misroutedRes)).toMatch(/redacted display name|peer_id/i);
+    // Confirm spoofedPeer received ZERO messages
+    const spoofRecv = await spoofedPeer.recv(0.15);
+    expect(spoofRecv.messages).toHaveLength(0);
+
+    // Explicit canonical peer_id routing to p1 still succeeds and delivers ONLY to p1
+    const directP1Res = parseToolJson<{ status: string; to?: { peer_id: string; name?: string } }>(
+      await cli.callTool({
+        name: "channel_send",
+        arguments: {
+          channel_id: joinRes.channel_id,
+          to: "p1",
+          message: "private by peer_id",
+        },
+      }),
+    );
+    expect(directP1Res.status).toBe("sent");
+    expect(directP1Res.to).toEqual({
+      peer_id: "p1",
+      name: "owner-[REDACTED:github-token]",
+    });
+    const p1Recv = await legacyOpener.recv(2);
+    expect(p1Recv.messages.map((m) => m.text)).toContain("private by peer_id");
+    const spoofRecvAfter = await spoofedPeer.recv(0.15);
+    expect(spoofRecvAfter.messages).toHaveLength(0);
+
+    // 6. LegacyPeer3 leaves -> peer_left event masks name while preserving canonical peer_id
+    await legacyPeer3.leave("done");
+    const recvLeave = parseToolJson<{
+      events?: Array<{ type: string; peer_id: string; name?: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinRes.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    const leaveEvent = recvLeave.events?.find((e) => e.type === "peer_left" && e.peer_id === legacyPeer3.peerId);
+    expect(leaveEvent?.name).toBe("bot-[REDACTED:github-token]");
+    expect(JSON.stringify(recvLeave)).not.toContain(GITHUB_CANARY);
+  });
+
+  it("Exploit 23 (SEC9 — Standalone CLI masks secret-bearing closed_reason in both non-interactive and interactive modes)", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+    const binPath = resolve(import.meta.dirname, "../dist/bin.js");
+
+    // Part A: Non-interactive `chnl join --recv` JSON output masks closed_reason (and preserves library contract)
+    const opener = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      purpose: `purpose ${GITHUB_CANARY}`,
+    });
+    cleanups.push(() => opener.close());
+    opener.once("connected", () => {
+      void opener.close(`closing ${OPENAI_CANARY}`);
+    });
+
+    const nonInteractive = await execFileAsync(
+      process.execPath,
+      [binPath, "join", opener.url, "--mode", "relay", "--recv", "--timeout", "3"],
+      { env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin } },
+    );
+    const parsedRecv = JSON.parse(nonInteractive.stdout.trim()) as {
+      status: string;
+      closed_reason?: string;
+    };
+    expect(parsedRecv.status).toBe("closed");
+    expect(parsedRecv.closed_reason).toContain("[REDACTED:openai-api-key]");
+    expect(nonInteractive.stdout).not.toContain(OPENAI_CANARY);
+    expect(nonInteractive.stderr).not.toContain(OPENAI_CANARY);
+    expect(nonInteractive.stderr).not.toContain(GITHUB_CANARY);
+    expect(nonInteractive.stderr).toContain("[REDACTED:github-token]");
+
+    // Part B: Interactive `chnl open` stderr close notice masks secret-bearing peer close reason
+    const child = spawn(
+      process.execPath,
+      [binPath, "open", "--mode", "relay", "--no-copy"],
+      {
+        env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    cleanups.push(async () => {
+      if (child.exitCode === null) {
+        child.kill("SIGKILL");
+      }
+    });
+
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    const inviteUrlPromise = new Promise<string>((resolveUrl, rejectUrl) => {
+      const timer = setTimeout(() => rejectUrl(new Error(`Timed out waiting for invite URL; stderr=${stderrBuf}`)), 5_000);
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdoutBuf += chunk.toString("utf8");
+        const newlineIdx = stdoutBuf.indexOf("\n");
+        if (newlineIdx !== -1) {
+          clearTimeout(timer);
+          resolveUrl(stdoutBuf.slice(0, newlineIdx).trim());
+        }
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        rejectUrl(new Error(`CLI exited early with code ${code}; stderr=${stderrBuf}`));
+      });
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+    });
+
+    const inviteUrl = await inviteUrlPromise;
+    const peerJoiner = await ChannelPeer.join({ url: inviteUrl, mode: "relay" });
+    cleanups.push(() => peerJoiner.close());
+    await peerJoiner.close(`bye ${OPENAI_CANARY}`);
+
+    const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
+      const timer = setTimeout(() => rejectExit(new Error(`Interactive CLI did not exit on peer close; stderr=${stderrBuf}`)), 5_000);
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        resolveExit(code);
+      });
+    });
+    expect(exitCode).toBe(0);
+    expect(stderrBuf).toContain("Channel ended (");
+    expect(stderrBuf).toContain("[REDACTED:openai-api-key]");
+    expect(stderrBuf).not.toContain(OPENAI_CANARY);
+    expect(stdoutBuf).not.toContain(OPENAI_CANARY);
+
+    // Part C (S7): Standalone CLI rejects redacted display names as directed `--to` and `/to` targets
+    const roomOpener = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      maxPeers: 4,
+      name: `owner-${GITHUB_CANARY}`,
+    });
+    cleanups.push(() => roomOpener.close());
+    const spoofPeer = await ChannelPeer.join({
+      url: roomOpener.url,
+      mode: "relay",
+      name: "owner-[REDACTED:github-token]",
+    });
+    cleanups.push(() => spoofPeer.close());
+
+    // Non-interactive `join --to owner-[REDACTED:github-token] --send ...` fails closed
+    let cliRejected = false;
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          binPath,
+          "join",
+          roomOpener.url,
+          "--mode",
+          "relay",
+          "--to",
+          "owner-[REDACTED:github-token]",
+          "--send",
+          "private cli message",
+        ],
+        { env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin } },
+      );
+    } catch (err) {
+      cliRejected = true;
+      const e = err as { code?: number; stderr?: string };
+      expect(e.code).toBe(1);
+      expect(e.stderr ?? "").toMatch(/redacted display name|peer_id/i);
+    }
+    expect(cliRejected).toBe(true);
+    expect((await spoofPeer.recv(0.15)).messages).toHaveLength(0);
+
+    // Explicit `--to p1` succeeds and delivers strictly to p1
+    const okSend = await execFileAsync(
+      process.execPath,
+      [
+        binPath,
+        "join",
+        roomOpener.url,
+        "--mode",
+        "relay",
+        "--to",
+        "p1",
+        "--send",
+        "private cli by id",
+      ],
+      { env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin } },
+    );
+    const parsedSend = JSON.parse(okSend.stdout.trim()) as {
+      status: string;
+      to?: { peer_id: string; name?: string };
+    };
+    expect(parsedSend.status).toBe("sent");
+    expect(parsedSend.to).toEqual({
+      peer_id: "p1",
+      name: "owner-[REDACTED:github-token]",
+    });
+    expect(okSend.stdout).not.toContain(GITHUB_CANARY);
+    expect((await roomOpener.recv(2)).messages.map((m) => m.text)).toContain("private cli by id");
+    expect((await spoofPeer.recv(0.15)).messages).toHaveLength(0);
   });
 });

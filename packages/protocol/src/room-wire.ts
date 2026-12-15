@@ -1,11 +1,13 @@
 import { ProtocolError } from "./errors.js";
 
 export const MIN_MAX_PEERS = 2;
+export const MIN_GROUP_MAX_PEERS = 3;
 export const MAX_MAX_PEERS = 16;
 export const DEFAULT_MAX_PEERS = 2;
 
 export const MAX_PEER_NUM = 65535;
 export const MAX_PEER_NAME_CHARS = 64;
+export const MAX_ROOM_LIFETIME_JOINS = 128;
 
 /** Maximum encrypted group frame payload carried over the DO relay (256 KiB). */
 export const MAX_GROUP_FRAME_BYTES = 256 * 1024;
@@ -32,6 +34,19 @@ export function isValidMaxPeers(value: unknown): value is number {
     value >= MIN_MAX_PEERS &&
     value <= MAX_MAX_PEERS
   );
+}
+
+export function isValidGroupMaxPeers(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= MIN_GROUP_MAX_PEERS &&
+    value <= MAX_MAX_PEERS
+  );
+}
+
+export function isRoomFrameTag(tag: number): boolean {
+  return tag >= ROOM_TAG_WELCOME && tag <= ROOM_TAG_DESTROY;
 }
 
 export function isValidPeerNum(value: unknown): value is number {
@@ -119,10 +134,10 @@ export function encodeRoomWelcome(params: {
   if (!isValidPeerNum(params.myPeerNum) || !isValidPeerNum(params.ownerPeerNum)) {
     throw new ProtocolError("INVALID_PEER_ID", "Invalid peer number in ROOM_WELCOME");
   }
-  if (!isValidMaxPeers(params.maxPeers)) {
+  if (!isValidGroupMaxPeers(params.maxPeers)) {
     throw new ProtocolError("INVALID_FRAME", "Invalid maxPeers in ROOM_WELCOME");
   }
-  if (params.peerNums.length > MAX_MAX_PEERS - 1) {
+  if (params.peerNums.length > params.maxPeers - 1) {
     throw new ProtocolError("INVALID_FRAME", "Too many peers in ROOM_WELCOME");
   }
   const out = new Uint8Array(7 + params.peerNums.length * 2);
@@ -131,11 +146,16 @@ export function encodeRoomWelcome(params: {
   out[3] = params.maxPeers;
   writeU16Be(out, 4, params.ownerPeerNum);
   out[6] = params.peerNums.length;
+  const seen = new Set<number>([params.myPeerNum]);
   for (let i = 0; i < params.peerNums.length; i++) {
     const peerNum = params.peerNums[i]!;
-    if (!isValidPeerNum(peerNum)) {
-      throw new ProtocolError("INVALID_PEER_ID", "Invalid existing peer number in ROOM_WELCOME");
+    if (!isValidPeerNum(peerNum) || seen.has(peerNum)) {
+      throw new ProtocolError(
+        "INVALID_PEER_ID",
+        "Duplicate or invalid existing peer number in ROOM_WELCOME",
+      );
     }
+    seen.add(peerNum);
     writeU16Be(out, 7 + i * 2, peerNum);
   }
   return out;
@@ -151,9 +171,9 @@ export function decodeRoomWelcome(frame: Uint8Array): RoomWelcomeMessage {
   const count = frame[6]!;
   if (
     !isValidPeerNum(myPeerNum) ||
-    !isValidMaxPeers(maxPeers) ||
+    !isValidGroupMaxPeers(maxPeers) ||
     !isValidPeerNum(ownerPeerNum) ||
-    count > MAX_MAX_PEERS - 1 ||
+    count > maxPeers - 1 ||
     frame.length !== 7 + count * 2
   ) {
     throw new ProtocolError("INVALID_FRAME", "Malformed ROOM_WELCOME payload");
@@ -299,12 +319,35 @@ export function decodeRoomGroupFrom(frame: Uint8Array): {
   };
 }
 
+export interface RoomMulticastOptions {
+  readonly maxPeers?: number;
+  readonly senderPeerNum?: number;
+}
+
+function resolveMulticastLimits(options?: RoomMulticastOptions): {
+  maxTargets: number;
+  senderPeerNum?: number;
+} {
+  if (options?.maxPeers !== undefined && !isValidGroupMaxPeers(options.maxPeers)) {
+    throw new ProtocolError("INVALID_FRAME", "Invalid maxPeers for ROOM_MULTICAST");
+  }
+  if (options?.senderPeerNum !== undefined && !isValidPeerNum(options.senderPeerNum)) {
+    throw new ProtocolError("INVALID_PEER_ID", "Invalid sender peer number for ROOM_MULTICAST");
+  }
+  return {
+    maxTargets: (options?.maxPeers ?? MAX_MAX_PEERS) - 1,
+    ...(options?.senderPeerNum !== undefined ? { senderPeerNum: options.senderPeerNum } : {}),
+  };
+}
+
 /** Client → DO: `[0x86][count: u8][to_1: u16_be]...[to_count: u16_be][payload]` */
 export function encodeRoomMulticast(
   targetPeerNums: readonly number[],
   payload: Uint8Array,
+  options?: RoomMulticastOptions,
 ): Uint8Array {
-  if (targetPeerNums.length === 0 || targetPeerNums.length > MAX_MAX_PEERS - 1) {
+  const { maxTargets, senderPeerNum } = resolveMulticastLimits(options);
+  if (targetPeerNums.length === 0 || targetPeerNums.length > maxTargets) {
     throw new ProtocolError("INVALID_FRAME", "Invalid recipient count for ROOM_MULTICAST");
   }
   if (payload.byteLength === 0 || payload.byteLength > MAX_GROUP_FRAME_BYTES) {
@@ -314,26 +357,35 @@ export function encodeRoomMulticast(
   const out = new Uint8Array(headerLen + payload.byteLength);
   out[0] = ROOM_TAG_MULTICAST;
   out[1] = targetPeerNums.length;
+  const seen = new Set<number>();
   for (let i = 0; i < targetPeerNums.length; i++) {
     const target = targetPeerNums[i]!;
-    if (!isValidPeerNum(target)) {
-      throw new ProtocolError("INVALID_PEER_ID", "Invalid target peer number in ROOM_MULTICAST");
+    if (!isValidPeerNum(target) || seen.has(target) || (senderPeerNum !== undefined && target === senderPeerNum)) {
+      throw new ProtocolError(
+        "INVALID_PEER_ID",
+        "Duplicate, self, or invalid target peer number in ROOM_MULTICAST",
+      );
     }
+    seen.add(target);
     writeU16Be(out, 2 + i * 2, target);
   }
   out.set(payload, headerLen);
   return out;
 }
 
-export function decodeRoomMulticast(frame: Uint8Array): {
+export function decodeRoomMulticast(
+  frame: Uint8Array,
+  options?: RoomMulticastOptions,
+): {
   targetPeerNums: number[];
   payload: Uint8Array;
 } {
+  const { maxTargets, senderPeerNum } = resolveMulticastLimits(options);
   if (frame.length < 5 || frame[0] !== ROOM_TAG_MULTICAST) {
     throw new ProtocolError("INVALID_FRAME", "Invalid ROOM_MULTICAST frame");
   }
   const count = frame[1]!;
-  if (count === 0 || count > MAX_MAX_PEERS - 1) {
+  if (count === 0 || count > maxTargets) {
     throw new ProtocolError("INVALID_FRAME", "Invalid recipient count in ROOM_MULTICAST");
   }
   const headerLen = 2 + count * 2;
@@ -345,13 +397,14 @@ export function decodeRoomMulticast(frame: Uint8Array): {
   const seen = new Set<number>();
   for (let i = 0; i < count; i++) {
     const pNum = readU16Be(frame, 2 + i * 2);
-    if (!isValidPeerNum(pNum)) {
-      throw new ProtocolError("INVALID_PEER_ID", "Invalid target peer number in ROOM_MULTICAST");
+    if (!isValidPeerNum(pNum) || seen.has(pNum) || (senderPeerNum !== undefined && pNum === senderPeerNum)) {
+      throw new ProtocolError(
+        "INVALID_PEER_ID",
+        "Duplicate, self, or invalid target peer number in ROOM_MULTICAST",
+      );
     }
-    if (!seen.has(pNum)) {
-      seen.add(pNum);
-      targetPeerNums.push(pNum);
-    }
+    seen.add(pNum);
+    targetPeerNums.push(pNum);
   }
   return {
     targetPeerNums,

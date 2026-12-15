@@ -829,3 +829,81 @@ async fn mesh_initiator_rejects_reflected_liveness_probe() {
     let _ = echo_task.await;
     drop(init_out);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mesh_enforces_max_peers_capacity_and_broadcast_limits() {
+    // 1. Reject max_peers: 2 on InitMesh (mesh is strictly for 3..=16 group rooms)
+    {
+        let (mut in_w, in_r) = tokio::io::duplex(64 * 1024);
+        let (out_w, _out_r) = tokio::io::duplex(64 * 1024);
+        let handle = tokio::spawn(run_session(in_r, out_w));
+        send_ctrl(
+            &mut in_w,
+            json!({ "type": "init_mesh", "alpn": "ac-mesh-cap-2", "stun": false, "timeout_ms": 2000, "max_peers": 2 }),
+        )
+        .await;
+        drop(in_w);
+        let res = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("task hung")
+            .expect("task panicked");
+        let err = res.expect_err("expected Err for max_peers=2");
+        assert!(
+            err.contains("max_peers must be between 3"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 2. max_peers: 3 allows 2 remote peers and rejects a 3rd AddPeer + oversized BroadcastData
+    let (mut in_w, in_r) = tokio::io::duplex(64 * 1024);
+    let (out_w, mut out_r) = tokio::io::duplex(64 * 1024);
+    let handle = tokio::spawn(run_session(in_r, out_w));
+
+    send_ctrl(
+        &mut in_w,
+        json!({ "type": "init_mesh", "alpn": "ac-mesh-cap-3", "stun": false, "timeout_ms": 4000, "max_peers": 3 }),
+    )
+    .await;
+    let (my_id, my_addrs) = match recv_ctrl(&mut out_r).await {
+        OutboundControl::Ready { endpoint_id, addrs } => (endpoint_id, addrs),
+        other => panic!("expected Ready, got {other:?}"),
+    };
+
+    let tok = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA";
+    // Add 2 pending responder peers (fills max_remote_peers = 2)
+    send_ctrl(
+        &mut in_w,
+        json!({ "type": "add_peer", "peer_id": 2, "role": "responder", "peer_endpoint_id": my_id, "peer_addrs": my_addrs, "auth_token": tok, "timeout_ms": 4000 }),
+    )
+    .await;
+    send_ctrl(
+        &mut in_w,
+        json!({ "type": "add_peer", "peer_id": 3, "role": "initiator", "peer_endpoint_id": my_id, "peer_addrs": ["127.0.0.1:1"], "auth_token": tok, "timeout_ms": 4000 }),
+    )
+    .await;
+    // 3rd remote peer MUST be rejected immediately as mesh full
+    send_ctrl(
+        &mut in_w,
+        json!({ "type": "add_peer", "peer_id": 4, "role": "initiator", "peer_endpoint_id": my_id, "peer_addrs": ["127.0.0.1:1"], "auth_token": tok, "timeout_ms": 4000 }),
+    )
+    .await;
+    match tokio::time::timeout(Duration::from_secs(3), recv_ctrl(&mut out_r))
+        .await
+        .expect("expected PeerFailed for 3rd peer")
+    {
+        OutboundControl::PeerFailed { peer_id, message } => {
+            assert_eq!(peer_id, 4);
+            assert!(message.contains("mesh full"), "unexpected message: {message}");
+        }
+        other => panic!("expected PeerFailed for peer 4, got {other:?}"),
+    }
+
+    // BroadcastData with 3 targets (> max_remote_peers = 2) MUST terminate session with error
+    send_broadcast_data(&mut in_w, &[2, 3, 4], b"too-many-targets").await;
+    drop(in_w);
+    let res = tokio::time::timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("mesh task hung")
+        .expect("mesh task panicked");
+    assert!(res.is_err(), "expected error on oversized broadcast targets");
+}

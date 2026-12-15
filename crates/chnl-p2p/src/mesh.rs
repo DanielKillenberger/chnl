@@ -11,7 +11,7 @@ use crate::stun::probe_reflexive_addr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::AtomicUsize;
@@ -55,6 +55,15 @@ fn derive_mesh_liveness_proofs(
 enum MeshStdoutMsg {
     Control(OutboundControl),
     PeerData { peer_id: u16, payload: Vec<u8> },
+}
+
+fn try_send_ctrl(
+    stdout_tx: &mpsc::Sender<MeshStdoutMsg>,
+    ctrl: OutboundControl,
+) -> Result<(), String> {
+    stdout_tx
+        .try_send(MeshStdoutMsg::Control(ctrl))
+        .map_err(|_| "mesh stdout control queue saturated".to_string())
 }
 
 enum InternalPeerEvent {
@@ -183,8 +192,8 @@ where
     if alpn_str.is_empty() || alpn_str.len() > 255 {
         return Err("invalid ALPN length".to_string());
     }
-    if !(2..=MAX_MESH_PEERS).contains(&max_peers) {
-        return Err(format!("max_peers must be between 2 and {MAX_MESH_PEERS}"));
+    if !(3..=MAX_MESH_PEERS).contains(&max_peers) {
+        return Err(format!("max_peers must be between 3 and {MAX_MESH_PEERS}"));
     }
     let max_remote_peers = (max_peers - 1) as usize;
     let alpn = Arc::new(alpn_str.into_bytes());
@@ -339,12 +348,16 @@ where
                                     reader_task,
                                 },
                             );
-                            let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
+                            if let Err(err) = try_send_ctrl(
+                                &stdout_tx,
                                 OutboundControl::PeerConnected {
                                     peer_id,
                                     remote_addr: None,
                                 },
-                            ));
+                            ) {
+                                final_result = Err(err);
+                                break;
+                            }
                         } else {
                             writer_task.abort();
                             reader_task.abort();
@@ -356,17 +369,24 @@ where
                             if let Some(slot) = peers.remove(&peer_id) {
                                 slot.shutdown(&pending_accepts);
                             }
-                            let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
-                                OutboundControl::PeerFailed { peer_id, message },
-                            ));
+                            if let Err(err) =
+                                try_send_ctrl(&stdout_tx, OutboundControl::PeerFailed { peer_id, message })
+                            {
+                                final_result = Err(err);
+                                break;
+                            }
                         }
                     }
                     InternalPeerEvent::Disconnected { peer_id, reason } => {
                         if let Some(slot) = peers.remove(&peer_id) {
                             slot.shutdown(&pending_accepts);
-                            let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
+                            if let Err(err) = try_send_ctrl(
+                                &stdout_tx,
                                 OutboundControl::PeerDisconnected { peer_id, reason },
-                            ));
+                            ) {
+                                final_result = Err(err);
+                                break;
+                            }
                         }
                     }
                 }
@@ -390,32 +410,44 @@ where
                         timeout_ms,
                     }))) => {
                         if peer_id == 0 || peers.contains_key(&peer_id) || peers.len() >= max_remote_peers {
-                            let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
+                            if let Err(err) = try_send_ctrl(
+                                &stdout_tx,
                                 OutboundControl::PeerFailed {
                                     peer_id,
                                     message: "invalid peer_id, duplicate peer, or mesh full".to_string(),
                                 },
-                            ));
+                            ) {
+                                final_result = Err(err);
+                                break;
+                            }
                             continue;
                         }
                         let parsed_id = match EndpointId::from_str(&peer_endpoint_id) {
                             Ok(id) => id,
                             Err(e) => {
-                                let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
+                                if let Err(err) = try_send_ctrl(
+                                    &stdout_tx,
                                     OutboundControl::PeerFailed {
                                         peer_id,
                                         message: format!("invalid peer_endpoint_id: {e}"),
                                     },
-                                ));
+                                ) {
+                                    final_result = Err(err);
+                                    break;
+                                }
                                 continue;
                             }
                         };
                         let token_bytes = match decode_base64url_32(&auth_token) {
                             Ok(t) => t,
                             Err(msg) => {
-                                let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
+                                if let Err(err) = try_send_ctrl(
+                                    &stdout_tx,
                                     OutboundControl::PeerFailed { peer_id, message: msg },
-                                ));
+                                ) {
+                                    final_result = Err(err);
+                                    break;
+                                }
                                 continue;
                             }
                         };
@@ -428,12 +460,16 @@ where
                             }
                         }
                         if parsed_addrs.is_empty() {
-                            let _ = stdout_tx.try_send(MeshStdoutMsg::Control(
+                            if let Err(err) = try_send_ctrl(
+                                &stdout_tx,
                                 OutboundControl::PeerFailed {
                                     peer_id,
                                     message: "peer_addrs contains no valid socket addresses".to_string(),
                                 },
-                            ));
+                            ) {
+                                final_result = Err(err);
+                                break;
+                            }
                             continue;
                         }
                         let effective_ms = if timeout_ms > 0 { timeout_ms } else { default_timeout_ms }
@@ -549,18 +585,48 @@ where
                     }
                     Some(Ok(IpcFrame::PeerData { peer_id, payload })) => {
                         let shared = Arc::new(payload);
-                        send_to_mesh_peer(peer_id, shared, &mut peers, &pending_accepts, &stdout_tx);
+                        if let Err(err) = send_to_mesh_peer(
+                            peer_id,
+                            shared,
+                            &mut peers,
+                            &pending_accepts,
+                            &stdout_tx,
+                        ) {
+                            final_result = Err(err);
+                            break;
+                        }
                     }
                     Some(Ok(IpcFrame::BroadcastData { peer_ids, payload })) => {
+                        if peer_ids.len() > max_remote_peers {
+                            final_result = Err(format!(
+                                "broadcast target count ({}) exceeds mesh capacity ({max_remote_peers})",
+                                peer_ids.len()
+                            ));
+                            break;
+                        }
+                        let mut seen = HashSet::with_capacity(peer_ids.len());
+                        if !peer_ids.iter().all(|id| seen.insert(*id)) {
+                            final_result =
+                                Err("duplicate peer_id in broadcast targets".to_string());
+                            break;
+                        }
                         let shared = Arc::new(payload);
+                        let mut ctrl_err: Option<String> = None;
                         for peer_id in peer_ids {
-                            send_to_mesh_peer(
+                            if let Err(err) = send_to_mesh_peer(
                                 peer_id,
                                 Arc::clone(&shared),
                                 &mut peers,
                                 &pending_accepts,
                                 &stdout_tx,
-                            );
+                            ) {
+                                ctrl_err = Some(err);
+                                break;
+                            }
+                        }
+                        if let Some(err) = ctrl_err {
+                            final_result = Err(err);
+                            break;
                         }
                     }
                     Some(Ok(_)) => {
@@ -587,7 +653,7 @@ fn send_to_mesh_peer(
     peers: &mut HashMap<u16, PeerSlot>,
     pending_accepts: &Mutex<HashMap<EndpointId, PendingAcceptEntry>>,
     stdout_tx: &mpsc::Sender<MeshStdoutMsg>,
-) {
+) -> Result<(), String> {
     let failed_reason = match peers.get(&peer_id) {
         Some(PeerSlot::Connected { out_tx, .. }) => match out_tx.try_send(payload) {
             Ok(()) => None,
@@ -600,11 +666,15 @@ fn send_to_mesh_peer(
         if let Some(slot) = peers.remove(&peer_id) {
             slot.shutdown(pending_accepts);
         }
-        let _ = stdout_tx.try_send(MeshStdoutMsg::Control(OutboundControl::PeerDisconnected {
-            peer_id,
-            reason: reason.to_string(),
-        }));
+        try_send_ctrl(
+            stdout_tx,
+            OutboundControl::PeerDisconnected {
+                peer_id,
+                reason: reason.to_string(),
+            },
+        )?;
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
