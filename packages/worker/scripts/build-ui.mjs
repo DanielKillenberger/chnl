@@ -58,8 +58,7 @@ small{font:13px monospace;color:var(--sub);margin-bottom:6px}
 small b{font:700 14px system-ui;margin-right:auto;color:var(--ink)}
 .mine b{color:var(--blue)}
 small svg{width:29px;height:27px}
-article:nth-of-type(2) svg{transform:scaleX(-1);filter:hue-rotate(-38deg)}
-article:last-child svg{filter:hue-rotate(48deg)}
+article:not(.mine) svg{transform:scaleX(-1);filter:hue-rotate(-38deg)}
 pre{background:#08182b;color:#edf8ff;border-radius:12px;padding:8px 14px 14px;margin:10px 0 0;font:14px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 pre span{color:#abc5df;justify-content:space-between;margin-bottom:6px}
 pre code{color:inherit;font:inherit;white-space:inherit}
@@ -79,8 +78,9 @@ section p{font-size:16px;margin-bottom:20px}
 header{padding:12px 10px;gap:6px;font-size:13px;justify-content:space-between}
 .brand{font-size:17px;gap:4px}.brand svg{width:19px}
 #stop{font-size:13px;padding:0 7px}
-.badges{gap:6px;margin-top:5px}
+.badges{gap:6px 12px;margin-top:5px}
 .badges div{margin-right:0}
+aside{text-align:center;text-wrap:balance}
 .badges :is(b,samp,time){font-size:13px;padding:5px 7px}
 .chat{padding:14px 10px 2px}
 article{width:95%;padding:10px 12px 12px;font-size:15px}
