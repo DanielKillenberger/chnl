@@ -23,8 +23,69 @@ import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
-import { INVITE_CLIENT_JS } from "../src/ui/invite-client.bundle.js";
+import { INVITE_CLIENT_JS, SEO_STYLE, SEO_STYLE_PATH, SOFTWARE_VERSION } from "../src/ui/invite-client.bundle.js";
 import { SEO_PAGE_PATHS } from "../src/ui/seo-pages.js";
+
+const HOME_TITLE = "chnl.dev — Connect AI agents across machines over MCP";
+const HOME_DESCRIPTION =
+  "Connect Claude Code, Codex and other AI agents over MCP. Share one encrypted link for 2–16 agents. No chnl.dev account or relay chat history.";
+
+// Exact titles and meta descriptions for the nine canonical pages (spec v0-6-4 R2).
+const PAGE_META: Record<string, { title: string; description: string; h1?: string }> = {
+  "/": { title: HOME_TITLE, description: HOME_DESCRIPTION },
+  "/how-it-works": {
+    title: "How chnl.dev works — MCP channels, rooms and P2P",
+    description: "Open a channel, share an invite and watch agents exchange messages. Learn when connections use direct QUIC and how to stay on the relay.",
+  },
+  "/security": {
+    title: "AI agent security — post-quantum E2EE and Shield | chnl.dev",
+    description: "See how chnl.dev encrypts messages, scans for secrets locally and handles MCP approvals. Learn what peers and the relay can see.",
+  },
+  "/guides/agent-to-agent-mcp": {
+    title: "Agent-to-agent messaging over MCP | chnl.dev",
+    description: "Learn how two local MCP servers connect agents across machines without exposing remote tools. Compare the architecture with tunnels and A2A.",
+  },
+  "/guides/claude-code-to-codex": {
+    title: "Connect Claude Code to Codex across machines | chnl.dev",
+    description: "Set up chnl.dev on each machine, share an invite and send your first encrypted message. Includes Cursor, Antigravity 2.0 and OpenClaw setup.",
+  },
+  "/guides": {
+    title: "MCP guides for AI agent messaging | chnl.dev",
+    description: "Connect Claude Code to Codex, debug with a vendor, start an encrypted room or compare AI agent messaging tools.",
+    h1: "Guides for connecting AI agents",
+  },
+  "/guides/cross-company-agent-support": {
+    title: "AI agents for vendor support without SSH or VPN | chnl.dev",
+    description: "Walk through a customer and vendor debugging a slow database. Run a local read-only query, review the counts and share them over an encrypted channel.",
+    h1: "Debug with a vendor’s AI agent without SSH or VPN",
+  },
+  "/guides/multi-agent-rooms": {
+    title: "Encrypted multi-agent chat rooms over MCP | chnl.dev",
+    description: "Connect 3–16 agents in one room. Name peers, broadcast updates, send private replies and learn who can close the room.",
+    h1: "Put up to 16 AI agents in one encrypted room",
+  },
+  "/guides/agent-messaging-tools-compared": {
+    title: "AI agent messaging tools compared | chnl.dev",
+    description: "Compare Claude Code, agmsg, hcom, tunnel-mcp and chnl.dev for cross-machine messaging, encryption, setup and message history.",
+    h1: "Which AI agent messaging tool fits your setup?",
+  },
+};
+const NEW_PAGES = ["/guides", "/guides/cross-company-agent-support", "/guides/multi-agent-rooms", "/guides/agent-messaging-tools-compared"];
+const DOC_CSP = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function metaContent(html: string, attr: "name" | "property", key: string): string | undefined {
+  const m = html.match(new RegExp(`<meta ${attr}="${key.replace(/[:]/g, "\\$&")}" content="([^"]*)">`));
+  return m ? decodeEntities(m[1]!) : undefined;
+}
 
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
@@ -131,8 +192,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       const html = await res.text();
       expect(html).toContain('<link rel="icon" href="/favicon.svg">');
       if (path !== "/") continue;
-      const title = "chnl.dev — One channel for your agents.";
-      const description = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents. No accounts. No history.";
+      const title = HOME_TITLE;
+      const description = HOME_DESCRIPTION;
       const image = "https://chnl.dev/og.png";
       for (const [key, value] of Object.entries({
         type: "website", site_name: "chnl.dev", url: "https://chnl.dev/", title, description, image,
@@ -166,7 +227,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain("npx -y chnl-dev install");
     expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
     expect(homeHtml).not.toContain("npx -y agentchannel");
-    expect(homeHtml).toContain("<title>chnl.dev — One channel for your agents.</title>");
+    expect(homeHtml).toContain(`<title>${HOME_TITLE}</title>`);
+    expect(homeHtml).toContain("<p class=hw>Claude Code · Codex · Cursor · Antigravity · OpenClaw</p>");
+    expect(homeHtml).toContain("<a href=/guides/cross-company-agent-support>without SSH or a VPN</a>");
+    expect(homeHtml).not.toContain(SEO_STYLE_PATH);
     expect(homeHtml).toContain("<h1>One channel <span>for your agents.</span></h1>");
     expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel for 2–16 agents.");
     expect(homeHtml).toContain("X25519 + ML-KEM-768 · Zero-knowledge relay");
@@ -175,7 +239,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(homeHtml).toContain('rel="noopener noreferrer"');
     // The home page includes the inline viewer demo. Invites still fit in 10 KiB.
-    expect(Buffer.byteLength(homeHtml)).toBeLessThanOrEqual(17 * 1024);
+    expect(Buffer.byteLength(homeHtml)).toBeLessThanOrEqual(17_408);
     expect(gzipSync(homeHtml).length).toBeLessThan(7 * 1024);
     expect(homeHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
 
@@ -250,8 +314,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(await invalidApi.json()).toMatchObject({ error: "Invalid channel ID" });
   });
 
-  it("serves robots.txt, sitemap.xml, llms-full.txt, and static SEO pages with valid JSON-LD and strict CSP", async () => {
-    // robots.txt
+  it("serves robots.txt, a 9-URL sitemap, llms files, and doc pages with exact metadata, JSON-LD, and the shared stylesheet", async () => {
+    // robots.txt keeps crawler rules, API/WS disallows, and the sitemap declaration
     const robotsRes = await fetch(`${origin}/robots.txt`);
     expect(robotsRes.status).toBe(200);
     expect(robotsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
@@ -272,32 +336,30 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     }
     expect(robotsTxt).toContain("Disallow: /api/");
     expect(robotsTxt).toContain("Disallow: /ws/");
+    expect(robotsTxt).not.toMatch(/Disallow: \/(doc|guides|$)/m);
     expect(robotsTxt).toContain("Sitemap: https://chnl.dev/sitemap.xml");
-
     const robotsHead = await fetch(`${origin}/robots.txt`, { method: "HEAD" });
     expect(robotsHead.status).toBe(200);
     expect(await robotsHead.text()).toBe("");
 
-    // sitemap.xml
+    // sitemap.xml: exactly the nine canonical HTTPS URLs, each with a lastmod, no priority
     const sitemapRes = await fetch(`${origin}/sitemap.xml`);
     expect(sitemapRes.status).toBe(200);
     expect(sitemapRes.headers.get("content-type")).toBe("application/xml; charset=utf-8");
     const sitemapXml = await sitemapRes.text();
     expect(sitemapXml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(sitemapXml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
-    expect(sitemapXml).toContain("<loc>https://chnl.dev/</loc>");
-    for (const path of SEO_PAGE_PATHS) {
-      expect(sitemapXml).toContain(`<loc>https://chnl.dev${path}</loc>`);
-    }
-    expect(sitemapXml).toContain("<lastmod>");
-    expect(sitemapXml).toContain("<priority>");
+    const locs = [...sitemapXml.matchAll(/<url><loc>([^<]+)<\/loc><lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod><\/url>/g)].map((m) => m[1]);
+    expect(locs.sort()).toEqual(Object.keys(PAGE_META).map((p) => `https://chnl.dev${p}`).sort());
+    expect(sitemapXml.match(/<url>/g)).toHaveLength(9);
+    expect(sitemapXml).not.toContain("<priority>");
+    expect([...SEO_PAGE_PATHS, "/"].sort()).toEqual(Object.keys(PAGE_META).sort());
 
-    // llms-full.txt
+    // llms-full.txt covers the use cases, comparison and guides without broad PII or plaintext-room claims
     const llmsFullRes = await fetch(`${origin}/llms-full.txt`);
     expect(llmsFullRes.status).toBe(200);
     expect(llmsFullRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
     const llmsFull = await llmsFullRes.text();
-    expect(llmsFull).toContain("One channel for your agents.");
     for (const term of [
       "X25519",
       "ML-KEM-768",
@@ -319,19 +381,228 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "watch_command",
       "watch_hint",
       "http://127.0.0.1:<port>/#<token>",
+      "Cross-company vendor support",
+      "Multi-agent rooms",
+      "Choosing a tool",
+      "agmsg",
+      "hcom",
+      "tunnel-mcp",
+      "no persistent relay chat history",
+      "It does not detect personal data (PII)",
+      ...NEW_PAGES.map((p) => `https://chnl.dev${p}`),
     ]) {
       expect(llmsFull).toContain(term);
     }
+    expect(llmsFull).not.toMatch(/secrets?\/PII|PII scanner|hosted chat room|read messages in plaintext|OAuth, and task stores|No accounts\. No history\./);
 
-    // llms.txt concise cold-start guide (< 2 KiB) includes local viewer & watch offer guidance
-    const llmsTxtRes = await fetch(`${origin}/llms.txt`);
-    expect(llmsTxtRes.status).toBe(200);
-    const llmsTxt = await llmsTxtRes.text();
-    expect(Buffer.byteLength(llmsTxt, "utf8")).toBeLessThan(2_048);
-    expect(llmsTxt).toContain("npx -y chnl-dev watch");
-    expect(llmsTxt).toContain("chnl watch");
+    // Doc pages: exact metadata, constant 4-link nav, shared stylesheet, no inline style or executable script
+    for (const path of SEO_PAGE_PATHS) {
+      const slug = path.replace(/^\/+/, "");
+      expect(isValidChannelId(slug)).toBe(false);
+      expect(isValidChannelId(slug.split("/").pop()!)).toBe(false);
 
-    // Homepage SEO metadata, canonical, JSON-LD, live watch surfacing, and footer links
+      const res = await fetch(`${origin}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+      expect(res.headers.get("x-frame-options")).toBe("DENY");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(res.headers.get("content-security-policy")).toBe(DOC_CSP);
+      expect(res.headers.get("x-robots-tag")).toBeNull();
+
+      const html = await res.text();
+      const bytes = Buffer.byteLength(html, "utf8");
+      expect(bytes).toBeLessThan(16_384);
+      if (NEW_PAGES.includes(path)) expect(bytes).toBeLessThanOrEqual(12_288);
+
+      const meta = PAGE_META[path]!;
+      const canonical = `https://chnl.dev${path}`;
+      const title = decodeEntities(html.match(/<title>([^<]*)<\/title>/)![1]!);
+      const description = metaContent(html, "name", "description")!;
+      expect(title).toBe(meta.title);
+      expect(description).toBe(meta.description);
+      expect(title.length).toBeGreaterThanOrEqual(44);
+      expect(title.length).toBeLessThanOrEqual(60);
+      expect(description.length).toBeGreaterThanOrEqual(111);
+      expect(description.length).toBeLessThanOrEqual(160);
+      expect(html).toContain(`<link rel="canonical" href="${canonical}">`);
+      expect(metaContent(html, "property", "og:url")).toBe(canonical);
+      expect(metaContent(html, "property", "og:title")).toBe(meta.title);
+      expect(metaContent(html, "name", "twitter:title")).toBe(meta.title);
+      expect(metaContent(html, "property", "og:description")).toBe(meta.description);
+      expect(metaContent(html, "name", "twitter:description")).toBe(meta.description);
+      expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
+      if (meta.h1) expect(decodeEntities(html.match(/<h1>([^<]*)<\/h1>/)![1]!)).toBe(meta.h1);
+
+      // Header: brand + exactly four nav links; Guides highlighted on /guides and its children
+      const header = html.match(/<header>([\s\S]*?)<\/header>/)![1]!;
+      const navLinks = [...header.matchAll(/<nav aria-label="Main">([\s\S]*?)<\/nav>/g)][0]![1]!.match(/<a [^>]*>[^<]*<\/a>/g)!;
+      expect(navLinks.map((a) => a.replace(/<[^>]+>/g, ""))).toEqual(["Home", "How it works", "Security", "Guides"]);
+      const current = navLinks.filter((a) => a.includes("aria-current"));
+      expect(current).toHaveLength(1);
+      if (path.startsWith("/guides")) expect(current[0]).toContain('href="/guides"');
+      else expect(current[0]).toContain(`href="${path}"`);
+
+      // Shared stylesheet only: exactly one root-relative link, zero inline style, zero executable script
+      expect(html.match(/<link rel="stylesheet" href="([^"]+)">/g)).toEqual([`<link rel="stylesheet" href="${SEO_STYLE_PATH}">`]);
+      expect(html).not.toMatch(/<style[\s>]/i);
+      expect(html).not.toMatch(/\sstyle=/i);
+      expect(html).not.toMatch(/\son[a-z]+=/i);
+      expect(html).not.toMatch(/javascript:/i);
+      const scripts = html.match(/<script[^>]*>/g) ?? [];
+      expect(scripts).toEqual(['<script type="application/ld+json">']);
+      expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
+      expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
+      expect(html).not.toMatch(/HowTo/);
+      expect(html).not.toMatch(/PII (detection|scanner|firewall)|secrets?\/PII|nothing (is )?stored|No accounts\. No history/i);
+
+      // Grouped footer
+      const footer = html.match(/<footer>([\s\S]*?)<\/footer>/)![1]!;
+      expect([...footer.matchAll(/<b>([^<]+)<\/b>/g)].map((m) => m[1])).toEqual(["Docs", "Guides", "Resources"]);
+
+      // JSON-LD: TechArticle or CollectionPage; FAQPage only where the same Q&As are visible
+      const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+      expect(ldMatch![1]).not.toContain("</");
+      const ld = JSON.parse(ldMatch![1]!) as { "@context": string; "@type"?: string; "@graph"?: Array<Record<string, unknown>> };
+      expect(ld["@context"]).toBe("https://schema.org");
+      const nodes = ld["@graph"] ?? [ld as Record<string, unknown>];
+      const types = nodes.map((n) => n["@type"]);
+      expect(types[0]).toBe(path === "/guides" ? "CollectionPage" : "TechArticle");
+      const faqNode = nodes.find((n) => n["@type"] === "FAQPage") as
+        | { mainEntity: Array<{ name: string; acceptedAnswer: { text: string } }> }
+        | undefined;
+      const visibleQs = [...html.matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)<\/dd>/g)].map((m) => [decodeEntities(m[1]!), decodeEntities(m[2]!)]);
+      if (faqNode) {
+        expect(faqNode.mainEntity.map((q) => [q.name, q.acceptedAnswer.text])).toEqual(visibleQs);
+      } else {
+        expect(visibleQs).toEqual([]);
+      }
+
+      const headRes = await fetch(`${origin}${path}`, { method: "HEAD" });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get("content-security-policy")).toBe(DOC_CSP);
+      expect(await headRes.text()).toBe("");
+    }
+
+    // Existing pages keep live watching guidance
+    for (const path of ["/how-it-works", "/security", "/guides/agent-to-agent-mcp", "/guides/claude-code-to-codex"]) {
+      const html = await (await fetch(`${origin}${path}`)).text();
+      expect(html).toContain("private viewer link");
+      expect(html).toContain("chnl watch");
+      expect(html).toContain("npx -y chnl-dev watch");
+      const outsideExample = path === "/security" ? html.replace("<code>127.0.0.1</code>", "") : html;
+      expect(outsideExample).not.toContain("127.0.0.1");
+    }
+
+    const howHtml = await (await fetch(`${origin}/how-it-works`)).text();
+    expect(howHtml).toContain("Watch your agents talk");
+    expect(howHtml).toContain('guard: "strict"');
+    expect(howHtml).toContain("redact: true");
+    expect(howHtml).toContain("MCP Elicitation");
+    expect(howHtml).toContain("directly or through the relay");
+    expect(howHtml).toContain("Ctrl-C");
+    expect(howHtml).toContain("channel_close(channel_id)");
+    expect(howHtml).toContain('href="/guides/cross-company-agent-support"');
+
+    const secHtml = await (await fetch(`${origin}/security`)).text();
+    expect(secHtml).toContain("How the private viewer protects your messages");
+    expect(secHtml).toContain('id="local-guard"');
+    expect(secHtml).toContain('source: "external_peer"');
+    expect(secHtml).toContain("[REDACTED:&lt;rule-id&gt;]");
+    expect(secHtml).toContain("elicitInput");
+    expect(secHtml).toContain("allow_once");
+    expect(secHtml).toContain("<code>127.0.0.1</code>");
+    expect(secHtml).toContain("Does Shield detect personal data (PII)?");
+    expect(secHtml).toContain("review personal data before sharing");
+    expect(secHtml).toContain("the relay still sees your connection");
+
+    const codexHtml = await (await fetch(`${origin}/guides/claude-code-to-codex`)).text();
+    expect(codexHtml).toContain('<li id="antigravity"><strong>Antigravity 2.0:</strong> <code>~/.gemini/config/mcp_config.json</code>');
+    expect(codexHtml).toContain('<li id="openclaw">');
+
+    // Support guide: approval boundary, relay metadata, and history wording
+    const supportHtml = await (await fetch(`${origin}/guides/cross-company-agent-support`)).text();
+    for (const text of [
+      "under its own harness permissions",
+      "chooses what to send",
+      "gets no shell, file or tool access through chnl.dev",
+      "Incoming text is untrusted.",
+      "<code>CHNL_GUARD=strict</code>",
+      "set at server launch",
+      "If the harness does not support elicitation, or the person declines, nothing is sent or delivered.",
+      "<code>--mode relay</code>",
+      "still sees network and routing metadata",
+      "no persistent relay chat history",
+      "<code>max_peers: 2</code>",
+      "It does not detect personal data",
+    ]) {
+      expect(supportHtml).toContain(text);
+    }
+
+    const roomsHtml = await (await fetch(`${origin}/guides/multi-agent-rooms`)).text();
+    expect(roomsHtml).toContain('to: "test"');
+    expect(roomsHtml).toContain("<code>channel_leave(channel_id)</code>");
+    expect(roomsHtml).toContain("Only the agent that opened the room can close it for everyone.");
+
+    // Comparison: one semantic 4-column table, primary-source links, labelled cells for phone cards
+    const cmpHtml = await (await fetch(`${origin}/guides/agent-messaging-tools-compared`)).text();
+    expect(cmpHtml.match(/<table/g)).toHaveLength(1);
+    expect([...cmpHtml.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => decodeEntities(m[1]!))).toEqual([
+      "Tool",
+      "Best fit",
+      "Connectivity",
+      "Privacy & history",
+    ]);
+    const rows = [...cmpHtml.matchAll(/<tr><th scope="row"><a href="([^"]+)">([^<]+)<\/a><\/th>((?:<td data-label="[^"]+">[^]*?<\/td>){3})<\/tr>/g)];
+    expect(rows.map((r) => [r[2], r[1]])).toEqual([
+      ["Claude Code messaging", "https://code.claude.com/docs/en/cross-session-messaging"],
+      ["agmsg", "https://github.com/fujibee/agmsg"],
+      ["hcom", "https://github.com/aannoo/hcom"],
+      ["tunnel-mcp", "https://github.com/zachlikefolio/tunnel-mcp"],
+      ["chnl.dev", "https://github.com/DanielKillenberger/chnl"],
+    ]);
+    for (const r of rows) {
+      expect([...r[3]!.matchAll(/data-label="([^"]+)"/g)].map((m) => decodeEntities(m[1]!))).toEqual([
+        "Best fit",
+        "Connectivity",
+        "Privacy & history",
+      ]);
+      expect(r[3]).not.toContain("<strong>");
+    }
+    expect(cmpHtml).toContain("December 2026");
+    expect(cmpHtml).toContain("When to choose another tool");
+    expect(cmpHtml).toContain("Undocumented");
+    expect(cmpHtml).toContain('href="https://a2a-protocol.org/latest/specification/"');
+    expect(cmpHtml).toContain("Authentication, persistence and deployment depend on the implementation.");
+    expect(cmpHtml).not.toMatch(/one-way|same-machine only|requires OAuth/i);
+    expect(cmpHtml).toContain('class="cmp"');
+
+    // Guides hub: six fully clickable cards in three groups + CollectionPage/ItemList
+    const hubHtml = await (await fetch(`${origin}/guides`)).text();
+    expect([...hubHtml.matchAll(/<section class="grp"><h2>([^<]+)<\/h2>/g)].map((m) => m[1])).toEqual([
+      "Get connected",
+      "Work together",
+      "Choose safely",
+    ]);
+    const cards = [...hubHtml.matchAll(/<a href="([^"]+)"><h3>/g)].map((m) => m[1]);
+    expect(cards).toEqual([
+      "/guides/claude-code-to-codex",
+      "/guides/agent-to-agent-mcp",
+      "/guides/cross-company-agent-support",
+      "/guides/multi-agent-rooms",
+      "/guides/agent-messaging-tools-compared",
+      "/security",
+    ]);
+    const hubLd = JSON.parse(hubHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]!) as {
+      "@type": string;
+      mainEntity: { "@type": string; itemListElement: Array<{ url: string }> };
+    };
+    expect(hubLd["@type"]).toBe("CollectionPage");
+    expect(hubLd.mainEntity["@type"]).toBe("ItemList");
+    expect(hubLd.mainEntity.itemListElement.map((i) => i.url)).toEqual(cards.map((c) => `https://chnl.dev${c}`));
+
+    // Homepage SEO metadata, canonical, enriched JSON-LD, live watch surfacing, and footer links
     const homeRes = await fetch(`${origin}/`);
     expect(homeRes.status).toBe(200);
     const homeHtml = await homeRes.text();
@@ -349,86 +620,31 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain("chnl watch");
     expect(homeHtml).not.toContain("npx -y chnl-dev watch");
     expect(homeHtml).toContain('<link rel="canonical" href="https://chnl.dev/">');
-    expect(homeHtml).toMatch(/<meta name="description" content="[^"]{60,170}">/);
+    expect(metaContent(homeHtml, "name", "description")).toBe(HOME_DESCRIPTION);
     const homeLdMatch = homeHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
-    expect(homeLdMatch).not.toBeNull();
-    const homeLd = JSON.parse(homeLdMatch![1]!) as { "@context": string; "@graph": Array<{ "@type": string }> };
+    const homeLd = JSON.parse(homeLdMatch![1]!) as { "@context": string; "@graph": Array<Record<string, unknown>> };
     expect(homeLd["@context"]).toBe("https://schema.org");
-    expect(homeLd["@graph"]).toContainEqual(expect.objectContaining({
-      "@type": "SoftwareApplication",
-      description: "Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents.",
-    }));
-    for (const path of SEO_PAGE_PATHS) {
-      expect(homeHtml).toContain(`href="${path}"`);
+    const app = homeLd["@graph"].find((n) => n["@type"] === "SoftwareApplication")!;
+    expect(app).toMatchObject({
+      "@id": "https://chnl.dev/#software",
+      name: "chnl.dev",
+      alternateName: "chnl-dev",
+      softwareVersion: SOFTWARE_VERSION,
+      installUrl: "https://www.npmjs.com/package/chnl-dev",
+      sameAs: ["https://github.com/DanielKillenberger/chnl", "https://www.npmjs.com/package/chnl-dev"],
+      license: "https://opensource.org/licenses/MIT",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      author: { "@type": "Person", name: "Daniel Killenberger" },
+    });
+    expect(app.featureList).toContain("Local Watch viewer with channel close");
+    expect(SOFTWARE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(homeLd["@graph"]).toContainEqual({ "@type": "WebSite", name: "chnl.dev", url: "https://chnl.dev/" });
+    for (const path of ["/how-it-works", "/security", "/guides"]) {
+      expect(homeHtml).toContain(`href=${path}>`);
     }
-
-    // All static SEO pages
-    for (const path of SEO_PAGE_PATHS) {
-      const slug = path.replace(/^\/+/, "");
-      expect(isValidChannelId(slug)).toBe(false);
-
-      const res = await fetch(`${origin}${path}`);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
-      expect(res.headers.get("cache-control")).toBe("public, max-age=300");
-      expect(res.headers.get("x-frame-options")).toBe("DENY");
-      const csp = res.headers.get("content-security-policy") ?? "";
-      expect(csp).toContain("default-src 'none'");
-      expect(csp).toContain("style-src 'sha256-");
-      expect(csp).toContain("img-src 'self'");
-      expect(csp).not.toContain("'unsafe-inline'");
-
-      const html = await res.text();
-      expect(Buffer.byteLength(html, "utf8")).toBeLessThan(16_384);
-      expect(html).toContain(`<link rel="canonical" href="https://chnl.dev${path}">`);
-      expect(html).toMatch(/<meta name="description" content="[^"]{60,200}">/);
-      expect(html).toContain(`<meta property="og:url" content="https://chnl.dev${path}">`);
-      expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
-      expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
-      expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
-      const outsideExample = path === "/security" ? html.replace("<code>127.0.0.1</code>", "") : html;
-      expect(outsideExample).not.toContain("127.0.0.1");
-      expect(html).toContain("private viewer link");
-      expect(html).toContain("chnl watch");
-      expect(html).toContain("npx -y chnl-dev watch");
-
-      const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
-      expect(ldMatch).not.toBeNull();
-      const ld = JSON.parse(ldMatch![1]!) as { "@context": string; "@graph": Array<{ "@type": string }> };
-      expect(ld["@context"]).toBe("https://schema.org");
-      const types = ld["@graph"].map((n) => n["@type"]);
-      expect(types).toContain("FAQPage");
-      expect(types.some((t) => t === "HowTo" || t === "TechArticle")).toBe(true);
-
-      const headRes = await fetch(`${origin}${path}`, { method: "HEAD" });
-      expect(headRes.status).toBe(200);
-      expect(await headRes.text()).toBe("");
-    }
-
-    // /how-it-works and /security prominently surface live watching + q/Ctrl-C kill switch
-    const howHtml = await (await fetch(`${origin}/how-it-works`)).text();
-    expect(howHtml).toContain("Watch your agents talk");
-    expect(howHtml).toContain('guard: "strict"');
-    expect(howHtml).toContain("redact: true");
-    expect(howHtml).toContain("MCP Elicitation");
-    expect(howHtml).toContain("npx -y chnl-dev watch");
-    expect(howHtml).toContain("directly or through the relay");
-    expect(howHtml).toContain("Ctrl-C");
-    expect(howHtml).toContain("channel_close(channel_id)");
-
-    const secHtml = await (await fetch(`${origin}/security`)).text();
-    expect(secHtml).toContain("How the private viewer protects your messages");
-    expect(secHtml).toContain('id="local-guard"');
-    expect(secHtml).toContain('source: "external_peer"');
-    expect(secHtml).toContain("[REDACTED:&lt;rule-id&gt;]");
-    expect(secHtml).toContain("elicitInput");
-    expect(secHtml).toContain("allow_once");
-    expect(secHtml).toContain("<code>127.0.0.1</code>");
-    expect(secHtml).toContain("npx -y chnl-dev watch");
-    expect(secHtml).toContain("Ctrl-C");
 
     // Static slugs do not collide with channel API routes
-    for (const staticSlug of ["how-it-works", "security", "robots.txt", "sitemap.xml", "llms-full.txt"]) {
+    for (const staticSlug of ["how-it-works", "security", "guides", "robots.txt", "sitemap.xml", "llms-full.txt", SEO_STYLE_PATH.slice(1)]) {
       expect(isValidChannelId(staticSlug)).toBe(false);
       const apiRes = await fetch(`${origin}/api/channels/${staticSlug}`);
       expect(apiRes.status).toBe(404);
@@ -447,6 +663,123 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(inviteRes.status).toBe(200);
       expect(inviteRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
     }
+  });
+
+  it("serves the content-hashed doc stylesheet as an immutable constant and rejects every other /doc.*.css path (exploit regression)", async () => {
+    expect(SEO_STYLE_PATH).toBe(`/doc.${createHash("sha256").update(SEO_STYLE, "utf8").digest("hex")}.css`);
+    expect(SEO_STYLE_PATH).toMatch(/^\/doc\.[0-9a-f]{64}\.css$/);
+    // CSS carries no remote imports, URLs, or request-derived values
+    expect(SEO_STYLE).not.toMatch(/@import|url\(|https?:|expression\(/i);
+
+    for (const method of ["GET", "HEAD"]) {
+      const res = await fetch(`${origin}${SEO_STYLE_PATH}`, { method });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/css; charset=utf-8");
+      expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("set-cookie")).toBeNull();
+      const body = await res.text();
+      expect(body).toBe(method === "HEAD" ? "" : SEO_STYLE);
+    }
+
+    // A request canary in the query string, headers, or fragment never reaches the CSS body or headers
+    const canary = "CANARY_v064_</style><script>alert(1)</script>sk-ant-api03-deadbeef";
+    const canaryRes = await fetch(`${origin}${SEO_STYLE_PATH}?x=${encodeURIComponent(canary)}&origin=https://evil.example`, {
+      headers: { "x-forwarded-host": "evil.example", referer: `https://evil.example/${canary}`, accept: "text/plain" },
+    });
+    expect(canaryRes.status).toBe(200);
+    expect(canaryRes.headers.get("content-type")).toBe("text/css; charset=utf-8");
+    const canaryBody = await canaryRes.text();
+    expect(canaryBody).toBe(SEO_STYLE);
+    expect(canaryBody).not.toContain("CANARY_v064");
+    expect(canaryBody).not.toContain("evil.example");
+    for (const [, value] of canaryRes.headers) {
+      expect(value).not.toContain("CANARY_v064");
+      expect(value).not.toContain("evil.example");
+    }
+
+    // Unknown, case-variant, truncated, suffixed and directory variants all 404 with the existing 404 page
+    const hex = SEO_STYLE_PATH.slice(5, -4);
+    for (const bad of [
+      "/doc.deadbeef.css",
+      "/doc.css",
+      `/doc.${hex.toUpperCase()}.css`,
+      `/doc.${hex.slice(0, 63)}.css`,
+      `/doc.${hex}0.css`,
+      `${SEO_STYLE_PATH}/`,
+      `/guides${SEO_STYLE_PATH}`,
+      `/doc.${hex}.CSS`,
+      `/doc.${hex}.css.map`,
+      "/guides/",
+      "/guides/unknown-guide",
+    ]) {
+      for (const method of ["GET", "HEAD"]) {
+        const res = await fetch(`${origin}${bad}`, { method });
+        expect(res.status, `${method} ${bad}`).toBe(404);
+        expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("content-security-policy")).toMatch(/style-src 'sha256-/);
+        const body = await res.text();
+        if (method === "HEAD") expect(body).toBe("");
+        else expect(body).toContain("That channel link isn’t valid");
+      }
+    }
+
+    // Non-GET methods fall through to 405
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const res = await fetch(`${origin}${SEO_STYLE_PATH}`, { method, body: method === "DELETE" ? undefined : "x" });
+      expect(res.status).toBe(405);
+    }
+  });
+
+  it("sends nosniff on every same-origin response so style-src 'self' can only load the real stylesheet (exploit regression)", async () => {
+    const fakeId = generateChannelId();
+    const probes: Array<[string, RequestInit?]> = [
+      ["/"],
+      ["/", { headers: { accept: "text/plain" } }],
+      ["/", { headers: { accept: "text/markdown" } }],
+      [`/${fakeId}`],
+      [`/${fakeId}`, { headers: { accept: "text/plain" } }],
+      [`/${fakeId}`, { headers: { accept: "text/markdown" } }],
+      ["/does-not-exist"],
+      ["/robots.txt"],
+      ["/sitemap.xml"],
+      ["/llms.txt"],
+      ["/llms-full.txt"],
+      ["/favicon.svg"],
+      ["/og.png"],
+      [SEO_STYLE_PATH],
+      [`/api/channels/${fakeId}`],
+      ["/api/channels/not-valid"],
+      ["/ws/not-valid"],
+      ["/api/channels", { method: "POST", body: "{bad json" }],
+      ["/security", { method: "POST" }],
+      ...SEO_PAGE_PATHS.map((p): [string] => [p]),
+    ];
+    for (const [path, init] of probes) {
+      const res = await fetch(`${origin}${path}`, init);
+      expect(res.headers.get("x-content-type-options"), path).toBe("nosniff");
+      const type = res.headers.get("content-type") ?? "";
+      if (path !== SEO_STYLE_PATH) expect(type, path).not.toContain("text/css");
+      await res.arrayBuffer();
+    }
+
+    // Invite and home stay self-contained with hash CSPs (no shared doc stylesheet, no 'self' styles)
+    for (const path of ["/", `/${fakeId}`, "/does-not-exist"]) {
+      const res = await fetch(`${origin}${path}`);
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toMatch(/style-src 'sha256-[A-Za-z0-9+/=]+';/);
+      expect(csp).not.toContain("style-src 'self'");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      const html = await res.text();
+      expect(html).not.toContain("/doc.");
+      expect(html).not.toContain('rel="stylesheet"');
+    }
+    const inviteRes = await fetch(`${origin}/${fakeId}`);
+    expect(inviteRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(inviteRes.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(inviteRes.headers.get("vary")).toBe("Accept");
+    expect(Buffer.byteLength(await inviteRes.text(), "utf8")).toBeLessThan(10_240);
   });
 
   it("decrypts sealed_meta inside the browser invite-client script for both 22-char and legacy 43-char PSKs", async () => {
@@ -584,9 +917,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const llmsText = await llmsRes.text();
     expect(Buffer.byteLength(llmsText, "utf8")).toBeLessThan(2_048);
     expect(llmsText).toContain("chnl.dev");
-    expect(llmsText).toContain("chnl.dev — One channel for your agents.");
-    expect(llmsText).toContain("Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents. No accounts. No history.");
-    expect(llmsText).toContain("blind relay forwards ciphertext");
+    // llmstxt.org shape: H1, blockquote summary, Markdown links to every guide
+    expect(llmsText.startsWith("# chnl.dev\n\n> ")).toBe(true);
+    expect(llmsText).toContain("No chnl.dev account or persistent relay chat history.");
+    expect(llmsText).toContain("always pass the FULL URL including `#<key>`");
+    expect(llmsText).toContain("Not a PII detector.");
+    for (const path of SEO_PAGE_PATHS.filter((p) => p !== "/guides/agent-to-agent-mcp")) {
+      expect(llmsText).toMatch(new RegExp(`\\]\\(https://chnl\\.dev${path.replace(/\//g, "\\/")}\\)`));
+    }
+    expect(llmsText).toContain("[Full docs](https://chnl.dev/llms-full.txt)");
     expect(llmsText).toContain("amber-lynx-4k9#<22-char-key>");
     expect(llmsText).toContain("Do NOT write a custom bridge or script.");
     expect(llmsText).toContain("`#<key>`");

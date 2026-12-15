@@ -1,0 +1,60 @@
+# Evidence — v0.6.4 SEO v2 use-case pages
+
+Spec: [`.flow/specs/v0-6-4-seo-v2-use-case-pages.md`](../../specs/v0-6-4-seo-v2-use-case-pages.md)
+
+Captured 15 December 2026 against `wrangler dev` (local, `127.0.0.1:8799`) with headless
+`agent-browser` (session `chnl-v064-qa`). No visible desktop browser was used. Full-page
+screenshots were taken at 1280×900, 390×844 and 375×812, in light and dark, for every page
+(60 shots). A curated, downscaled subset is kept here.
+
+## Checks
+
+- `overflowX` false on every page, viewport and colour scheme.
+- Each doc page loads exactly one stylesheet, `/doc.<sha256-hex>.css`. There were no console
+  errors and no CSP violations.
+- The comparison table reflows into one card per tool at ≤ 680px, with a label on each cell.
+  On desktop, tool names no longer break mid-word (row headers set to 19% width with
+  `overflow-wrap:normal`).
+- The header has four links with the current page underlined, and Guides is marked for
+  `/guides/*`. The footer is grouped into Docs, Guides and Resources.
+- The keyboard focus ring is visible: a 2px solid outline on the header link after Tab
+  (`focus-guides-desktop-light.jpg`).
+- Home: the harness line sits under the install box. "without SSH or a VPN" links to the
+  vendor-support guide. The hero is unchanged.
+- The invite page and the 404 page are visually unchanged.
+
+## Measured bytes (final tree)
+
+| Route | Bytes | Budget |
+| --- | ---: | ---: |
+| `/` | 17,378 | 17,408 |
+| `/how-it-works` | 12,546 | 16,384 |
+| `/security` | 13,737 | 16,384 |
+| `/guides` | 5,530 | 16,384 |
+| `/guides/agent-to-agent-mcp` | 11,369 | 16,384 |
+| `/guides/claude-code-to-codex` | 11,138 | 16,384 |
+| `/guides/cross-company-agent-support` | 9,225 | 16,384 |
+| `/guides/multi-agent-rooms` | 7,902 | 16,384 |
+| `/guides/agent-messaging-tools-compared` | 8,626 | 16,384 |
+| `/doc.<hash>.css` | 5,603 | — |
+| `/llms.txt` | 2,019 | — |
+| `/llms-full.txt` | 20,607 | — |
+| `/sitemap.xml` | 922 (9 URLs) | — |
+| Invite page (longest slug) | 10,231 | 10,240 |
+
+The stylesheet is served with `text/css; charset=utf-8`,
+`public, max-age=31536000, immutable` and `nosniff`.
+
+## Package and MCP smoke test
+
+- `npm pack` gives `chnl-dev-0.6.4.tgz` (43 files). Its `package.json` has
+  `mcpName: "dev.chnl/chnl"`, version `0.6.4`, and all five optional binaries (including
+  `chnl-dev-windows-x64`) at `0.6.4`. The README starts with the new opening paragraph.
+- The tarball was installed into a scratch project with `--omit=optional`. MCP `initialize`
+  then `tools/list` over stdio returned `agentchannel 0.6.4` with 6 tools: `channel_open`,
+  `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`.
+
+## Tests
+
+- Protocol: 20 passed. Worker: 19 passed. CLI: 97 passed (8 files). chnl-p2p (Rust): all
+  passed, including 10 integration tests. `pnpm typecheck` is clean.

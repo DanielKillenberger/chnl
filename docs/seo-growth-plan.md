@@ -1,5 +1,7 @@
 # chnl.dev SEO, GEO & Developer Discoverability Growth Plan
 
+> **Update (15 Dec 2026):** [`seo-v2-audit-2026-12-15.md`](seo-v2-audit-2026-12-15.md) supersedes this plan's keyword matrix, competitor claims and directory status. The submission mechanics below still apply.
+
 **Researched:** 14 December 2026  
 **Target domain:** `https://chnl.dev`  
 **Repository:** `https://github.com/DanielKillenberger/chnl`  
