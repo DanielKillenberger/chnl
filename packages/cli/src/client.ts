@@ -110,6 +110,7 @@ export interface SendResult {
 
 export interface RecvOptions {
   readonly returnOnPeerJoin?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 export interface RecvResult {
@@ -1134,8 +1135,9 @@ export class ChannelPeer extends EventEmitter {
       return buildResult([], true);
     }
 
+    const signal = options.signal;
     const deadline = Date.now() + timeoutMs;
-    while (this.unread.length === 0 && this.status !== "closed") {
+    while (this.unread.length === 0 && this.status !== "closed" && !signal?.aborted) {
       const now = Date.now();
       const remaining = deadline - now;
       if (remaining <= 0) {
@@ -1156,14 +1158,19 @@ export class ChannelPeer extends EventEmitter {
         const onWake = () => {
           clearTimeout(timer);
           this.recvWaiters.delete(onWake);
+          signal?.removeEventListener("abort", onWake);
           resolve();
         };
-        const timer = setTimeout(() => {
-          this.recvWaiters.delete(onWake);
-          resolve();
-        }, waitMs);
+        const timer = setTimeout(onWake, waitMs);
         timer.unref();
         this.recvWaiters.add(onWake);
+        if (signal) {
+          if (signal.aborted) {
+            onWake();
+          } else {
+            signal.addEventListener("abort", onWake, { once: true });
+          }
+        }
       });
     }
 

@@ -1,14 +1,16 @@
 import { normalizeRelayOrigin } from "@agentchannel/protocol";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { GuardMode } from "./guard.js";
 
 export const DEFAULT_RELAY_URL = "https://chnl.dev";
-export const PACKAGE_VERSION = "0.5.0";
+export const PACKAGE_VERSION = "0.6.0";
 
 export type ChannelMode = "p2p" | "relay";
 export type TransportKind = "p2p" | "hybrid" | "relay";
 
 export const DEFAULT_CHANNEL_MODE: ChannelMode = "p2p";
+export const DEFAULT_GUARD_MODE: GuardMode = "standard";
 
 export function resolveChannelMode(explicit?: string): ChannelMode {
   const raw = (explicit ?? process.env.CHNL_MODE ?? DEFAULT_CHANNEL_MODE).trim().toLowerCase();
@@ -19,6 +21,17 @@ export function resolveChannelMode(explicit?: string): ChannelMode {
     return "relay";
   }
   throw new Error(`Invalid channel mode "${raw}". Expected "p2p" or "relay".`);
+}
+
+export function resolveGuardMode(explicit?: string): GuardMode {
+  const raw = (explicit ?? process.env.CHNL_GUARD ?? DEFAULT_GUARD_MODE).trim().toLowerCase();
+  if (raw === "" || raw === "standard") {
+    return "standard";
+  }
+  if (raw === "strict") {
+    return "strict";
+  }
+  throw new Error(`Invalid guard mode "${raw}". Expected "standard" or "strict".`);
 }
 
 export function resolveRelayUrl(explicit?: string): string {

@@ -10,9 +10,17 @@ import {
   PACKAGE_VERSION,
   parseDurationMinutes,
   resolveChannelMode,
+  resolveGuardMode,
   resolveRelayUrl,
   type TransportKind,
 } from "./config.js";
+import { redactSecrets, scanSecrets } from "./dlp.js";
+import { type GuardMode } from "./guard.js";
+import {
+  INBOUND_PROVENANCE_NOTE,
+  INBOUND_PROVENANCE_SOURCE,
+  sanitizeInboundText,
+} from "./hygiene.js";
 import { runInstall } from "./install.js";
 import { runMcpServer } from "./mcp-server.js";
 import { sanitizeTerminalText } from "./terminal.js";
@@ -29,13 +37,13 @@ const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quant
 (CLI alias: agentchannel)
 
 Usage:
-  chnl mcp [--relay <url>] [--mode p2p|relay]
+  chnl mcp [--relay <url>] [--mode p2p|relay] [--guard standard|strict]
       Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_leave, channel_close)
 
-  chnl open [--purpose "<topic>"] [--max-peers 2..16] [--name "<label>"] [--send "<msg>"] [--ttl 30m] [--mode p2p|relay] [--relay <url>] [--no-copy]
+  chnl open [--purpose "<topic>"] [--max-peers 2..16] [--name "<label>"] [--send "<msg>"] [--redact] [--ttl 30m] [--mode p2p|relay] [--guard standard|strict] [--relay <url>] [--no-copy]
       Open a channel or multi-agent room interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
 
-  chnl join <url> [--name "<label>"] [--mode p2p|relay] [--send "<msg>"] [--to "<peer>"] [--recv] [--timeout 60]
+  chnl join <url> [--name "<label>"] [--mode p2p|relay] [--guard standard|strict] [--send "<msg>"] [--redact] [--to "<peer>"] [--recv] [--timeout 60]
       Join an invite link interactively, or send/receive once from a script or agent without MCP
 
   chnl watch [--socket <path>]
@@ -45,7 +53,8 @@ Usage:
       Register agentchannel in installed agent harnesses (or --print config snippets)
 
 Environment:
-  CHNL_MODE=p2p|relay    Default transport mode (default: p2p; relay never spawns P2P helper)
+  CHNL_MODE=p2p|relay          Default transport mode (default: p2p; relay never spawns P2P helper)
+  CHNL_GUARD=standard|strict   Default local guard mode (default: standard; outbound DLP + inbound hygiene)
 `;
 
 const VALUE_FLAGS = new Set([
@@ -57,6 +66,7 @@ const VALUE_FLAGS = new Set([
   "socket",
   "target",
   "mode",
+  "guard",
   "max-peers",
   "name",
   "to",
@@ -67,6 +77,7 @@ const KNOWN_FLAGS = new Set([
   "print",
   "no-copy",
   "recv",
+  "redact",
   "help",
   "version",
 ]);
@@ -195,11 +206,16 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
   // Consume each message once from unread so interactive CLI never accumulates memory.
   const flushUnreadToStdout = () => {
     for (const msg of peer.drainUnread()) {
+      const hygiene = sanitizeInboundText(msg.text);
       const sender = msg.from
         ? `[${sanitizeTerminalText(msg.from.name ?? msg.from.peer_id)}]`
         : "peer";
       const toSuffix = msg.to ? ` (direct)` : "";
-      process.stdout.write(`${sender}${toSuffix}> ${sanitizeTerminalText(msg.text)}\n`);
+      const warnSuffix =
+        hygiene.sanitized_hidden_chars > 0
+          ? ` [⚠ ${hygiene.sanitized_hidden_chars} hidden chars stripped]`
+          : "";
+      process.stdout.write(`${sender}${toSuffix}${warnSuffix}> ${sanitizeTerminalText(hygiene.text)}\n`);
     }
   };
 
@@ -247,6 +263,16 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
       body = match[2]!.trim();
     }
     if (!body) return;
+    const dlp = scanSecrets(body);
+    if (dlp.detected) {
+      const summary = dlp.findings
+        .map((f) => `${f.label} (${f.masked_preview})`)
+        .join(", ");
+      process.stderr.write(
+        `  ! Blocked by local secret scanner: ${sanitizeTerminalText(summary)}. Remove secrets before sending.\n`,
+      );
+      return;
+    }
     void peer.send(body, to !== undefined ? { to } : undefined).then(
       (res) => {
         if (res.status === "queued_until_peer_joins") {
@@ -270,11 +296,62 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
   await closedDone;
 }
 
-async function handleOpen(flags: Record<string, string | boolean>): Promise<void> {
+function checkCliOutbound(
+  text: string,
+  redact: boolean,
+  guard: GuardMode,
+): { ok: true; text: string; redacted: boolean; findings: ReturnType<typeof scanSecrets>["findings"] } | { ok: false; payload: Record<string, unknown> } {
+  const dlp = scanSecrets(text);
+  if (guard === "strict") {
+    return {
+      ok: false,
+      payload: {
+        blocked: true,
+        reason: dlp.detected && !redact ? "secret_detected" : "strict_watch_unavailable",
+        error: "Strict guard requires the local Watch UI (use `chnl mcp --guard strict`).",
+        ...(dlp.detected
+          ? {
+              findings: dlp.findings.map((f) => ({
+                rule_id: f.rule_id,
+                category: f.category,
+                label: f.label,
+                masked_preview: f.masked_preview,
+              })),
+              redacted_preview: dlp.redacted_preview,
+            }
+          : {}),
+      },
+    };
+  }
+  if (!dlp.detected) {
+    return { ok: true, text, redacted: false, findings: [] };
+  }
+  if (redact) {
+    return { ok: true, text: redactSecrets(text).text, redacted: true, findings: dlp.findings };
+  }
+  return {
+    ok: false,
+    payload: {
+      blocked: true,
+      reason: "secret_detected",
+      findings: dlp.findings.map((f) => ({
+        rule_id: f.rule_id,
+        category: f.category,
+        label: f.label,
+        masked_preview: f.masked_preview,
+      })),
+      redacted_preview: dlp.redacted_preview,
+    },
+  };
+}
+
+async function handleOpen(flags: Record<string, string | boolean>): Promise<number> {
   const relayUrl = resolveRelayUrl(typeof flags.relay === "string" ? flags.relay : undefined);
   const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
+  const guard = resolveGuardMode(typeof flags.guard === "string" ? flags.guard : undefined);
+  const redact = flags.redact === true;
   const purpose = typeof flags.purpose === "string" ? flags.purpose : undefined;
-  const initialMessage = typeof flags.send === "string" ? flags.send : undefined;
+  let initialMessage = typeof flags.send === "string" ? flags.send : undefined;
   const ttlMinutes = typeof flags.ttl === "string" ? parseDurationMinutes(flags.ttl) : 30;
   const noCopy = flags["no-copy"] === true;
   const name = typeof flags.name === "string" ? flags.name : undefined;
@@ -285,6 +362,36 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
       throw new Error("--max-peers must be an integer between 2 and 16");
     }
     maxPeers = parsedMax;
+  }
+
+  if (purpose) {
+    const purposeScan = scanSecrets(purpose);
+    if (purposeScan.detected) {
+      process.stdout.write(
+        `${JSON.stringify({
+          blocked: true,
+          reason: "secret_detected",
+          field: "purpose",
+          findings: purposeScan.findings.map((f) => ({
+            rule_id: f.rule_id,
+            category: f.category,
+            label: f.label,
+            masked_preview: f.masked_preview,
+          })),
+          redacted_preview: purposeScan.redacted_preview,
+        })}\n`,
+      );
+      return 1;
+    }
+  }
+
+  if (initialMessage !== undefined) {
+    const check = checkCliOutbound(initialMessage, redact, guard);
+    if (!check.ok) {
+      process.stdout.write(`${JSON.stringify(check.payload)}\n`);
+      return 1;
+    }
+    initialMessage = check.text;
   }
 
   const peer = await ChannelPeer.open({
@@ -302,7 +409,7 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   const copied = noCopy ? false : await copyToClipboard(inviteUrl);
 
   const roomTag = peer.maxPeers > 2 ? ` • room 1/${peer.maxPeers}` : "";
-  process.stderr.write(`\nagentchannel open • ${peer.channelId} • mode ${peer.mode}${roomTag}\n`);
+  process.stderr.write(`\nagentchannel open • ${peer.channelId} • mode ${peer.mode} • guard ${guard}${roomTag}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
   }
@@ -316,18 +423,21 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   process.stderr.write("Waiting for peer to join… (Ctrl-C to cancel & zero key buffers)\n");
 
   await runInteractiveSession(peer);
+  return 0;
 }
 
 async function handleJoin(
   positional: string[],
   flags: Record<string, string | boolean>,
-): Promise<void> {
+): Promise<number> {
   const url = positional[0];
   if (!url) {
     throw new Error("Missing invite URL. Usage: chnl join <url>");
   }
 
   const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
+  const guard = resolveGuardMode(typeof flags.guard === "string" ? flags.guard : undefined);
+  const redact = flags.redact === true;
   const name = typeof flags.name === "string" ? flags.name : undefined;
   const toProvided = Object.prototype.hasOwnProperty.call(flags, "to");
   const rawTo = flags.to;
@@ -352,6 +462,25 @@ async function handleJoin(
     );
   }
 
+  let preparedSend: { text: string; redacted: boolean; findings: ReturnType<typeof scanSecrets>["findings"] } | undefined;
+  if (sendMsg !== undefined) {
+    const check = checkCliOutbound(sendMsg, redact, guard);
+    if (!check.ok) {
+      process.stdout.write(`${JSON.stringify(check.payload)}\n`);
+      return 1;
+    }
+    preparedSend = { text: check.text, redacted: check.redacted, findings: check.findings };
+  } else if (recvOnce && guard === "strict") {
+    process.stdout.write(
+      `${JSON.stringify({
+        blocked: true,
+        reason: "strict_watch_unavailable",
+        error: "Strict guard requires the local Watch UI (use `chnl mcp --guard strict`).",
+      })}\n`,
+    );
+    return 1;
+  }
+
   const peer = await ChannelPeer.join({ url, mode, ...(name ? { name } : {}) });
   process.stderr.write(`✓ Connected — ${statusLine(peer)}\n`);
   if (peer.purpose) {
@@ -359,28 +488,68 @@ async function handleJoin(
   }
 
   // Non-interactive script/agent mode (--send and/or --recv)
-  if (sendMsg !== undefined || recvOnce) {
+  if (preparedSend !== undefined || recvOnce) {
     try {
-      if (sendMsg !== undefined) {
-        const res = await peer.send(sendMsg, to !== undefined ? { to } : undefined);
+      if (preparedSend !== undefined) {
+        const res = await peer.send(preparedSend.text, to !== undefined ? { to } : undefined);
         if (!recvOnce) {
-          process.stdout.write(`${JSON.stringify(res)}\n`);
+          process.stdout.write(
+            `${JSON.stringify({
+              ...res,
+              ...(preparedSend.redacted
+                ? {
+                    redacted: true,
+                    findings: preparedSend.findings.map((f) => ({
+                      rule_id: f.rule_id,
+                      category: f.category,
+                      label: f.label,
+                      masked_preview: f.masked_preview,
+                    })),
+                  }
+                : {}),
+            })}\n`,
+          );
         }
       }
       if (recvOnce) {
         const res = await peer.recv(timeoutSec);
-        process.stdout.write(`${JSON.stringify(res)}\n`);
+        let totalHidden = 0;
+        const sanitized = res.messages.map((m) => {
+          const h = sanitizeInboundText(m.text);
+          totalHidden += h.sanitized_hidden_chars;
+          return {
+            ...m,
+            text: h.text,
+            ...(h.sanitized_hidden_chars > 0
+              ? { sanitized_hidden_chars: h.sanitized_hidden_chars }
+              : {}),
+          };
+        });
+        process.stdout.write(
+          `${JSON.stringify({
+            ...res,
+            ...(sanitized.length > 0
+              ? {
+                  source: INBOUND_PROVENANCE_SOURCE,
+                  provenance_note: INBOUND_PROVENANCE_NOTE,
+                }
+              : {}),
+            ...(totalHidden > 0 ? { sanitized_hidden_chars: totalHidden } : {}),
+            messages: sanitized,
+          })}\n`,
+        );
       }
     } finally {
       await peer.leave("cli_done");
     }
-    return;
+    return 0;
   }
 
   if (process.stdin.isTTY) {
     process.stderr.write("Type a message and press Enter (Ctrl-C to close):\n");
   }
   await runInteractiveSession(peer);
+  return 0;
 }
 
 const MCP_SOCK_RE = /^mcp-\d+\.sock$/;
@@ -621,19 +790,20 @@ export async function runCli(argv: string[]): Promise<number> {
         const relayUrl = typeof flags.relay === "string" ? flags.relay : undefined;
         const defaultMode =
           typeof flags.mode === "string" ? resolveChannelMode(flags.mode) : undefined;
+        const defaultGuard =
+          typeof flags.guard === "string" ? resolveGuardMode(flags.guard) : undefined;
         await runMcpServer({
           ...(relayUrl ? { relayUrl } : {}),
           ...(defaultMode ? { defaultMode } : {}),
+          ...(defaultGuard ? { defaultGuard } : {}),
         });
         return 0;
       }
       case "open": {
-        await handleOpen(flags);
-        return 0;
+        return await handleOpen(flags);
       }
       case "join": {
-        await handleJoin(positional.slice(1), flags);
-        return 0;
+        return await handleJoin(positional.slice(1), flags);
       }
       case "watch": {
         await handleWatch(flags);
