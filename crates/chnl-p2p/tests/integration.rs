@@ -738,3 +738,94 @@ async fn mesh_three_peers_single_endpoint_broadcast_unicast_and_isolated_auth_fa
     }
     drop(outs);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mesh_initiator_rejects_reflected_liveness_probe() {
+    use iroh::{endpoint::presets, Endpoint, RelayMode};
+
+    let alpn = "ac-mesh-reflect-test";
+    let (mut init_in, init_in_r) = tokio::io::duplex(256 * 1024);
+    let (init_out_w, mut init_out) = tokio::io::duplex(256 * 1024);
+    let init_handle = tokio::spawn(run_session(init_in_r, init_out_w));
+
+    send_ctrl(
+        &mut init_in,
+        json!({ "type": "init_mesh", "alpn": alpn, "stun": false, "timeout_ms": 4000, "max_peers": 8 }),
+    )
+    .await;
+    match recv_ctrl(&mut init_out).await {
+        OutboundControl::Ready { .. } => {}
+        other => panic!("expected Ready, got {other:?}"),
+    }
+
+    // Bind a raw echoing responder endpoint that blindly reflects the initiator's liveness bytes.
+    let echo_ep = Endpoint::builder(presets::Minimal)
+        .alpns(vec![alpn.as_bytes().to_vec()])
+        .relay_mode(RelayMode::Disabled)
+        .clear_address_lookup()
+        .bind()
+        .await
+        .expect("bind echo endpoint");
+    let echo_id = echo_ep.id().to_string();
+    let echo_addrs: Vec<String> = echo_ep
+        .addr()
+        .ip_addrs()
+        .map(|a| a.to_string())
+        .collect();
+
+    let echo_task = tokio::spawn(async move {
+        if let Some(incoming) = echo_ep.accept().await {
+            if let Ok(conn) = incoming.await {
+                if let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    let mut buf = [0u8; 40];
+                    if recv.read_exact(&mut buf).await.is_ok() {
+                        let _ = send.write_all(&buf).await;
+                        let _ = send.finish();
+                    }
+                    // Keep connection open briefly so initiator reads the reflected bytes
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+        echo_ep.close().await;
+    });
+
+    let tok = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA";
+    send_ctrl(
+        &mut init_in,
+        json!({
+            "type": "add_peer",
+            "peer_id": 2,
+            "role": "initiator",
+            "peer_endpoint_id": echo_id,
+            "peer_addrs": echo_addrs,
+            "auth_token": tok,
+            "timeout_ms": 3000
+        }),
+    )
+    .await;
+
+    match tokio::time::timeout(Duration::from_secs(4), recv_ctrl(&mut init_out))
+        .await
+        .expect("expected PeerFailed on reflected probe")
+    {
+        OutboundControl::PeerFailed { peer_id, message } => {
+            assert_eq!(peer_id, 2);
+            assert!(
+                message.contains("auth_token mismatch"),
+                "expected auth_token mismatch, got {message}"
+            );
+        }
+        other => panic!("expected PeerFailed, got {other:?}"),
+    }
+
+    send_ctrl(&mut init_in, json!({ "type": "close" })).await;
+    drop(init_in);
+    let res = tokio::time::timeout(Duration::from_secs(3), init_handle)
+        .await
+        .expect("init task hung")
+        .expect("init task panicked");
+    assert!(res.is_ok(), "init task failed: {res:?}");
+    let _ = echo_task.await;
+    drop(init_out);
+}

@@ -237,16 +237,17 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     }
     let to: string | undefined;
     let body = trimmed;
-    if (trimmed.startsWith("/to ")) {
-      const rest = trimmed.slice(4).trim();
-      const sp = rest.indexOf(" ");
-      if (sp > 0) {
-        to = rest.slice(0, sp).trim();
-        body = rest.slice(sp + 1).trim();
+    if (trimmed === "/to" || trimmed.startsWith("/to ") || trimmed.startsWith("/to\t")) {
+      const match = /^\/to\s+(\S+)\s+([\s\S]+)$/.exec(trimmed);
+      if (!match || !match[2]!.trim()) {
+        process.stderr.write("  ! Usage: /to <peer_id|name> <message>\n");
+        return;
       }
+      to = match[1]!;
+      body = match[2]!.trim();
     }
     if (!body) return;
-    void peer.send(body, to ? { to } : undefined).then(
+    void peer.send(body, to !== undefined ? { to } : undefined).then(
       (res) => {
         if (res.status === "queued_until_peer_joins") {
           process.stderr.write(`  (queued #${res.queued_count} — will encrypt & send when peer joins)\n`);
@@ -328,9 +329,17 @@ async function handleJoin(
 
   const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
   const name = typeof flags.name === "string" ? flags.name : undefined;
-  const to = typeof flags.to === "string" ? flags.to : undefined;
+  const toProvided = Object.prototype.hasOwnProperty.call(flags, "to");
+  const rawTo = flags.to;
+  if (toProvided && (typeof rawTo !== "string" || rawTo.trim().length === 0)) {
+    throw new Error("--to requires a non-empty peer_id or peer name");
+  }
+  const to = toProvided ? (rawTo as string).trim() : undefined;
   const sendMsg = typeof flags.send === "string" ? flags.send : undefined;
   const recvOnce = flags.recv === true;
+  if (toProvided && sendMsg === undefined) {
+    throw new Error("--to can only be used with --send; in interactive mode use /to <peer> <message>");
+  }
   const timeoutSec =
     typeof flags.timeout === "string" ? Number.parseFloat(flags.timeout) : 60;
   if (!Number.isFinite(timeoutSec) || timeoutSec < 0) {
@@ -353,7 +362,7 @@ async function handleJoin(
   if (sendMsg !== undefined || recvOnce) {
     try {
       if (sendMsg !== undefined) {
-        const res = await peer.send(sendMsg, to ? { to } : undefined);
+        const res = await peer.send(sendMsg, to !== undefined ? { to } : undefined);
         if (!recvOnce) {
           process.stdout.write(`${JSON.stringify(res)}\n`);
         }

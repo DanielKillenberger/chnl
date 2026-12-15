@@ -33,12 +33,17 @@ export const MAX_RELAY_FRAME_BYTES = 900 * 1024;
 export { DEFAULT_MAX_PEERS, MAX_GROUP_FRAME_BYTES, MAX_MAX_PEERS, MIN_MAX_PEERS };
 
 // Anti-amplification guardrails for multi-agent rooms (3..16 peers) on Workers Free tier.
+// Budgets are enforced per-sender (covering both inbound and fanned-out egress) so a single
+// abusive peer cannot exhaust a shared room quota and trigger collateral 4029 disconnects on
+// innocent peers or Sender Key rotation traffic, while still strictly capping aggregate room egress.
 export const MAX_ROOM_LIFETIME_JOINS = 128;
 export const ROOM_RATE_WINDOW_MS = 10_000;
 export const MAX_PEER_FRAMES_PER_WINDOW = 200;
 export const MAX_PEER_INGRESS_BYTES_PER_WINDOW = 2 * 1024 * 1024;
-export const MAX_ROOM_EGRESS_FRAMES_PER_WINDOW = 2400;
-export const MAX_ROOM_EGRESS_BYTES_PER_WINDOW = 8 * 1024 * 1024;
+export const MAX_PEER_EGRESS_FRAMES_PER_WINDOW = 300;
+export const MAX_PEER_EGRESS_BYTES_PER_WINDOW = 2 * 1024 * 1024;
+export const MAX_ROOM_EGRESS_FRAMES_PER_WINDOW = MAX_MAX_PEERS * MAX_PEER_EGRESS_FRAMES_PER_WINDOW;
+export const MAX_ROOM_EGRESS_BYTES_PER_WINDOW = MAX_MAX_PEERS * MAX_PEER_EGRESS_BYTES_PER_WINDOW;
 const MAX_ROOM_WIRE_FRAME_BYTES = MAX_GROUP_FRAME_BYTES + 64;
 
 export const FRAME_PEER_JOINED = 0x00;
@@ -86,6 +91,8 @@ interface RateWindowBucket {
   resetAt: number;
   frames: number;
   bytes: number;
+  egressFrames: number;
+  egressBytes: number;
 }
 
 function isRoomAttachment(att: SocketAttachment | null): att is SocketAttachmentRoom {
@@ -127,7 +134,6 @@ export class ChannelRoom extends DurableObject<unknown> {
   private meta: ChannelMetaRecord | null | undefined = undefined;
   private sealedMeta: string | null = null;
   private readonly peerRates = new Map<number, RateWindowBucket>();
-  private roomEgressRate: RateWindowBucket = { resetAt: 0, frames: 0, bytes: 0 };
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -299,30 +305,28 @@ export class ChannelRoom extends DurableObject<unknown> {
   ): boolean {
     let peerBucket = this.peerRates.get(peerNum);
     if (!peerBucket || now >= peerBucket.resetAt) {
-      peerBucket = { resetAt: now + ROOM_RATE_WINDOW_MS, frames: 0, bytes: 0 };
+      peerBucket = {
+        resetAt: now + ROOM_RATE_WINDOW_MS,
+        frames: 0,
+        bytes: 0,
+        egressFrames: 0,
+        egressBytes: 0,
+      };
       this.peerRates.set(peerNum, peerBucket);
     }
     if (
       peerBucket.frames + 1 > MAX_PEER_FRAMES_PER_WINDOW ||
-      peerBucket.bytes + inboundBytes > MAX_PEER_INGRESS_BYTES_PER_WINDOW
-    ) {
-      return false;
-    }
-
-    if (now >= this.roomEgressRate.resetAt) {
-      this.roomEgressRate = { resetAt: now + ROOM_RATE_WINDOW_MS, frames: 0, bytes: 0 };
-    }
-    if (
-      this.roomEgressRate.frames + egressFrames > MAX_ROOM_EGRESS_FRAMES_PER_WINDOW ||
-      this.roomEgressRate.bytes + egressBytes > MAX_ROOM_EGRESS_BYTES_PER_WINDOW
+      peerBucket.bytes + inboundBytes > MAX_PEER_INGRESS_BYTES_PER_WINDOW ||
+      peerBucket.egressFrames + egressFrames > MAX_PEER_EGRESS_FRAMES_PER_WINDOW ||
+      peerBucket.egressBytes + egressBytes > MAX_PEER_EGRESS_BYTES_PER_WINDOW
     ) {
       return false;
     }
 
     peerBucket.frames += 1;
     peerBucket.bytes += inboundBytes;
-    this.roomEgressRate.frames += egressFrames;
-    this.roomEgressRate.bytes += egressBytes;
+    peerBucket.egressFrames += egressFrames;
+    peerBucket.egressBytes += egressBytes;
     return true;
   }
 
@@ -834,7 +838,6 @@ export class ChannelRoom extends DurableObject<unknown> {
 
     this.sealedMeta = null;
     this.peerRates.clear();
-    this.roomEgressRate = { resetAt: 0, frames: 0, bytes: 0 };
 
     if (meta && meta.status !== "closed") {
       // Retain ONLY the minimal retired-ID status marker so a closed or expired channel ID

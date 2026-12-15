@@ -8,9 +8,11 @@ import {
 } from "@agentchannel/protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 import { unstable_startWorker } from "wrangler";
 import {
   AgentChannelMcpRuntime,
@@ -492,17 +494,18 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     expect(sseText).toContain('"sender":"builder (p2)"');
     expect(sseText).toContain('"to":"architect (p1)"');
 
-    // Leave via channel_leave keeps room open for remaining peers
-    const leaveRes = parseToolJson<{ status: string; room_kept_alive: boolean }>(
+    // Leave via channel_leave disconnects locally without claiming an unverified remote room state
+    const leaveRes = parseToolJson<{ status: string; note?: string }>(
       await client3.callTool({ name: "channel_leave", arguments: { channel_id: open.channel_id } }),
     );
-    expect(leaveRes).toMatchObject({ status: "left", room_kept_alive: true });
+    expect(leaveRes.status).toBe("left");
+    expect(leaveRes).not.toHaveProperty("room_kept_alive");
 
-    // Non-owner channel_close leaves locally without closing room
-    const close2 = parseToolJson<{ status: string; room_closed: boolean }>(
+    // Non-owner channel_close leaves locally without destroying the room
+    const close2 = parseToolJson<{ status: string; room_destroyed_by_caller: boolean }>(
       await client2.callTool({ name: "channel_close", arguments: { channel_id: open.channel_id } }),
     );
-    expect(close2).toMatchObject({ status: "left", room_closed: false });
+    expect(close2).toMatchObject({ status: "left", room_destroyed_by_caller: false });
 
     // Owner channel_close closes room
     const close1 = parseToolJson<{ status: string; room_closed: boolean }>(
@@ -555,4 +558,135 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     expect(formattedJoin).toContain("[joined] amber-lynx-4k9");
     expect(formattedJoin).toContain("(2/6 peers)");
   }, 20_000);
+
+  it("enforces Round 1 security & reliability invariants: wrong-PSK without purpose, reserved peer_id routing, preflight size check, single peer_joined, silent occupant isolation, post-cutover QUIC fallback, and strict CLI --to", async () => {
+    // 1. Open room WITHOUT purpose (no sealed_meta)
+    const p1 = await ChannelPeer.open({
+      relayUrl: origin,
+      mode: "relay",
+      maxPeers: 6,
+      name: "owner",
+    });
+    cleanups.push(() => p1.close());
+    const parsed = parseInviteUrl(p1.url);
+
+    // S2: Wrong-PSK join into a room with NO purpose MUST reject (never resolve connected with empty roster)
+    const wrongUrl = formatInviteUrl(parsed.origin, parsed.channelId, generatePsk());
+    await expect(
+      ChannelPeer.join({ url: wrongUrl, mode: "relay", name: "intruder", handshakeTimeoutMs: 3_000 }),
+    ).rejects.toThrow();
+
+    // 2. Connect p2 and p3 (where p3 deliberately sets its display name to p2's peer_id!)
+    const p2 = await ChannelPeer.join({ url: p1.url, mode: "relay", name: "real-p2" });
+    cleanups.push(() => p2.close());
+    await waitForPeerCount(p1, 2);
+
+    // S11: Single join produces ONLY ONE peer_joined notification across consecutive recv calls
+    const firstJoinRecv = await p1.recv(1, { returnOnPeerJoin: true });
+    expect(firstJoinRecv.event).toBe("peer_joined");
+    const secondJoinRecv = await p1.recv(0.1, { returnOnPeerJoin: true });
+    expect(secondJoinRecv.timed_out).toBe(true);
+    expect(secondJoinRecv.event).toBeUndefined();
+
+    const p2Id = p2.peerId;
+    const p3 = await ChannelPeer.join({ url: p1.url, mode: "relay", name: p2Id });
+    cleanups.push(() => p3.close());
+    await Promise.all([waitForPeerCount(p1, 3), waitForPeerCount(p3, 3)]);
+    await p1.recv(0);
+    await p3.recv(0);
+
+    // S9: 128 KiB of quotation marks expands >256 KiB when JSON-escaped; must reject BEFORE
+    // advancing pairwise session sequence so the very next ordinary DM still succeeds!
+    const quoteBomb = '"'.repeat(128 * 1024);
+    await expect(p1.send(quoteBomb, { to: p3.peerId })).rejects.toThrow(ProtocolError);
+    const nextDm = await p1.send("normal dm right after quote bomb", { to: p3.peerId });
+    expect(nextDm.delivered).toBe(true);
+    const p3GotDm = await p3.recv(5);
+    expect(p3GotDm.messages[0]?.text).toBe("normal dm right after quote bomb");
+
+    // S4: After p2 leaves, to: p2Id MUST reject instead of falling back to p3 whose name is p2Id!
+    await p2.leave("gone");
+    await waitForPeerCount(p1, 2);
+    await expect(p1.send("secret for departed p2", { to: p2Id })).rejects.toThrow(/unknown or disconnected/i);
+    // Verify p3 received nothing
+    expect((await p3.recv(0.15)).messages).toHaveLength(0);
+
+    // S10: A raw silent WebSocket occupant in the room must NOT block a legitimate new joiner!
+    const wsUrl = `${origin.replace(/^http/, "ws")}/ws/${parsed.channelId}`;
+    const silentWs = new WebSocket(wsUrl);
+    await new Promise<void>((res, rej) => {
+      silentWs.once("open", () => res());
+      silentWs.once("error", rej);
+    });
+    cleanups.push(() => {
+      try {
+        silentWs.close();
+      } catch {
+        // ignore
+      }
+    });
+    // Wait briefly for DO to register silent occupant
+    await new Promise((r) => setTimeout(r, 80));
+
+    const p5 = await ChannelPeer.join({
+      url: p1.url,
+      mode: "relay",
+      name: "legit-joiner",
+      handshakeTimeoutMs: 6_000,
+    });
+    cleanups.push(() => p5.close());
+    expect(p5.status).toBe("connected");
+    expect(p5.peers.some((p) => p.peer_id === "p1")).toBe(true);
+    silentWs.close();
+
+    // S8: CLI rejects `--to="" --send "private"` instead of silently broadcasting
+    const cliBin = resolve(import.meta.dirname, "../dist/bin.js");
+    expect(() =>
+      execFileSync(process.execPath, [cliBin, "join", p1.url, "--to=", "--send", "private"], {
+        stdio: "pipe",
+      }),
+    ).toThrow();
+
+    await p1.close("done");
+
+    // S6: Post-cutover QUIC disconnect / helper exit restores ordered DO blind relay for BOTH sides!
+    const q1 = await ChannelPeer.open({
+      relayUrl: origin,
+      mode: "p2p",
+      maxPeers: 4,
+      name: "q-one",
+      p2pBinaryPath: p2pBinary,
+      p2pStun: false,
+      p2pTimeoutMs: 4_000,
+    });
+    cleanups.push(() => q1.close());
+    const q2 = await ChannelPeer.join({
+      url: q1.url,
+      mode: "p2p",
+      name: "q-two",
+      p2pBinaryPath: p2pBinary,
+      p2pStun: false,
+      p2pTimeoutMs: 4_000,
+    });
+    cleanups.push(() => q2.close());
+    await Promise.all([waitForTransport(q1, "p2p"), waitForTransport(q2, "p2p")]);
+    await Promise.all([q1.recv(0), q2.recv(0)]);
+
+    // Simulate sudden post-cutover QUIC mesh helper crash on q1
+    const q1Inner = (q1 as unknown as { group: { meshHelper: { close: () => void } | null } }).group;
+    expect(q1Inner.meshHelper).not.toBeNull();
+    q1Inner.meshHelper!.close();
+
+    // Both peers transition cleanly back to relay and exchange BOTH broadcasts AND DMs!
+    await Promise.all([waitForTransport(q1, "relay"), waitForTransport(q2, "relay")]);
+    await q1.send("broadcast after QUIC crash");
+    expect((await q2.recv(5)).messages[0]?.text).toBe("broadcast after QUIC crash");
+
+    const dmBack = await q2.send("dm after QUIC crash", { to: "p1" });
+    expect(dmBack.delivered).toBe(true);
+    expect(dmBack.transport).toBe("relay");
+    expect((await q1.recv(5)).messages[0]?.text).toBe("dm after QUIC crash");
+
+    await q1.close("done");
+  }, 25_000);
 });

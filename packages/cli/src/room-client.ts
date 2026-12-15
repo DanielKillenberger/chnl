@@ -38,7 +38,6 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import {
-  DEFAULT_PEER_JOIN_GRACE_MS,
   MAX_P2P_CUTOVER_BUFFER_BYTES,
   MAX_PRE_JOIN_QUEUE,
   MAX_RECV_BATCH,
@@ -55,9 +54,16 @@ import {
   type SendResult,
 } from "./client.js";
 import { type ChannelMode, type TransportKind } from "./config.js";
-import { DEFAULT_P2P_TIMEOUT_MS, P2pMeshHelperProcess } from "./p2p-transport.js";
+import {
+  DEFAULT_P2P_TIMEOUT_MS,
+  P2pMeshHelperProcess,
+} from "./p2p-transport.js";
 
 const MAX_ROSTER_EVENTS = 128;
+const SILENT_WELCOME_PEER_GRACE_MS = 1_500;
+const PAIRWISE_FRAME_OVERHEAD_BYTES = 1 + 8 + 16; // FRAME_DATA + u64 seq + Poly1305 tag
+const GROUP_FRAME_OVERHEAD_BYTES = 1 + 4 + 8 + 16; // FRAME_GROUP_DATA + u32 epoch + u64 seq + Poly1305 tag
+const PEER_ID_SYNTAX_RE = /^p[1-9]\d*$/;
 
 interface BufferedInboundMessage {
   readonly message: ReceivedMessage;
@@ -155,13 +161,17 @@ export class GroupRoomPeer extends EventEmitter {
   private welcomeReceived = false;
   private localSenderKey: LocalSenderKey | null = null;
   private initialWelcomePeers = new Set<number>();
+  private initialWelcomeCount = 0;
+  private initialFailedCount = 0;
+  private initialAuthFailureMessage: string | null = null;
+  private welcomeGraceTimer: NodeJS.Timeout | null = null;
+  private readonly failedPeerNums = new Set<number>();
 
   private state: PeerState = "waiting";
   private closedReason?: string;
   private connectedAt: number | null = null;
   private hasSentOutbound = false;
   private hasReceivedInbound = false;
-  private peerJoinedEventReturned = false;
 
   // Per-room single iroh Endpoint mesh helper
   private readonly p2pBinaryPath: string | null;
@@ -412,8 +422,13 @@ export class GroupRoomPeer extends EventEmitter {
       throw new Error("Target recipient `to` must not be empty");
     }
     const authenticated = [...this.remotePeers.values()].filter((p) => p.authenticated);
-    const byId = authenticated.find((p) => p.peerId === trimmed);
-    if (byId) {
+    // Reserve valid peer-ID syntax (`p1`, `p2`, ...) exclusively for ID lookup so a departed
+    // peer_id can never silently resolve to another peer's display name.
+    if (PEER_ID_SYNTAX_RE.test(trimmed)) {
+      const byId = authenticated.find((p) => p.peerId === trimmed);
+      if (!byId) {
+        throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
+      }
       return byId;
     }
     const byName = authenticated.filter((p) => p.name === trimmed);
@@ -427,6 +442,22 @@ export class GroupRoomPeer extends EventEmitter {
       );
     }
     throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
+  }
+
+  private assertEnvelopeFitsGroupFrame(envelope: object, overheadBytes: number): void {
+    const encodedJsonBytes = utf8Encode(JSON.stringify(envelope)).length;
+    if (encodedJsonBytes > MAX_GROUP_ENVELOPE_BYTES || encodedJsonBytes + overheadBytes > MAX_GROUP_FRAME_BYTES) {
+      throw new ProtocolError(
+        "MESSAGE_TOO_LARGE",
+        `Encoded message exceeds ${MAX_GROUP_FRAME_BYTES} byte group frame limit`,
+      );
+    }
+  }
+
+  private getBroadcastRecipients(): RemotePeerEntry[] {
+    return [...this.remotePeers.values()].filter(
+      (p) => p.stage === "connected" && p.senderKeySent,
+    );
   }
 
   async send(text: string, ackTimeoutOrOptions?: number | SendOptions): Promise<SendResult> {
@@ -447,31 +478,24 @@ export class GroupRoomPeer extends EventEmitter {
       throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
     }
 
-    const authenticatedPeers = [...this.remotePeers.values()].filter(
-      (p) => p.stage === "connected" && p.authenticated && p.senderKeySent,
-    );
-
     if (opts.to !== undefined) {
       const target = this.resolveTargetPeer(opts.to);
       if (!target.session) {
         throw new Error(`No encrypted session with peer ${target.peerId}`);
       }
-      this.hasSentOutbound = true;
       const messageId = randomUUID();
       const sentAt = new Date().toISOString();
-      const frame = target.session.encrypt({
-        type: "msg",
+      const dmEnvelope = {
+        type: "msg" as const,
         id: messageId,
         text,
         sent_at: sentAt,
         to: target.peerId,
-      });
-      if (frame.byteLength > MAX_GROUP_FRAME_BYTES) {
-        throw new ProtocolError(
-          "MESSAGE_TOO_LARGE",
-          `Encoded message exceeds ${MAX_GROUP_FRAME_BYTES} byte group frame limit`,
-        );
-      }
+      };
+      // Preflight encoded JSON + AEAD overhead BEFORE advancing target.session sequence number!
+      this.assertEnvelopeFitsGroupFrame(dmEnvelope, PAIRWISE_FRAME_OVERHEAD_BYTES);
+      this.hasSentOutbound = true;
+      const frame = target.session.encrypt(dmEnvelope);
 
       const ackPromise = new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => {
@@ -518,8 +542,10 @@ export class GroupRoomPeer extends EventEmitter {
       };
     }
 
-    // Broadcast message: if no peer has joined yet and we're the opener, queue in RAM like 1:1.
-    if (authenticatedPeers.length === 0) {
+    // Broadcast message: fan out to every connected peer that has received our active Sender Key
+    // so distributed `next_seq` stays strictly in lockstep with actual fan-out.
+    const broadcastRecipients = this.getBroadcastRecipients();
+    if (broadcastRecipients.length === 0) {
       if (this.isOwner && this.state === "waiting") {
         const queued = this.enqueuePreJoinMessage(text);
         return {
@@ -538,16 +564,26 @@ export class GroupRoomPeer extends EventEmitter {
       throw new Error("Room Sender Key is not initialized yet");
     }
 
-    this.hasSentOutbound = true;
     const messageId = randomUUID();
     const sentAt = new Date().toISOString();
-    const groupFrame = this.localSenderKey.encryptBroadcast({
-      type: "msg",
+    const broadcastEnvelope = {
+      type: "msg" as const,
       id: messageId,
       text,
       sent_at: sentAt,
-    });
-    this.fanOutGroupFrame(groupFrame, authenticatedPeers);
+    };
+    this.assertEnvelopeFitsGroupFrame(broadcastEnvelope, GROUP_FRAME_OVERHEAD_BYTES);
+    // Verify required transports are available before advancing Sender Key sequence.
+    const needsRelay = broadcastRecipients.some(
+      (p) => p.outboundTransport !== "p2p" || !this.meshHelper || this.meshHelper.isClosed(),
+    );
+    if (needsRelay && this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error("Room relay WebSocket is not open; broadcast could not be sent");
+    }
+
+    this.hasSentOutbound = true;
+    const groupFrame = this.localSenderKey.encryptBroadcast(broadcastEnvelope);
+    this.fanOutGroupFrame(groupFrame, broadcastRecipients);
 
     this.emit("outgoing", {
       id: messageId,
@@ -561,25 +597,43 @@ export class GroupRoomPeer extends EventEmitter {
       delivered: true,
       status: "sent",
       transport: this.currentTransport,
-      recipient_count: authenticatedPeers.length,
+      recipient_count: broadcastRecipients.length,
     };
   }
 
   private fanOutGroupFrame(groupFrame: Uint8Array, recipients: readonly RemotePeerEntry[]): void {
-    const p2pTargets: number[] = [];
+    const p2pPeers: RemotePeerEntry[] = [];
     const relayTargets: number[] = [];
     for (const peer of recipients) {
       if (peer.outboundTransport === "p2p" && this.meshHelper && !this.meshHelper.isClosed()) {
-        p2pTargets.push(peer.peerNum);
+        p2pPeers.push(peer);
       } else {
         relayTargets.push(peer.peerNum);
       }
     }
 
-    if (p2pTargets.length > 0 && this.meshHelper && !this.meshHelper.isClosed()) {
-      this.meshHelper.sendBroadcastFrame(p2pTargets, groupFrame);
+    if (p2pPeers.length > 0) {
+      const p2pTargets = p2pPeers.map((p) => p.peerNum);
+      const sentMesh =
+        this.meshHelper && !this.meshHelper.isClosed()
+          ? this.meshHelper.sendBroadcastFrame(p2pTargets, groupFrame)
+          : false;
+      if (!sentMesh) {
+        // Mesh write failed; fall back affected peers cleanly over ordered DO WS if open.
+        if (this.ws.readyState !== WebSocket.OPEN) {
+          throw new Error("Failed to transmit group broadcast over P2P mesh and relay WebSocket is closed");
+        }
+        for (const peer of p2pPeers) {
+          this.fallbackPairToRelay(peer, true);
+          relayTargets.push(peer.peerNum);
+        }
+      }
     }
-    if (relayTargets.length > 0 && this.ws.readyState === WebSocket.OPEN) {
+
+    if (relayTargets.length > 0) {
+      if (this.ws.readyState !== WebSocket.OPEN) {
+        throw new Error("Room relay WebSocket is not open; broadcast could not be sent");
+      }
       this.ws.send(encodeRoomMulticast(relayTargets, groupFrame), { binary: true });
     }
   }
@@ -605,14 +659,13 @@ export class GroupRoomPeer extends EventEmitter {
     return this.pendingRosterEvents.splice(0, this.pendingRosterEvents.length);
   }
 
-  async recv(timeoutSeconds = 60, options: RecvOptions = {}): Promise<RecvResult> {
+  async recv(timeoutSeconds = 60, _options: RecvOptions = {}): Promise<RecvResult> {
     const buildResult = (
       messages: ReceivedMessage[],
       timedOut: boolean,
       events: RoomRosterEvent[],
-      fallbackEvent?: "peer_joined" | "peer_left",
     ): RecvResult => {
-      const topEvent = fallbackEvent ?? events[events.length - 1]?.type;
+      const topEvent = events[events.length - 1]?.type;
       return {
         status: this.state,
         ...(topEvent ? { event: topEvent } : {}),
@@ -640,22 +693,6 @@ export class GroupRoomPeer extends EventEmitter {
       return buildResult([], false, []);
     }
 
-    const wantImmediatePeerJoin = options.returnOnPeerJoin === true;
-    const peerJoinGraceMs = wantImmediatePeerJoin ? 0 : DEFAULT_PEER_JOIN_GRACE_MS;
-
-    const canEmitPeerJoined = (): boolean =>
-      this.state === "connected" &&
-      this.connectedAt !== null &&
-      !this.peerJoinedEventReturned &&
-      this.isOwner &&
-      !this.hasSentOutbound &&
-      !this.hasReceivedInbound;
-
-    if (canEmitPeerJoined() && Date.now() >= this.connectedAt! + peerJoinGraceMs) {
-      this.peerJoinedEventReturned = true;
-      return buildResult([], false, [], "peer_joined");
-    }
-
     const timeoutMs = Math.max(0, Math.round(timeoutSeconds * 1000));
     if (timeoutMs === 0) {
       return buildResult([], true, []);
@@ -673,16 +710,6 @@ export class GroupRoomPeer extends EventEmitter {
         break;
       }
 
-      let waitMs = remaining;
-      if (canEmitPeerJoined()) {
-        const graceRemaining = this.connectedAt! + peerJoinGraceMs - now;
-        if (graceRemaining <= 0) {
-          this.peerJoinedEventReturned = true;
-          return buildResult([], false, [], "peer_joined");
-        }
-        waitMs = Math.min(remaining, graceRemaining);
-      }
-
       await new Promise<void>((resolve) => {
         const onWake = () => {
           clearTimeout(timer);
@@ -692,7 +719,7 @@ export class GroupRoomPeer extends EventEmitter {
         const timer = setTimeout(() => {
           this.recvWaiters.delete(onWake);
           resolve();
-        }, waitMs);
+        }, remaining);
         timer.unref();
         this.recvWaiters.add(onWake);
       });
@@ -704,11 +731,6 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (this.status === "closed") {
       return buildResult([], false, []);
-    }
-
-    if (canEmitPeerJoined() && Date.now() >= this.connectedAt! + peerJoinGraceMs) {
-      this.peerJoinedEventReturned = true;
-      return buildResult([], false, [], "peer_joined");
     }
 
     return buildResult([], true, []);
@@ -796,6 +818,11 @@ export class GroupRoomPeer extends EventEmitter {
       sent_at: new Date().toISOString(),
       from: this.getSelfInfo(),
     };
+    // Preflight encoded JSON + AEAD overhead BEFORE accepting into the pre-join queue!
+    this.assertEnvelopeFitsGroupFrame(
+      { type: "msg", id: item.id, text: item.text, sent_at: item.sent_at },
+      GROUP_FRAME_OVERHEAD_BYTES,
+    );
     this.preJoinQueue.push(item);
     this.hasSentOutbound = true;
     return item;
@@ -805,9 +832,7 @@ export class GroupRoomPeer extends EventEmitter {
     if (this.preJoinQueue.length === 0 || !this.localSenderKey) {
       return;
     }
-    const ready = [...this.remotePeers.values()].filter(
-      (p) => p.stage === "connected" && p.authenticated && p.senderKeySent,
-    );
+    const ready = this.getBroadcastRecipients();
     if (ready.length === 0) {
       return;
     }
@@ -879,6 +904,7 @@ export class GroupRoomPeer extends EventEmitter {
           senderPeerId: this.myPeerId,
         });
         this.initialWelcomePeers = new Set(welcome.peerNums);
+        this.initialWelcomeCount = welcome.peerNums.length;
 
         if (!this.welcomeSettled) {
           this.welcomeSettled = true;
@@ -938,7 +964,12 @@ export class GroupRoomPeer extends EventEmitter {
   }
 
   private startPeerHandshake(peerNum: number): void {
-    if (!this.psk || peerNum === this.myPeerNum || this.remotePeers.has(peerNum)) {
+    if (
+      !this.psk ||
+      peerNum === this.myPeerNum ||
+      this.remotePeers.has(peerNum) ||
+      this.failedPeerNums.has(peerNum)
+    ) {
       return;
     }
     const peerId = formatPeerId(peerNum);
@@ -996,8 +1027,49 @@ export class GroupRoomPeer extends EventEmitter {
     }
   }
 
-  private failSinglePeer(entry: RemotePeerEntry): void {
+  private rotateAndRedistributeSenderKey(): void {
+    if (!this.localSenderKey || this.localSenderKey.isClosed()) {
+      return;
+    }
+    const nextDist = this.localSenderKey.rotate();
+    for (const remaining of this.remotePeers.values()) {
+      if (remaining.stage === "connected" && remaining.session) {
+        try {
+          const frame = remaining.session.encrypt({
+            type: "sender_key",
+            epoch: nextDist.epoch,
+            key: nextDist.key,
+            next_seq: nextDist.next_seq,
+            ...(this.name ? { name: this.name } : {}),
+          });
+          this.sendPairFrame(remaining, frame);
+          remaining.senderKeySent = true;
+        } catch {
+          // Ignore dead peer during redistribution
+        }
+      }
+    }
+  }
+
+  private failSinglePeer(entry: RemotePeerEntry, authFailureMessage?: string): void {
+    const wasAuthenticated = entry.authenticated;
+    const hadSenderKey = entry.senderKeySent || entry.authenticated;
+    const leftName = entry.name;
+    const leftPeerId = entry.peerId;
+    const wasInitialWelcome = this.initialWelcomePeers.delete(entry.peerNum);
+
+    if (wasInitialWelcome) {
+      this.initialFailedCount += 1;
+      if (authFailureMessage && this.initialAuthFailureMessage === null) {
+        this.initialAuthFailureMessage = authFailureMessage;
+      }
+    }
+
+    this.failedPeerNums.add(entry.peerNum);
+    this.remotePeers.delete(entry.peerNum);
     entry.stage = "failed";
+    entry.authenticated = false;
+    entry.senderKeySent = false;
     entry.initiatorHs?.destroy();
     entry.initiatorHs = null;
     entry.responderHs?.destroy();
@@ -1009,7 +1081,29 @@ export class GroupRoomPeer extends EventEmitter {
     entry.pendingP2pInboundFrames.length = 0;
     entry.pendingP2pInboundBytes = 0;
     this.meshHelper?.removePeer(entry.peerNum);
-    this.initialWelcomePeers.delete(entry.peerNum);
+
+    if (hadSenderKey) {
+      this.rotateAndRedistributeSenderKey();
+    }
+
+    if (wasAuthenticated) {
+      const leftEvent: RoomRosterEvent = {
+        type: "peer_left",
+        peer_id: leftPeerId,
+        ...(leftName ? { name: leftName } : {}),
+        at: new Date().toISOString(),
+      };
+      this.pushRosterEvent(leftEvent);
+      this.emit("peer_left", {
+        peer_id: leftPeerId,
+        ...(leftName ? { name: leftName } : {}),
+        peer_count: this.peerCount,
+        max_peers: this.maxPeers,
+        at: leftEvent.at,
+      });
+    }
+
+    this.updateAggregateTransport();
     this.maybeResolveJoinHandshakes();
   }
 
@@ -1060,30 +1154,28 @@ export class GroupRoomPeer extends EventEmitter {
         }
       } catch (err) {
         // Wrong PSK, cross-wired handshake, or malformed peer: isolate ONLY this peer!
-        // If we are a joiner with wrong PSK failing against ALL welcome peers, fail join().
-        this.failSinglePeer(entry);
-        if (
-          this.role === "responder" &&
-          !this.connectedSettled &&
-          this.initialWelcomePeers.size === 0 &&
-          this.peers.length === 0
-        ) {
-          const msg = err instanceof Error ? err.message : "handshake_auth_failed";
-          this.finalizeClose(`protocol_error: ${msg}`, true);
-        }
+        // If we are a joiner failing against ALL welcome peers, maybeResolveJoinHandshakes()
+        // inside failSinglePeer() rejects the join instead of resolving with an empty roster.
+        const msg = err instanceof Error ? err.message : "handshake_auth_failed";
+        this.failSinglePeer(entry, msg);
       }
       return;
     }
 
     if (entry.stage === "connected" && entry.session) {
-      if (entry.inboundCutoverDone) {
-        // Unexpected WS frame after P2P cutover for this pair; isolate this pair.
-        this.failSinglePeer(entry);
-        return;
-      }
       try {
         const frameSeq = entry.session.getRecvExpectedSeq();
         const env = entry.session.decrypt(payload);
+        if (entry.inboundCutoverDone) {
+          // After P2P cutover, only an authenticated `p2p_fallback` control envelope is
+          // valid on the DO WebSocket (to coordinate clean fallback when a QUIC leg drops).
+          if (env.type === "p2p_fallback") {
+            this.fallbackPairToRelay(entry, false);
+            return;
+          }
+          this.failSinglePeer(entry);
+          return;
+        }
         this.handlePairEnvelope(entry, env, "relay", frameSeq);
       } catch {
         this.failSinglePeer(entry);
@@ -1306,6 +1398,11 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
 
+    if (envelope.type === "p2p_fallback") {
+      this.fallbackPairToRelay(entry, false);
+      return;
+    }
+
     if (envelope.type === "leave") {
       this.handleRemotePeerLeft(entry.peerNum);
       return;
@@ -1360,16 +1457,22 @@ export class GroupRoomPeer extends EventEmitter {
 
   private handleRemotePeerLeft(peerNum: number): void {
     const entry = this.remotePeers.get(peerNum);
+    this.failedPeerNums.delete(peerNum);
     if (!entry) {
+      this.initialWelcomePeers.delete(peerNum);
+      this.maybeResolveJoinHandshakes();
       return;
     }
     const wasAuthenticated = entry.authenticated;
+    const hadSenderKey = entry.senderKeySent || entry.authenticated;
     const leftName = entry.name;
     const leftPeerId = entry.peerId;
 
     this.remotePeers.delete(peerNum);
     this.initialWelcomePeers.delete(peerNum);
     entry.stage = "failed";
+    entry.authenticated = false;
+    entry.senderKeySent = false;
     entry.initiatorHs?.destroy();
     entry.initiatorHs = null;
     entry.responderHs?.destroy();
@@ -1383,28 +1486,13 @@ export class GroupRoomPeer extends EventEmitter {
     this.meshHelper?.removePeer(peerNum);
 
     // Forward & post-compromise hygiene: rotate our Sender Key (epoch + 1, fresh 32-byte key,
-    // zeroing old key) and redistribute over all remaining authenticated pairwise PQ channels
-    // so the departed peer cryptographically CANNOT decrypt any subsequent broadcast!
-    if (wasAuthenticated && this.localSenderKey && !this.localSenderKey.isClosed()) {
-      const nextDist = this.localSenderKey.rotate();
-      for (const remaining of this.remotePeers.values()) {
-        if (remaining.stage === "connected" && remaining.session) {
-          try {
-            const frame = remaining.session.encrypt({
-              type: "sender_key",
-              epoch: nextDist.epoch,
-              key: nextDist.key,
-              next_seq: nextDist.next_seq,
-              ...(this.name ? { name: this.name } : {}),
-            });
-            this.sendPairFrame(remaining, frame);
-            remaining.senderKeySent = true;
-          } catch {
-            // Ignore dead peer during redistribution
-          }
-        }
-      }
+    // zeroing old key) whenever the departed peer was sent our Sender Key — even if it left
+    // before returning its own Sender Key — so it cryptographically CANNOT decrypt future turns!
+    if (hadSenderKey) {
+      this.rotateAndRedistributeSenderKey();
+    }
 
+    if (wasAuthenticated) {
       const leftEvent: RoomRosterEvent = {
         type: "peer_left",
         peer_id: leftPeerId,
@@ -1480,6 +1568,20 @@ export class GroupRoomPeer extends EventEmitter {
           this.meshHelper = null;
           if (this.meshHelperState !== "failed") {
             this.meshHelperState = "failed";
+          }
+          if (this.state !== "closed") {
+            for (const peer of this.remotePeers.values()) {
+              if (
+                peer.stage === "connected" &&
+                (peer.outboundTransport === "p2p" ||
+                  peer.activeTransport === "p2p" ||
+                  peer.inboundCutoverDone ||
+                  peer.outboundCutoverSent ||
+                  peer.p2pConnecting)
+              ) {
+                this.fallbackPairToRelay(peer, true);
+              }
+            }
           }
         });
 
@@ -1600,6 +1702,44 @@ export class GroupRoomPeer extends EventEmitter {
     }
   }
 
+  private fallbackPairToRelay(entry: RemotePeerEntry, notifyPeer: boolean): void {
+    const hadP2pState =
+      entry.outboundTransport === "p2p" ||
+      entry.activeTransport === "p2p" ||
+      entry.inboundCutoverDone ||
+      entry.outboundCutoverSent;
+    entry.p2pFailed = true;
+    entry.p2pConnecting = false;
+    entry.localQuicReady = false;
+    entry.remoteQuicReady = false;
+    entry.outboundCutoverSent = false;
+    entry.inboundCutoverDone = false;
+    entry.sentCutoverAck = false;
+    entry.peerCutoverAcked = false;
+    entry.outboundTransport = "relay";
+    entry.activeTransport = "relay";
+    entry.pendingP2pInboundFrames.length = 0;
+    entry.pendingP2pInboundBytes = 0;
+    this.meshHelper?.removePeer(entry.peerNum);
+
+    if (
+      notifyPeer &&
+      hadP2pState &&
+      entry.stage === "connected" &&
+      entry.session &&
+      this.ws.readyState === WebSocket.OPEN
+    ) {
+      try {
+        const fbFrame = entry.session.encrypt({ type: "p2p_fallback" });
+        this.ws.send(encodeRoomPeerFrame(entry.peerNum, fbFrame), { binary: true });
+      } catch {
+        // Best-effort fallback notice; peer's own QUIC disconnect handler will also fall back.
+      }
+    }
+
+    this.updateAggregateTransport();
+  }
+
   private handleMeshPeerDisconnected(peerNum: number): void {
     const entry = this.remotePeers.get(peerNum);
     if (!entry) {
@@ -1609,11 +1749,9 @@ export class GroupRoomPeer extends EventEmitter {
       this.handleMeshPeerFailed(peerNum);
       return;
     }
-    // Peer's P2P leg dropped after cutover (usually peer leaving/closing).
-    // Clean up ONLY that peer leg without tearing down other peers.
-    entry.p2pFailed = true;
-    entry.activeTransport = "relay";
-    this.updateAggregateTransport();
+    // Peer's P2P leg dropped after cutover while the room WebSocket is still open.
+    // Coordinate clean ordered fallback back to the DO blind relay for ONLY this pair!
+    this.fallbackPairToRelay(entry, true);
   }
 
   private maybeBeginPairCutover(entry: RemotePeerEntry): void {
@@ -1690,7 +1828,7 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
     const entry = this.remotePeers.get(peerNum);
-    if (!entry || entry.stage !== "connected" || !entry.session) {
+    if (!entry || entry.stage !== "connected" || !entry.session || entry.p2pFailed) {
       return;
     }
     if (!entry.inboundCutoverDone) {
@@ -1762,9 +1900,36 @@ export class GroupRoomPeer extends EventEmitter {
       }
       return;
     }
-    // Joiner waits until every peer present at ROOM_WELCOME has authenticated (or departed).
-    if (this.initialWelcomePeers.size === 0 && !this.connectedSettled) {
+    if (this.connectedSettled) {
+      return;
+    }
+    // If all welcome peers have settled: reject if NONE authenticated after a handshake failure!
+    if (this.initialWelcomePeers.size === 0) {
+      if (this.welcomeGraceTimer) {
+        clearTimeout(this.welcomeGraceTimer);
+        this.welcomeGraceTimer = null;
+      }
+      if (this.initialWelcomeCount > 0 && !hasAuthenticatedPeer && this.initialFailedCount > 0) {
+        this.finalizeClose(
+          `protocol_error: ${this.initialAuthFailureMessage ?? "handshake_auth_failed"}`,
+          true,
+        );
+        return;
+      }
       this.markConnectedIfReady();
+      return;
+    }
+    // At least one existing peer has already authenticated with our PSK, while one or more
+    // other welcome sockets are silent/unresponsive: allow a short grace period for remaining
+    // peers to finish, then resolve join() so a silent occupant cannot DoS legitimate joiners.
+    if (hasAuthenticatedPeer && !this.welcomeGraceTimer) {
+      this.welcomeGraceTimer = setTimeout(() => {
+        this.welcomeGraceTimer = null;
+        if (this.state !== "closed" && !this.connectedSettled && this.peers.length > 0) {
+          this.markConnectedIfReady();
+        }
+      }, SILENT_WELCOME_PEER_GRACE_MS);
+      this.welcomeGraceTimer.unref();
     }
   }
 
@@ -1850,6 +2015,11 @@ export class GroupRoomPeer extends EventEmitter {
       clearTimeout(this.ttlTimer);
       this.ttlTimer = null;
     }
+    if (this.welcomeGraceTimer) {
+      clearTimeout(this.welcomeGraceTimer);
+      this.welcomeGraceTimer = null;
+    }
+    this.failedPeerNums.clear();
     if (this.meshHelper) {
       const helper = this.meshHelper;
       this.meshHelper = null;

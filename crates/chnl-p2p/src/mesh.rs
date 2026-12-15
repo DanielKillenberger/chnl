@@ -10,6 +10,7 @@ use crate::p2p::{
 use crate::stun::probe_reflexive_addr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -22,8 +23,34 @@ use tokio::task::JoinHandle;
 
 const AUTH_TOKEN_BYTES: usize = 32;
 const MESH_LIVENESS_BYTES: usize = 8 + AUTH_TOKEN_BYTES;
+const MESH_INIT_PROOF_DOMAIN: &[u8] = b"chnl-p2p-mesh-init-v1\0";
+const MESH_RESP_PROOF_DOMAIN: &[u8] = b"chnl-p2p-mesh-resp-v1\0";
 const PER_PEER_OUTBOUND_QUEUE_CAP: usize = 256;
 const STDOUT_OUTBOUND_QUEUE_CAP: usize = 512;
+
+fn derive_mesh_liveness_proofs(
+    auth_token: &[u8; AUTH_TOKEN_BYTES],
+) -> ([u8; MESH_LIVENESS_BYTES], [u8; MESH_LIVENESS_BYTES]) {
+    let mut init_hasher = Sha256::new();
+    init_hasher.update(MESH_INIT_PROOF_DOMAIN);
+    init_hasher.update(auth_token);
+    let init_digest = init_hasher.finalize();
+
+    let mut resp_hasher = Sha256::new();
+    resp_hasher.update(MESH_RESP_PROOF_DOMAIN);
+    resp_hasher.update(auth_token);
+    let resp_digest = resp_hasher.finalize();
+
+    let mut init_probe = [0u8; MESH_LIVENESS_BYTES];
+    init_probe[..8].copy_from_slice(LIVENESS_MAGIC);
+    init_probe[8..].copy_from_slice(&init_digest);
+
+    let mut resp_probe = [0u8; MESH_LIVENESS_BYTES];
+    resp_probe[..8].copy_from_slice(LIVENESS_MAGIC);
+    resp_probe[8..].copy_from_slice(&resp_digest);
+
+    (init_probe, resp_probe)
+}
 
 enum MeshStdoutMsg {
     Control(OutboundControl),
@@ -593,9 +620,7 @@ async fn establish_mesh_peer(
     pending_accepts: &Arc<Mutex<HashMap<EndpointId, PendingAcceptEntry>>>,
 ) -> Result<(Connection, SendStream, RecvStream), String> {
     let deadline = Instant::now() + timeout;
-    let mut expected_probe = [0u8; MESH_LIVENESS_BYTES];
-    expected_probe[..8].copy_from_slice(LIVENESS_MAGIC);
-    expected_probe[8..].copy_from_slice(auth_token);
+    let (init_probe, resp_probe) = derive_mesh_liveness_proofs(auth_token);
 
     match role {
         Role::Initiator => {
@@ -638,14 +663,14 @@ async fn establish_mesh_peer(
             tokio::time::timeout(
                 deadline.saturating_duration_since(Instant::now()),
                 async {
-                    send.write_all(&expected_probe)
+                    send.write_all(&init_probe)
                         .await
                         .map_err(|e| format!("liveness write failed: {e}"))?;
                     let mut ack = [0u8; MESH_LIVENESS_BYTES];
                     recv.read_exact(&mut ack)
                         .await
                         .map_err(|e| format!("liveness read failed: {e}"))?;
-                    if !constant_time_eq(&ack, &expected_probe) {
+                    if !constant_time_eq(&ack, &resp_probe) {
                         return Err("peer auth_token mismatch".to_string());
                     }
                     Ok::<(), String>(())
@@ -694,10 +719,10 @@ async fn establish_mesh_peer(
                         recv.read_exact(&mut probe)
                             .await
                             .map_err(|e| format!("liveness read failed: {e}"))?;
-                        if !constant_time_eq(&probe, &expected_probe) {
+                        if !constant_time_eq(&probe, &init_probe) {
                             return Err("peer auth_token mismatch".to_string());
                         }
-                        send.write_all(&expected_probe)
+                        send.write_all(&resp_probe)
                             .await
                             .map_err(|e| format!("liveness write failed: {e}"))?;
                         Ok::<(), String>(())

@@ -349,7 +349,7 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       expect(servers[14]!.closed).toEqual({ code: 1009, reason: "frame_too_large" });
       expect(servers[0]!.closed).toBeNull();
 
-      // Anti-amplification: p14 spamming 250 KiB broadcasts to 13 other peers exceeds 8 MiB room egress budget
+      // Anti-amplification: p14 spamming 250 KiB broadcasts to 13 other peers exceeds its per-sender egress budget
       for (const s of servers) s.sent.length = 0;
       const bigPayload = new Uint8Array(250 * 1024);
       bigPayload[0] = 0x20;
@@ -362,8 +362,38 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
         code: WS_CLOSE_RATE_LIMITED,
         reason: "rate_limit_exceeded",
       });
-      // Innocent peers stay connected!
+      // Innocent peers stay connected AND keep their full untouched budget for Sender Key rotation!
       expect(servers[0]!.closed).toBeNull();
+      for (const s of servers) s.sent.length = 0;
+      const rekeyPayload = new Uint8Array([0x10, 1, 2, 3, 4]);
+      for (let target = 2; target <= 13; target++) {
+        await room.webSocketMessage(
+          servers[0] as unknown as WebSocket,
+          encodeRoomPeerFrame(target, rekeyPayload).buffer,
+        );
+      }
+      expect(servers[0]!.closed).toBeNull();
+      expect(decodeRoomPeerFrame(servers[1]!.sent[0] as Uint8Array)).toEqual({
+        peerNum: 1,
+        peerId: "p1",
+        payload: rekeyPayload,
+      });
+
+      // Small-frame fan-out spam by p12 hits per-sender egress frame cap without harming innocent peers
+      const tinyBroadcast = encodeRoomBroadcast(new Uint8Array([0x20, 7, 8, 9]));
+      for (let i = 0; i < 40; i++) {
+        if (servers[11]!.closed) break;
+        await room.webSocketMessage(servers[11] as unknown as WebSocket, tinyBroadcast.buffer);
+      }
+      expect(servers[11]!.closed).toEqual({
+        code: WS_CLOSE_RATE_LIMITED,
+        reason: "rate_limit_exceeded",
+      });
+      // Innocent p1 can still broadcast immediately in the same window!
+      for (const s of servers) s.sent.length = 0;
+      await room.webSocketMessage(servers[0] as unknown as WebSocket, tinyBroadcast.buffer);
+      expect(servers[0]!.closed).toBeNull();
+      expect(decodeRoomGroupFrom(servers[1]!.sent[0] as Uint8Array).fromPeerNum).toBe(1);
 
       // Graceful leave by p13 notifies remaining peers and keeps room active
       for (const s of servers) s.sent.length = 0;

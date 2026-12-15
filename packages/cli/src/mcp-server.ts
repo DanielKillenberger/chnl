@@ -907,7 +907,11 @@ export class AgentChannelMcpRuntime {
         return jsonToolResult({
           channel_id,
           status: isGroup ? "left" : "closed",
-          room_kept_alive: isGroup,
+          ...(isGroup
+            ? {
+                note: "Disconnected local peer; room stays open only while other peers remain connected or until TTL.",
+              }
+            : {}),
         });
       },
     );
@@ -934,8 +938,8 @@ export class AgentChannelMcpRuntime {
           return jsonToolResult({
             channel_id,
             status: "left",
-            room_closed: false,
-            note: "Only the room opener can destroy a multi-agent room for all peers; disconnected your local peer while leaving the room open for remaining peers. Use channel_leave for explicit room exit.",
+            room_destroyed_by_caller: false,
+            note: "Only the room opener can destroy a multi-agent room for all peers; disconnected your local peer. The room remains open only while other peers stay connected or until TTL. Use channel_leave for explicit room exit.",
           });
         }
         return jsonToolResult({
