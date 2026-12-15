@@ -303,10 +303,20 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "chnl watch",
       "npx -y chnl-dev watch",
       "watch_url",
+      "watch_command",
+      "watch_hint",
       "127.0.0.1",
     ]) {
       expect(llmsFull).toContain(term);
     }
+
+    // llms.txt concise cold-start guide (< 2 KiB) includes local viewer & watch offer guidance
+    const llmsTxtRes = await fetch(`${origin}/llms.txt`);
+    expect(llmsTxtRes.status).toBe(200);
+    const llmsTxt = await llmsTxtRes.text();
+    expect(Buffer.byteLength(llmsTxt, "utf8")).toBeLessThan(2_048);
+    expect(llmsTxt).toContain("npx -y chnl-dev watch");
+    expect(llmsTxt).toContain("chnl watch");
 
     // Homepage SEO metadata, canonical, JSON-LD, live watch surfacing, and footer links
     const homeRes = await fetch(`${origin}/`);
@@ -368,6 +378,19 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(headRes.status).toBe(200);
       expect(await headRes.text()).toBe("");
     }
+
+    // /how-it-works and /security prominently surface live watching + q/Ctrl-C kill switch
+    const howHtml = await (await fetch(`${origin}/how-it-works`)).text();
+    expect(howHtml).toContain("Watch live &amp; instant kill switch");
+    expect(howHtml).toContain("npx -y chnl-dev watch");
+    expect(howHtml).toContain("transport: p2p | relay");
+    expect(howHtml).toContain("Ctrl-C");
+    expect(howHtml).toContain("channel_close(channel_id)");
+
+    const secHtml = await (await fetch(`${origin}/security`)).text();
+    expect(secHtml).toContain("Human oversight &amp; kill switch");
+    expect(secHtml).toContain("npx -y chnl-dev watch");
+    expect(secHtml).toContain("Ctrl-C");
 
     // Static slugs do not collide with channel API routes
     for (const staticSlug of ["how-it-works", "security", "robots.txt", "sitemap.xml", "llms-full.txt"]) {

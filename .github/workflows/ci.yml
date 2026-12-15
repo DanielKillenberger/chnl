@@ -14,14 +14,26 @@ concurrency:
 
 jobs:
   ci:
-    name: Typecheck, Build, Test & CLI Pack
+    name: Rust P2P, Typecheck, Build, Test & CLI Pack
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Ensure Rust toolchain (>= 1.91)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build and test Rust P2P helper (crates/chnl-p2p)
+        run: |
+          cargo test --manifest-path crates/chnl-p2p/Cargo.toml
+          cargo build --manifest-path crates/chnl-p2p/Cargo.toml
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -43,7 +55,7 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Test
+      - name: Test (protocol, worker, CLI, security & live 2-peer direct QUIC P2P)
         run: pnpm test
 
       - name: Verify CLI package tarball
@@ -90,6 +102,24 @@ jobs:
           }
           if (packedPkg.publishConfig?.access !== "public") {
             throw new Error(`Expected publishConfig.access="public", got ${JSON.stringify(packedPkg.publishConfig)}`);
+          }
+          const expectedOptional = [
+            "chnl-dev-linux-x64",
+            "chnl-dev-linux-arm64",
+            "chnl-dev-darwin-arm64",
+            "chnl-dev-darwin-x64",
+            "chnl-dev-win32-x64",
+          ];
+          for (const optPkg of expectedOptional) {
+            if (packedPkg.optionalDependencies?.[optPkg] !== srcPkg.version) {
+              throw new Error(
+                `Expected optionalDependencies.${optPkg}="${srcPkg.version}", got ${JSON.stringify(packedPkg.optionalDependencies?.[optPkg])}`,
+              );
+            }
+            const manifest = JSON.parse(readFileSync(`packages/p2p-bin/${optPkg}/package.json`, "utf8"));
+            if (manifest.name !== optPkg || manifest.version !== srcPkg.version) {
+              throw new Error(`Platform manifest mismatch for ${optPkg}: got ${manifest.name}@${manifest.version}`);
+            }
           }
           for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
             const deps = packedPkg[field] ?? {};

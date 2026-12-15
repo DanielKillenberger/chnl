@@ -9,6 +9,7 @@ import {
   MAX_MESSAGE_BYTES,
   MAX_SEALED_META_CHARS,
   normalizeRelayOrigin,
+  P2P_CAP_ACK_ID,
   parseInviteUrl,
   ProtocolError,
   ResponderHandshake,
@@ -21,6 +22,9 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import { z } from "zod";
+import { type ChannelMode, resolveChannelMode, type TransportKind } from "./config.js";
+import { resolveP2pBinary } from "./p2p-binary.js";
+import { DEFAULT_P2P_TIMEOUT_MS, P2pHelperProcess } from "./p2p-transport.js";
 
 export type PeerState = "waiting" | "connected" | "closed";
 
@@ -29,6 +33,9 @@ export const MAX_UNREAD_MESSAGES = 256;
 export const MAX_UNREAD_BYTES = 4 * 1024 * 1024;
 export const MAX_RECV_BATCH = 64;
 export const MAX_WS_PAYLOAD_BYTES = 1_048_576;
+// Bounded cutover buffer sized to hold a full 4 MiB plaintext unread queue even under
+// worst-case 6x JSON escaping (~25.2 MiB encrypted) while WS drains through last_ws_seq.
+export const MAX_P2P_CUTOVER_BUFFER_BYTES = 32 * 1024 * 1024;
 export const MAX_RELAY_JSON_BYTES = 16 * 1024;
 export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 export const DEFAULT_PEER_JOIN_GRACE_MS = 3_000;
@@ -67,6 +74,7 @@ export interface SendResult {
   readonly delivered: boolean;
   readonly status: "sent" | "queued_until_peer_joins";
   readonly queued_count?: number;
+  readonly transport: TransportKind;
 }
 
 export interface RecvOptions {
@@ -78,6 +86,8 @@ export interface RecvResult {
   readonly event?: "peer_joined";
   readonly peer_joined: boolean;
   readonly peer_connected: boolean;
+  readonly mode: ChannelMode;
+  readonly transport: TransportKind;
   readonly fingerprint?: string;
   readonly fingerprint_hex?: string;
   readonly messages: ReceivedMessage[];
@@ -91,12 +101,22 @@ export interface OpenChannelOptions {
   initialMessage?: string;
   ttlMinutes?: number;
   timeoutMs?: number;
+  mode?: ChannelMode;
+  /** Explicit test-only binary override (`null` forces missing-binary fallback). */
+  p2pBinaryPath?: string | null;
+  p2pTimeoutMs?: number;
+  p2pStun?: boolean;
 }
 
 export interface JoinChannelOptions {
   url: string;
   handshakeTimeoutMs?: number;
   timeoutMs?: number;
+  mode?: ChannelMode;
+  /** Explicit test-only binary override (`null` forces missing-binary fallback). */
+  p2pBinaryPath?: string | null;
+  p2pTimeoutMs?: number;
+  p2pStun?: boolean;
 }
 
 interface BufferedInboundMessage {
@@ -293,6 +313,7 @@ async function fetchBoundedResponse(
 export class ChannelPeer extends EventEmitter {
   readonly channelId: string;
   readonly role: "initiator" | "responder";
+  readonly mode: ChannelMode;
   readonly publicUrl: string;
   readonly expiresAt: string;
   readonly purpose?: string;
@@ -312,6 +333,30 @@ export class ChannelPeer extends EventEmitter {
   private hasReceivedInbound = false;
   private peerJoinedEventReturned = false;
 
+  // Direct P2P QUIC promotion state
+  private readonly p2pBinaryPath: string | null;
+  private readonly p2pTimeoutMs: number;
+  private readonly p2pStun: boolean;
+  private currentTransport: TransportKind = "relay";
+  private outboundTransport: TransportKind = "relay";
+  private p2pState: "idle" | "spawning" | "offered" | "connecting" | "cutover" | "active" | "failed" = "idle";
+  private remoteP2pCapReceived = false;
+  private p2pHelper: P2pHelperProcess | null = null;
+  private remoteP2pOffer: { endpoint_id: string; addrs: readonly string[] } | null = null;
+  private localQuicReady = false;
+  private remoteQuicReady = false;
+  private outboundCutoverSent = false;
+  private inboundCutoverDone = false;
+  private sentCutoverAck = false;
+  private peerCutoverAcked = false;
+  private wsRetired = false;
+  private readonly pendingP2pInboundFrames: Uint8Array[] = [];
+  private pendingP2pInboundBytes = 0;
+  private p2pUpgradeTimer: NodeJS.Timeout | null = null;
+  private ttlTimer: NodeJS.Timeout | null = null;
+  private p2pUpgradeStartedAt: number | null = null;
+  private upgradeLatencyMs?: number;
+
   private readonly preJoinQueue: ReceivedMessage[] = [];
   private readonly unread: BufferedInboundMessage[] = [];
   private unreadBytes = 0;
@@ -325,6 +370,10 @@ export class ChannelPeer extends EventEmitter {
   private constructor(params: {
     channelId: string;
     role: "initiator" | "responder";
+    mode: ChannelMode;
+    p2pBinaryPath: string | null;
+    p2pTimeoutMs: number;
+    p2pStun: boolean;
     inviteUrl: string | null;
     publicUrl: string;
     expiresAt: string;
@@ -339,6 +388,10 @@ export class ChannelPeer extends EventEmitter {
     super();
     this.channelId = params.channelId;
     this.role = params.role;
+    this.mode = params.mode;
+    this.p2pBinaryPath = params.p2pBinaryPath;
+    this.p2pTimeoutMs = params.p2pTimeoutMs;
+    this.p2pStun = params.p2pStun;
     this.inviteUrl = params.inviteUrl;
     this.publicUrl = params.publicUrl;
     this.expiresAt = params.expiresAt;
@@ -356,11 +409,49 @@ export class ChannelPeer extends EventEmitter {
     // Prevent unhandled rejections if initiator closes before anyone awaits connectedPromise.
     this.connectedPromise.catch(() => {});
 
+    this.scheduleLocalExpiryTimer();
     this.attachSocketListeners(params.openedSocket);
+  }
+
+  private scheduleLocalExpiryTimer(): void {
+    const expiresAtMs = Date.parse(this.expiresAt);
+    if (!Number.isFinite(expiresAtMs)) {
+      return;
+    }
+    const remainingMs = Math.max(0, expiresAtMs - Date.now());
+    this.ttlTimer = setTimeout(() => {
+      this.ttlTimer = null;
+      if (this.state !== "closed") {
+        if (this.state === "connected" && this.session) {
+          try {
+            const frame = this.session.encrypt({ type: "close", reason: "ttl_expired" });
+            this.sendEncryptedFrame(frame);
+          } catch {
+            // Best-effort encrypted close notification
+          }
+        }
+        // Preserve unread delivered messages through the bounded drain window,
+        // matching remote Durable Object TTL expiry behavior.
+        this.finalizeClose("ttl_expired", true, false);
+      }
+    }, remainingMs);
+    this.ttlTimer.unref();
   }
 
   static async open(options: OpenChannelOptions): Promise<ChannelPeer> {
     const cleanOrigin = normalizeRelayOrigin(options.relayUrl);
+    const mode = resolveChannelMode(options.mode);
+    // Privacy invariant: in "relay" mode, never even probe/resolve the P2P helper binary.
+    const p2pBinaryPath =
+      mode === "p2p"
+        ? resolveP2pBinary(
+            options.p2pBinaryPath !== undefined
+              ? { explicitOverridePath: options.p2pBinaryPath }
+              : {},
+          )
+        : null;
+    const p2pTimeoutMs = options.p2pTimeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
+    const p2pStun = options.p2pStun ?? true;
     const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
     const ttlMinutes = options.ttlMinutes ?? 30;
     const ttlSeconds = Math.round(ttlMinutes * 60);
@@ -445,6 +536,10 @@ export class ChannelPeer extends EventEmitter {
       peer = new ChannelPeer({
         channelId: created.channel_id,
         role: "initiator",
+        mode,
+        p2pBinaryPath,
+        p2pTimeoutMs,
+        p2pStun,
         inviteUrl,
         publicUrl: endpoints.publicUrl,
         expiresAt: created.expires_at,
@@ -484,6 +579,17 @@ export class ChannelPeer extends EventEmitter {
   }
 
   static async join(options: JoinChannelOptions): Promise<ChannelPeer> {
+    const mode = resolveChannelMode(options.mode);
+    const p2pBinaryPath =
+      mode === "p2p"
+        ? resolveP2pBinary(
+            options.p2pBinaryPath !== undefined
+              ? { explicitOverridePath: options.p2pBinaryPath }
+              : {},
+          )
+        : null;
+    const p2pTimeoutMs = options.p2pTimeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
+    const p2pStun = options.p2pStun ?? true;
     const parsed = parseInviteUrl(options.url);
     const endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
     const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
@@ -560,6 +666,10 @@ export class ChannelPeer extends EventEmitter {
       peer = new ChannelPeer({
         channelId: parsed.channelId,
         role: "responder",
+        mode,
+        p2pBinaryPath,
+        p2pTimeoutMs,
+        p2pStun,
         // Responder never needs to retain the full #key invite URL string after parsing.
         inviteUrl: null,
         publicUrl: endpoints.publicUrl,
@@ -596,6 +706,22 @@ export class ChannelPeer extends EventEmitter {
 
   get status(): PeerState {
     return this.state;
+  }
+
+  get transport(): TransportKind {
+    return this.currentTransport;
+  }
+
+  get p2pUpgradeLatencyMs(): number | undefined {
+    return this.upgradeLatencyMs;
+  }
+
+  get p2pHelperSpawned(): boolean {
+    return this.p2pState !== "idle";
+  }
+
+  get isRelaySocketOpen(): boolean {
+    return this.ws.readyState === WebSocket.OPEN;
   }
 
   get fingerprint(): string | undefined {
@@ -674,6 +800,7 @@ export class ChannelPeer extends EventEmitter {
           delivered: false,
           status: "queued_until_peer_joins",
           queued_count: this.preJoinQueue.length,
+          transport: this.currentTransport,
         };
       }
       throw new Error("Post-quantum handshake has not completed yet.");
@@ -706,11 +833,19 @@ export class ChannelPeer extends EventEmitter {
       });
     });
 
-    this.ws.send(frame, { binary: true });
+    const sentTransport = this.outboundTransport;
+    if (!this.sendEncryptedFrame(frame)) {
+      const resolver = this.pendingAcks.get(messageId);
+      if (resolver) {
+        this.pendingAcks.delete(messageId);
+        resolver(false);
+      }
+      throw new Error("Active channel transport is not open");
+    }
     this.emit("outgoing", { id: messageId, text, sent_at: sentAt });
 
     const delivered = await ackPromise;
-    return { message_id: messageId, delivered, status: "sent" };
+    return { message_id: messageId, delivered, status: "sent", transport: sentTransport };
   }
 
   drainUnread(): ReceivedMessage[] {
@@ -743,6 +878,8 @@ export class ChannelPeer extends EventEmitter {
       ...(event ? { event } : {}),
       peer_joined: this.connectedAt !== null,
       peer_connected: this.state === "connected",
+      mode: this.mode,
+      transport: this.currentTransport,
       ...(this.fingerprint ? { fingerprint: this.fingerprint } : {}),
       ...(this.sasHex ? { fingerprint_hex: this.sasHex } : {}),
       messages,
@@ -834,12 +971,12 @@ export class ChannelPeer extends EventEmitter {
       return;
     }
 
-    if (this.state === "connected" && this.session && this.ws.readyState === WebSocket.OPEN) {
+    if (this.state === "connected" && this.session) {
       try {
         const frame = this.session.encrypt(
           reason ? { type: "close", reason } : { type: "close" },
         );
-        this.ws.send(frame, { binary: true });
+        this.sendEncryptedFrame(frame);
       } catch {
         // Ignore send failures during shutdown.
       }
@@ -899,11 +1036,17 @@ export class ChannelPeer extends EventEmitter {
     this.ws.on("message", onMessage);
 
     this.ws.on("close", (code, reasonBuf) => {
+      if (this.wsRetired || (this.inboundCutoverDone && this.outboundCutoverSent)) {
+        return;
+      }
       const reasonText = reasonBuf.toString() || `ws_close_${code}`;
       this.finalizeClose(this.closedReason ?? reasonText, false);
     });
 
     this.ws.on("error", (err) => {
+      if (this.wsRetired || (this.inboundCutoverDone && this.outboundCutoverSent)) {
+        return;
+      }
       this.finalizeClose(this.closedReason ?? `ws_error: ${err.message}`, false);
     });
 
@@ -957,8 +1100,10 @@ export class ChannelPeer extends EventEmitter {
       }
 
       if (this.state === "connected" && this.session) {
-        const envelope = this.session.decrypt(frame);
-        this.handleEnvelope(envelope);
+        if (this.inboundCutoverDone) {
+          throw new ProtocolError("INVALID_FRAME", "Unexpected WebSocket frame after P2P cutover");
+        }
+        this.decryptAndHandleFrame(frame, "relay");
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "protocol_error";
@@ -966,7 +1111,35 @@ export class ChannelPeer extends EventEmitter {
     }
   }
 
-  private handleEnvelope(envelope: ChannelEnvelope): void {
+  private decryptAndHandleFrame(frame: Uint8Array, source: TransportKind): void {
+    if (this.state !== "connected" || !this.session) {
+      return;
+    }
+    const frameSeq = this.session.getRecvExpectedSeq();
+    const envelope = this.session.decrypt(frame);
+    this.handleEnvelope(envelope, source, frameSeq);
+  }
+
+  private sendEncryptedFrame(frame: Uint8Array): boolean {
+    if (this.outboundTransport === "p2p") {
+      return this.p2pHelper?.sendFrame(frame) ?? false;
+    }
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.ws.send(frame, { binary: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private handleEnvelope(
+    envelope: ChannelEnvelope,
+    source: TransportKind,
+    frameSeq: bigint,
+  ): void {
     if (envelope.type === "msg") {
       const msgBytes = utf8Encode(envelope.text).length;
       if (
@@ -974,13 +1147,13 @@ export class ChannelPeer extends EventEmitter {
         this.unreadBytes + msgBytes > MAX_UNREAD_BYTES
       ) {
         // Close cleanly without acknowledging the message we cannot buffer.
-        if (this.session && this.ws.readyState === WebSocket.OPEN) {
+        if (this.session) {
           try {
             const closeFrame = this.session.encrypt({
               type: "close",
               reason: "inbound_queue_overflow",
             });
-            this.ws.send(closeFrame, { binary: true });
+            this.sendEncryptedFrame(closeFrame);
           } catch {
             // Best-effort close notification
           }
@@ -990,10 +1163,10 @@ export class ChannelPeer extends EventEmitter {
       }
 
       // Send encrypted delivery ack only once accepted into the bounded queue
-      if (this.session && this.ws.readyState === WebSocket.OPEN) {
+      if (this.session) {
         try {
           const ackFrame = this.session.encrypt({ type: "ack", id: envelope.id });
-          this.ws.send(ackFrame, { binary: true });
+          this.sendEncryptedFrame(ackFrame);
         } catch {
           // Best-effort ack
         }
@@ -1013,6 +1186,14 @@ export class ChannelPeer extends EventEmitter {
     }
 
     if (envelope.type === "ack") {
+      if (envelope.id === P2P_CAP_ACK_ID) {
+        // Privacy & fallback rule: only upgrade if BOTH peers opted into p2p and have a helper binary.
+        if (this.mode === "p2p" && this.p2pBinaryPath !== null && !this.remoteP2pCapReceived) {
+          this.remoteP2pCapReceived = true;
+          this.startP2pUpgrade();
+        }
+        return;
+      }
       const resolve = this.pendingAcks.get(envelope.id);
       if (resolve) {
         this.pendingAcks.delete(envelope.id);
@@ -1021,8 +1202,378 @@ export class ChannelPeer extends EventEmitter {
       return;
     }
 
+    if (envelope.type === "p2p_offer") {
+      if (
+        source !== "relay" ||
+        this.mode !== "p2p" ||
+        !this.remoteP2pCapReceived ||
+        this.p2pState === "failed" ||
+        this.remoteP2pOffer !== null
+      ) {
+        return;
+      }
+      this.remoteP2pOffer = {
+        endpoint_id: envelope.endpoint_id,
+        addrs: envelope.addrs,
+      };
+      if (this.p2pState === "offered" && this.p2pHelper) {
+        this.connectP2pHelper();
+      }
+      return;
+    }
+
+    if (envelope.type === "p2p_ready") {
+      if (
+        source !== "relay" ||
+        this.mode !== "p2p" ||
+        !this.remoteP2pCapReceived ||
+        this.p2pState === "failed" ||
+        this.remoteQuicReady
+      ) {
+        return;
+      }
+      this.remoteQuicReady = true;
+      this.maybeBeginOutboundCutover();
+      return;
+    }
+
+    if (envelope.type === "p2p_cutover") {
+      if (
+        source !== "relay" ||
+        this.mode !== "p2p" ||
+        !this.remoteP2pCapReceived ||
+        !this.remoteQuicReady ||
+        this.inboundCutoverDone ||
+        BigInt(envelope.last_ws_seq) !== frameSeq
+      ) {
+        throw new ProtocolError("INVALID_ENVELOPE", "Invalid or unexpected p2p_cutover barrier");
+      }
+      this.inboundCutoverDone = true;
+
+      // Drain any early QUIC frames buffered while WS was catching up to last_ws_seq.
+      const queued = this.pendingP2pInboundFrames.splice(0, this.pendingP2pInboundFrames.length);
+      this.pendingP2pInboundBytes = 0;
+      for (const frame of queued) {
+        if (this.state !== "connected") {
+          return;
+        }
+        this.decryptAndHandleFrame(frame, "p2p");
+      }
+
+      if (this.state !== "connected") {
+        return;
+      }
+      this.maybeSendCutoverAck();
+      this.maybeCompleteCutover();
+      return;
+    }
+
+    if (envelope.type === "p2p_cutover_ack") {
+      if (source !== "p2p" || !this.outboundCutoverSent || this.peerCutoverAcked) {
+        return;
+      }
+      this.peerCutoverAcked = true;
+      this.maybeCompleteCutover();
+      return;
+    }
+
     if (envelope.type === "close") {
       this.finalizeClose(envelope.reason ?? "closed_by_peer", true);
+    }
+  }
+
+  private advertiseP2pCapabilityIfEligible(): void {
+    if (
+      this.mode !== "p2p" ||
+      this.p2pBinaryPath === null ||
+      !this.session ||
+      this.ws.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    const capFrame = this.session.encrypt({ type: "ack", id: P2P_CAP_ACK_ID });
+    this.sendEncryptedFrame(capFrame);
+  }
+
+  private startP2pUpgrade(): void {
+    if (
+      this.state !== "connected" ||
+      !this.session ||
+      this.mode !== "p2p" ||
+      !this.p2pBinaryPath ||
+      this.p2pState !== "idle"
+    ) {
+      return;
+    }
+
+    let alpn: string;
+    try {
+      alpn = this.session.getP2pAlpn();
+    } catch {
+      this.p2pState = "failed";
+      return;
+    }
+
+    this.p2pState = "spawning";
+    this.p2pUpgradeStartedAt = Date.now();
+    this.p2pUpgradeTimer = setTimeout(() => {
+      // Never unilaterally abort once localQuicReady has been advertised over WS,
+      // because the peer may already have committed to p2p_cutover on delayed WS traffic.
+      if (!this.localQuicReady && !this.outboundCutoverSent && !this.inboundCutoverDone) {
+        this.abortP2pUpgrade("p2p_upgrade_timeout");
+      }
+    }, this.p2pTimeoutMs + 1_500);
+    this.p2pUpgradeTimer.unref();
+
+    void P2pHelperProcess.spawn({
+      binaryPath: this.p2pBinaryPath,
+      role: this.role,
+      alpn,
+      stun: this.p2pStun,
+      timeoutMs: this.p2pTimeoutMs,
+    }).then(
+      ({ helper, endpointId, addrs }) => {
+        if (this.state !== "connected" || !this.session || this.p2pState !== "spawning") {
+          helper.close();
+          return;
+        }
+        if (addrs.length === 0) {
+          helper.close();
+          this.abortP2pUpgrade("no_direct_addrs");
+          return;
+        }
+
+        this.p2pHelper = helper;
+        helper.on("frame", (frame: Uint8Array) => this.handleIncomingP2pFrame(frame));
+        helper.on("closed", ({ reason }: { reason: string }) => this.handleP2pHelperClosed(reason));
+
+        try {
+          const offerFrame = this.session.encrypt({
+            type: "p2p_offer",
+            endpoint_id: endpointId,
+            addrs: addrs.slice(0, 16),
+          });
+          if (!this.sendEncryptedFrame(offerFrame)) {
+            this.abortP2pUpgrade("relay_send_failed");
+            return;
+          }
+        } catch {
+          this.abortP2pUpgrade("offer_encrypt_failed");
+          return;
+        }
+
+        this.p2pState = "offered";
+        if (this.remoteP2pOffer) {
+          this.connectP2pHelper();
+        }
+      },
+      () => {
+        this.abortP2pUpgrade("p2p_spawn_failed");
+      },
+    );
+  }
+
+  private connectP2pHelper(): void {
+    if (
+      this.state !== "connected" ||
+      !this.p2pHelper ||
+      !this.remoteP2pOffer ||
+      this.p2pState !== "offered"
+    ) {
+      return;
+    }
+
+    this.p2pState = "connecting";
+    const helper = this.p2pHelper;
+    const offer = this.remoteP2pOffer;
+
+    void helper
+      .connect({
+        peerEndpointId: offer.endpoint_id,
+        peerAddrs: offer.addrs,
+        timeoutMs: this.p2pTimeoutMs,
+      })
+      .then(
+        () => {
+          if (this.state !== "connected" || this.p2pHelper !== helper || this.p2pState !== "connecting") {
+            return;
+          }
+          // Announce local QUIC readiness over WS first; only commit to the irreversible
+          // p2p_cutover barrier once BOTH peers confirm QUIC liveness, preventing asymmetric
+          // timeouts from tearing down the working relay channel.
+          if (this.p2pUpgradeTimer) {
+            clearTimeout(this.p2pUpgradeTimer);
+            this.p2pUpgradeTimer = null;
+          }
+          this.localQuicReady = true;
+          if (this.session && this.ws.readyState === WebSocket.OPEN) {
+            try {
+              const readyFrame = this.session.encrypt({ type: "p2p_ready" });
+              this.ws.send(readyFrame, { binary: true });
+            } catch {
+              this.abortP2pUpgrade("p2p_ready_send_failed");
+              return;
+            }
+          } else {
+            this.abortP2pUpgrade("ws_not_open_for_ready");
+            return;
+          }
+          this.maybeBeginOutboundCutover();
+        },
+        () => {
+          if (this.p2pHelper === helper && !this.outboundCutoverSent && !this.inboundCutoverDone) {
+            this.abortP2pUpgrade("p2p_connect_failed");
+          }
+        },
+      );
+  }
+
+  private maybeBeginOutboundCutover(): void {
+    if (!this.localQuicReady || !this.remoteQuicReady) {
+      return;
+    }
+    this.beginOutboundCutover();
+  }
+
+  private beginOutboundCutover(): void {
+    if (
+      this.state !== "connected" ||
+      !this.session ||
+      !this.p2pHelper ||
+      this.p2pHelper.isClosed() ||
+      this.outboundCutoverSent ||
+      this.ws.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+
+    try {
+      const lastWsSeq = this.session.getSendSeq();
+      const cutoverFrame = this.session.encrypt({
+        type: "p2p_cutover",
+        last_ws_seq: lastWsSeq.toString(),
+      });
+      // Synchronously send final WS barrier frame and flip outbound transport to QUIC so no
+      // subsequent frame can ever race onto WS with a higher sequence number.
+      this.ws.send(cutoverFrame, { binary: true });
+      this.outboundCutoverSent = true;
+      this.outboundTransport = "p2p";
+      this.p2pState = "cutover";
+    } catch {
+      this.abortP2pUpgrade("p2p_cutover_send_failed");
+      return;
+    }
+
+    this.maybeSendCutoverAck();
+    this.maybeCompleteCutover();
+  }
+
+  private maybeSendCutoverAck(): void {
+    if (
+      !this.inboundCutoverDone ||
+      !this.outboundCutoverSent ||
+      this.sentCutoverAck ||
+      this.state !== "connected" ||
+      !this.session
+    ) {
+      return;
+    }
+    this.sentCutoverAck = true;
+    try {
+      const ackFrame = this.session.encrypt({ type: "p2p_cutover_ack" });
+      this.sendEncryptedFrame(ackFrame);
+    } catch {
+      // If QUIC already closed, helper close handler will tear down cleanly.
+    }
+  }
+
+  private maybeCompleteCutover(): void {
+    if (
+      !this.inboundCutoverDone ||
+      !this.outboundCutoverSent ||
+      !this.peerCutoverAcked ||
+      this.wsRetired ||
+      this.state !== "connected"
+    ) {
+      return;
+    }
+
+    this.wsRetired = true;
+    this.p2pState = "active";
+    this.currentTransport = "p2p";
+    if (this.p2pUpgradeTimer) {
+      clearTimeout(this.p2pUpgradeTimer);
+      this.p2pUpgradeTimer = null;
+    }
+    if (this.p2pUpgradeStartedAt !== null) {
+      this.upgradeLatencyMs = Date.now() - this.p2pUpgradeStartedAt;
+    }
+
+    try {
+      if (this.ws.readyState === WebSocket.OPEN) {
+        this.ws.close(1000, "p2p_upgraded");
+      }
+    } catch {
+      // Ignore WS close errors during retirement
+    }
+
+    this.emit("transport", {
+      transport: "p2p" as TransportKind,
+      mode: this.mode,
+      ...(this.upgradeLatencyMs !== undefined ? { latency_ms: this.upgradeLatencyMs } : {}),
+    });
+  }
+
+  private handleIncomingP2pFrame(frame: Uint8Array): void {
+    if (this.state !== "connected" || !this.session) {
+      return;
+    }
+    if (!this.inboundCutoverDone) {
+      if (
+        this.pendingP2pInboundFrames.length + 1 > MAX_UNREAD_MESSAGES + 64 ||
+        this.pendingP2pInboundBytes + frame.byteLength > MAX_P2P_CUTOVER_BUFFER_BYTES
+      ) {
+        this.finalizeClose("p2p_cutover_buffer_overflow", true);
+        return;
+      }
+      this.pendingP2pInboundFrames.push(frame);
+      this.pendingP2pInboundBytes += frame.byteLength;
+      return;
+    }
+    try {
+      this.decryptAndHandleFrame(frame, "p2p");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "protocol_error";
+      this.finalizeClose(`protocol_error: ${msg}`, true);
+    }
+  }
+
+  private handleP2pHelperClosed(reason: string): void {
+    if (this.state === "closed") {
+      return;
+    }
+    if (!this.outboundCutoverSent && !this.inboundCutoverDone) {
+      this.abortP2pUpgrade(reason);
+      return;
+    }
+    this.finalizeClose(this.closedReason ?? `p2p_closed: ${reason}`, true);
+  }
+
+  private abortP2pUpgrade(_reason: string): void {
+    if (this.p2pUpgradeTimer) {
+      clearTimeout(this.p2pUpgradeTimer);
+      this.p2pUpgradeTimer = null;
+    }
+    this.localQuicReady = false;
+    this.pendingP2pInboundFrames.length = 0;
+    this.pendingP2pInboundBytes = 0;
+    if (this.p2pHelper) {
+      const helper = this.p2pHelper;
+      this.p2pHelper = null;
+      helper.close();
+    }
+    if (this.p2pState !== "active") {
+      this.p2pState = "failed";
     }
   }
 
@@ -1033,6 +1584,7 @@ export class ChannelPeer extends EventEmitter {
     this.inviteUrl = null;
     try {
       this.flushPreJoinQueue();
+      this.advertiseP2pCapabilityIfEligible();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "flush_failed";
       this.finalizeClose(`flush_error: ${msg}`, true);
@@ -1042,7 +1594,12 @@ export class ChannelPeer extends EventEmitter {
       this.connectedSettled = true;
       this.resolveConnected();
     }
-    this.emit("connected", { fingerprint: this.fingerprint, fingerprint_hex: this.sasHex });
+    this.emit("connected", {
+      fingerprint: this.fingerprint,
+      fingerprint_hex: this.sasHex,
+      mode: this.mode,
+      transport: this.currentTransport,
+    });
     this.wakeAllRecvWaiters();
   }
 
@@ -1072,6 +1629,22 @@ export class ChannelPeer extends EventEmitter {
 
     if (clearUnread) {
       this.clearUnread();
+    }
+
+    if (this.ttlTimer) {
+      clearTimeout(this.ttlTimer);
+      this.ttlTimer = null;
+    }
+    if (this.p2pUpgradeTimer) {
+      clearTimeout(this.p2pUpgradeTimer);
+      this.p2pUpgradeTimer = null;
+    }
+    this.pendingP2pInboundFrames.length = 0;
+    this.pendingP2pInboundBytes = 0;
+    if (this.p2pHelper) {
+      const helper = this.p2pHelper;
+      this.p2pHelper = null;
+      helper.close();
     }
 
     this.preJoinQueue.length = 0;

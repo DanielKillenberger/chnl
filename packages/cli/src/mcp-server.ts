@@ -5,26 +5,32 @@ import { z } from "zod";
 import { ChannelPeer, type ReceivedMessage } from "./client.js";
 import { copyToClipboard } from "./clipboard.js";
 import {
+  type ChannelMode,
   formatShareText,
   getWatchSocketPath,
   PACKAGE_VERSION,
+  resolveChannelMode,
   resolveRelayUrl,
+  type TransportKind,
 } from "./config.js";
 import { WatchBusServer, type WatchSnapshotChannel } from "./watch-bus.js";
-import { WatchHttpServer, type WatchSasInfo } from "./watch-http.js";
+import { WatchHttpServer, type WatchSasInfo, type WatchTransport } from "./watch-http.js";
 
 export const DEFAULT_CLOSED_PEER_RETENTION_MS = 10_000;
 const WATCH_COMMAND = "chnl watch";
 
-function buildWatchHint(watchUrl?: string): string {
+export function buildWatchHint(watchUrl?: string): string {
   if (watchUrl) {
-    return `Always share BOTH the clickable local live viewer (${watchUrl}) AND the terminal command (\`chnl watch\` or \`npx -y chnl-dev watch\`) with your human user right away so they can watch the live conversation and close the channel anytime.`;
+    return `Always share BOTH the clickable local live viewer (${watchUrl}) AND the terminal command (\`chnl watch\` or \`npx -y chnl-dev watch\`) with your human user right away so they can watch the live conversation and close the channel anytime (q or Ctrl-C kills active channels).`;
   }
-  return "Always tell your human user they can run `chnl watch` (or `npx -y chnl-dev watch`) in a terminal to watch the live conversation and close the channel anytime.";
+  return "Always tell your human user they can run `chnl watch` (or `npx -y chnl-dev watch`) in a terminal to watch the live conversation and close the channel anytime (q or Ctrl-C kills active channels).";
 }
+
+export const WATCH_HINT = buildWatchHint();
 
 export interface McpServerOptions {
   relayUrl?: string;
+  defaultMode?: ChannelMode;
   watchSocketPath?: string;
   enableWatchBus?: boolean;
   enableWatchHttp?: boolean;
@@ -41,6 +47,7 @@ function jsonToolResult(payload: Record<string, unknown>, isError = false) {
 export class AgentChannelMcpRuntime {
   readonly server: McpServer;
   private readonly relayUrl: string;
+  private readonly defaultMode?: ChannelMode;
   private readonly closedPeerRetentionMs: number;
   private readonly channels = new Map<string, ChannelPeer>();
   private readonly pendingChannelIds = new Set<string>();
@@ -51,6 +58,7 @@ export class AgentChannelMcpRuntime {
 
   constructor(options: McpServerOptions = {}) {
     this.relayUrl = resolveRelayUrl(options.relayUrl);
+    this.defaultMode = options.defaultMode;
     this.closedPeerRetentionMs = Math.max(
       0,
       options.closedPeerRetentionMs ?? DEFAULT_CLOSED_PEER_RETENTION_MS,
@@ -193,6 +201,8 @@ export class AgentChannelMcpRuntime {
       .map((p) => ({
         channel_id: p.channelId,
         status: p.status,
+        mode: p.mode,
+        transport: p.transport,
         ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
         ...(p.purpose ? { purpose: p.purpose } : {}),
         expires_at: p.expiresAt,
@@ -226,6 +236,10 @@ export class AgentChannelMcpRuntime {
     };
   }
 
+  private toWatchTransport(transport: TransportKind): WatchTransport {
+    return transport === "p2p" ? "direct" : "relay";
+  }
+
   private syncWatchHttpConnected(peer: ChannelPeer): void {
     if (!this.watchHttp || peer.status !== "connected") {
       return;
@@ -235,7 +249,7 @@ export class AgentChannelMcpRuntime {
       ...(sas ? { sas } : {}),
       ...(peer.purpose ? { purpose: peer.purpose } : {}),
       expiresAt: peer.expiresAt,
-      transport: "relay",
+      transport: this.toWatchTransport(peer.transport),
     });
   }
 
@@ -269,7 +283,7 @@ export class AgentChannelMcpRuntime {
         status: peer.status,
         ...(peer.purpose ? { purpose: peer.purpose } : {}),
         expiresAt: peer.expiresAt,
-        transport: "relay",
+        transport: this.toWatchTransport(peer.transport),
         ...(sas ? { sas } : {}),
         ...(peer.closeReason ? { closedReason: peer.closeReason } : {}),
         ...(initialMessages.length > 0 ? { initialMessages } : {}),
@@ -285,12 +299,31 @@ export class AgentChannelMcpRuntime {
       this.watchBus?.broadcast({
         type: "channel_connected",
         channel_id: peer.channelId,
+        mode: peer.mode,
+        transport: peer.transport,
         ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
         ...(peer.purpose ? { purpose: peer.purpose } : {}),
         expires_at: peer.expiresAt,
         at: new Date().toISOString(),
       });
     });
+
+    peer.on(
+      "transport",
+      ({ transport, latency_ms }: { transport: TransportKind; latency_ms?: number }) => {
+        if (transport === "p2p") {
+          this.watchHttp?.markDirect(peer.channelId);
+        }
+        this.watchBus?.broadcast({
+          type: "transport_changed",
+          channel_id: peer.channelId,
+          mode: peer.mode,
+          transport,
+          ...(latency_ms !== undefined ? { latency_ms } : {}),
+          at: new Date().toISOString(),
+        });
+      },
+    );
 
     peer.on("message", (msg: ReceivedMessage) => {
       this.syncWatchHttpConnected(peer);
@@ -352,6 +385,11 @@ export class AgentChannelMcpRuntime {
       this.scheduleClosedEviction(peer);
     });
 
+    // If peer already promoted to direct P2P before listeners attached, sync WatchHttpServer idempotently.
+    if (peer.status === "connected" && peer.transport === "p2p") {
+      this.watchHttp?.markDirect(peer.channelId);
+    }
+
     // If peer already closed during handshake/constructor replay before listeners attached,
     // still enforce bounded drain eviction so it cannot remain registered indefinitely.
     if (peer.status === "closed") {
@@ -370,7 +408,7 @@ export class AgentChannelMcpRuntime {
       "channel_open",
       {
         description:
-          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel for collaborating with another AI agent. Returns a short one-time invite URL immediately (non-blocking) while listening in the background for the other agent to join, along with a local browser watch_url and watch_command. Pass purpose and initial_message upfront whenever possible so the joining agent receives your opening context immediately inside channel_join (avoiding mutual-wait deadlocks). Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`) right away so they can watch live and close the channel anytime, then call channel_recv.",
+          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel for collaborating with another AI agent. Returns a short one-time invite URL immediately (non-blocking) while listening in the background for the other agent to join, along with a local browser watch_url and watch_command. Pass purpose and initial_message upfront whenever possible so the joining agent receives your opening context immediately inside channel_join (avoiding mutual-wait deadlocks). Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) right away so they can watch live and close the channel anytime, then call channel_recv.",
         inputSchema: {
           purpose: z
             .string()
@@ -390,16 +428,24 @@ export class AgentChannelMcpRuntime {
             .max(1440)
             .optional()
             .describe("Channel lifetime in minutes (default 30, max 1440)."),
+          mode: z
+            .enum(["p2p", "relay"])
+            .optional()
+            .describe(
+              'Transport mode: "p2p" (default; starts on chnl.dev blind relay and automatically upgrades to direct QUIC P2P if both peers opt in, falling back to relay seamlessly) or "relay" (IP-private; never spawns P2P helper or exchanges IP candidates).',
+            ),
         },
       },
-      async ({ purpose, initial_message, ttl_minutes }) => {
+      async ({ purpose, initial_message, ttl_minutes, mode }) => {
         try {
           if (this.shuttingDown) {
             return jsonToolResult({ error: "MCP server is shutting down" }, true);
           }
 
+          const effectiveMode = resolveChannelMode(mode ?? this.defaultMode);
           const peer = await ChannelPeer.open({
             relayUrl: this.relayUrl,
+            mode: effectiveMode,
             ...(purpose ? { purpose } : {}),
             ...(initial_message !== undefined ? { initialMessage: initial_message } : {}),
             ...(ttl_minutes !== undefined ? { ttlMinutes: ttl_minutes } : {}),
@@ -444,6 +490,8 @@ export class AgentChannelMcpRuntime {
             type: "channel_open",
             channel_id: peer.channelId,
             public_url: peer.publicUrl,
+            mode: peer.mode,
+            transport: peer.transport,
             ...(peer.purpose ? { purpose: peer.purpose } : {}),
             expires_at: peer.expiresAt,
             at: new Date().toISOString(),
@@ -464,6 +512,8 @@ export class AgentChannelMcpRuntime {
           return jsonToolResult({
             channel_id: peer.channelId,
             role: "opener",
+            mode: peer.mode,
+            transport: peer.transport,
             url: inviteUrl,
             expires_at: peer.expiresAt,
             share_text: shareText,
@@ -487,7 +537,7 @@ export class AgentChannelMcpRuntime {
       "channel_join",
       {
         description:
-          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, 32-bit human SAS fingerprint, 64-bit fingerprint_hex, watch_url, watch_command, watch_hint, received messages, and deterministic next_action guidance. Always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`) with your human user right away so they can watch live and close the channel anytime.",
+          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, 32-bit human SAS fingerprint, 64-bit fingerprint_hex, watch_url, watch_command, watch_hint, received messages, and deterministic next_action guidance. Always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) with your human user right away so they can watch live and close the channel anytime.",
         inputSchema: {
           url: z
             .string()
@@ -501,15 +551,22 @@ export class AgentChannelMcpRuntime {
             .describe(
               "Milliseconds to wait after handshake for any opening message from the opener (default 1500, max 5000; returns immediately on first message or close).",
             ),
+          mode: z
+            .enum(["p2p", "relay"])
+            .optional()
+            .describe(
+              'Transport mode: "p2p" (default; upgrades to direct QUIC P2P with automatic blind-relay fallback) or "relay" (IP-private; never spawns P2P helper or exchanges IP candidates).',
+            ),
         },
       },
-      async ({ url, initial_wait_ms }) => {
+      async ({ url, initial_wait_ms, mode }) => {
         let reservedChannelId: string | null = null;
         try {
           if (this.shuttingDown) {
             return jsonToolResult({ error: "MCP server is shutting down" }, true);
           }
 
+          const effectiveMode = resolveChannelMode(mode ?? this.defaultMode);
           const parsed = parseInviteUrl(url);
           const candidateId = parsed.channelId;
           zeroBytes(parsed.psk);
@@ -526,7 +583,7 @@ export class AgentChannelMcpRuntime {
           this.pendingChannelIds.add(candidateId);
           reservedChannelId = candidateId;
 
-          const peer = await ChannelPeer.join({ url });
+          const peer = await ChannelPeer.join({ url, mode: effectiveMode });
 
           if (this.shuttingDown || this.channels.has(peer.channelId)) {
             await peer.close("duplicate_channel_id");
@@ -555,6 +612,8 @@ export class AgentChannelMcpRuntime {
           this.watchBus?.broadcast({
             type: "channel_connected",
             channel_id: peer.channelId,
+            mode: peer.mode,
+            transport: peer.transport,
             ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
             ...(peer.purpose ? { purpose: peer.purpose } : {}),
             expires_at: peer.expiresAt,
@@ -578,6 +637,8 @@ export class AgentChannelMcpRuntime {
           return jsonToolResult({
             channel_id: peer.channelId,
             role: "joiner",
+            mode: peer.mode,
+            transport: peer.transport,
             purpose: peer.purpose ?? null,
             fingerprint: peer.fingerprint ?? null,
             fingerprint_hex: peer.sasHex ?? null,
@@ -625,6 +686,7 @@ export class AgentChannelMcpRuntime {
             message_id: result.message_id,
             status: result.status,
             delivered: result.delivered,
+            transport: result.transport,
             ...(result.queued_count !== undefined ? { queued_count: result.queued_count } : {}),
           });
         } catch (err) {
@@ -673,6 +735,8 @@ export class AgentChannelMcpRuntime {
           ...(res.event ? { event: res.event } : {}),
           peer_joined: res.peer_joined,
           peer_connected: res.peer_connected,
+          mode: res.mode,
+          transport: res.transport,
           ...(res.fingerprint ? { fingerprint: res.fingerprint } : {}),
           ...(res.fingerprint_hex ? { fingerprint_hex: res.fingerprint_hex } : {}),
           messages: res.messages,

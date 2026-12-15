@@ -16,8 +16,11 @@ import {
   LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_P2P_ADDRS,
   MAX_SEQ,
   normalizeRelayOrigin,
+  P2P_ALPN_PREFIX,
+  P2P_CAP_ACK_ID,
   parseInviteUrl,
   ProtocolError,
   PSK_BYTES,
@@ -432,5 +435,96 @@ describe("hybrid X25519 + ML-KEM-768 handshake and ChaCha20-Poly1305 session", (
     // Exhausting receive sequence closes the session as well.
     expect(() => resp.decrypt(finalFrame)).toThrow(ProtocolError);
     expect(resp.isClosed()).toBe(true);
+  });
+
+  it("derives matching per-channel HKDF P2P ALPNs, validates P2P envelopes, and zeroes P2P key on close", () => {
+    const channelId = generateChannelId();
+    const psk = generatePsk();
+    const { initSession, respSession } = completeHandshake(channelId, psk);
+    const { initSession: otherSession } = completeHandshake(generateChannelId(), generatePsk());
+
+    const initAlpn = initSession.getP2pAlpn();
+    const respAlpn = respSession.getP2pAlpn();
+    expect(initAlpn).toBe(respAlpn);
+    expect(initAlpn.startsWith(P2P_ALPN_PREFIX)).toBe(true);
+    expect(initAlpn.length).toBe(P2P_ALPN_PREFIX.length + 43);
+    expect(initAlpn).not.toBe(otherSession.getP2pAlpn());
+
+    // Backward-compatible capability probe uses a valid ack envelope
+    const capFrame = initSession.encrypt({ type: "ack", id: P2P_CAP_ACK_ID });
+    expect(respSession.decrypt(capFrame)).toEqual({ type: "ack", id: P2P_CAP_ACK_ID });
+
+    // Valid P2P control envelopes roundtrip cleanly
+    const offerFrame = initSession.encrypt({
+      type: "p2p_offer",
+      endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      addrs: ["127.0.0.1:4433", "[::1]:4433", "203.0.113.5:51820"],
+    });
+    expect(respSession.decrypt(offerFrame)).toEqual({
+      type: "p2p_offer",
+      endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      addrs: ["127.0.0.1:4433", "[::1]:4433", "203.0.113.5:51820"],
+    });
+
+    const readyFrame = initSession.encrypt({ type: "p2p_ready" });
+    expect(respSession.decrypt(readyFrame)).toEqual({ type: "p2p_ready" });
+
+    const cutoverFrame = initSession.encrypt({
+      type: "p2p_cutover",
+      last_ws_seq: String(initSession.getSendSeq()),
+    });
+    expect(respSession.decrypt(cutoverFrame)).toEqual({
+      type: "p2p_cutover",
+      last_ws_seq: "3",
+    });
+
+    const ackFrame = respSession.encrypt({ type: "p2p_cutover_ack" });
+    expect(initSession.decrypt(ackFrame)).toEqual({ type: "p2p_cutover_ack" });
+
+    // Reject malformed P2P control envelopes
+    expect(() =>
+      initSession.encrypt({
+        type: "p2p_offer",
+        endpoint_id: "bad id!",
+        addrs: ["127.0.0.1:4433"],
+      }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      initSession.encrypt({
+        type: "p2p_offer",
+        endpoint_id: "0123456789abcdef0123456789abcdef",
+        addrs: [],
+      }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      initSession.encrypt({
+        type: "p2p_offer",
+        endpoint_id: "0123456789abcdef0123456789abcdef",
+        addrs: Array.from({ length: MAX_P2P_ADDRS + 1 }, (_, i) => `127.0.0.1:${4000 + i}`),
+      }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      initSession.encrypt({
+        type: "p2p_offer",
+        endpoint_id: "0123456789abcdef0123456789abcdef",
+        addrs: ["999.0.0.1:4433"],
+      }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      initSession.encrypt({
+        type: "p2p_cutover",
+        last_ws_seq: "-1",
+      }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      initSession.encrypt({
+        type: "p2p_cutover",
+        last_ws_seq: "18446744073709551616",
+      }),
+    ).toThrow(ProtocolError);
+
+    // Closing session refuses further getP2pAlpn() calls
+    initSession.close();
+    expect(() => initSession.getP2pAlpn()).toThrow(ProtocolError);
   });
 });

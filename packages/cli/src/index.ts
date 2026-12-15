@@ -19,6 +19,7 @@ export {
 export { formatWatchLine, runCli } from "./cli.js";
 export { copyToClipboard } from "./clipboard.js";
 export {
+  DEFAULT_CHANNEL_MODE,
   DEFAULT_RELAY_URL,
   formatShareText,
   formatTtlRemaining,
@@ -26,13 +27,36 @@ export {
   getWatchSocketPath,
   PACKAGE_VERSION,
   parseDurationMinutes,
+  resolveChannelMode,
   resolveRelayUrl,
+  type ChannelMode,
+  type TransportKind,
 } from "./config.js";
+export {
+  getP2pBinaryOverrideForTests,
+  PLATFORM_P2P_PACKAGES,
+  resolveP2pBinary,
+  setP2pBinaryOverrideForTests,
+  validateP2pBinaryFile,
+  type PlatformP2pPackageSpec,
+  type ResolveP2pBinaryOptions,
+} from "./p2p-binary.js";
+export {
+  DEFAULT_P2P_TIMEOUT_MS,
+  P2P_IPC_TAG_CONTROL,
+  P2P_IPC_TAG_DATA,
+  P2P_MAX_CONTROL_BYTES,
+  P2P_MAX_FRAME_BYTES,
+  P2pHelperProcess,
+  type ReadyP2pHelper,
+  type SpawnP2pHelperOptions,
+} from "./p2p-transport.js";
 export {
   detectHarnesses,
   getIsolatedLauncherPath,
   getIsolatedNpxPrefixDir,
   resolveMcpInvocation,
+  resolveWatchCommand,
   runInstall,
   validateCodexToml,
   type HarnessTarget,
@@ -43,6 +67,7 @@ export {
   AgentChannelMcpRuntime,
   DEFAULT_CLOSED_PEER_RETENTION_MS,
   runMcpServer,
+  WATCH_HINT,
   type McpServerOptions,
 } from "./mcp-server.js";
 export { sanitizeTerminalText } from "./terminal.js";

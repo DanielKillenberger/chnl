@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/chnl-p2p/**"
+      - "packages/p2p-bin/**"
       - "packages/cli/**"
       - "packages/protocol/**"
       - "package.json"
@@ -20,35 +22,27 @@ concurrency:
   queue: max
 
 jobs:
-  build:
-    name: Build, Verify & Pack CLI Tarball
+  check_version:
+    name: Check CLI Version on npm
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       should_publish: ${{ steps.version_check.outputs.should_publish }}
       name: ${{ steps.version_check.outputs.name }}
       version: ${{ steps.version_check.outputs.version }}
-      tarball_name: ${{ steps.pack.outputs.tarball_name }}
-      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12
-
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: pnpm
 
       - name: Check npm registry for package version
         id: version_check
@@ -75,30 +69,18 @@ jobs:
             encoding: "utf8",
           });
 
-          if (res.error) {
-            throw res.error;
-          }
-
+          if (res.error) throw res.error;
           const stdout = (res.stdout ?? "").trim();
           const stderr = (res.stderr ?? "").trim();
 
           if (res.status === 0) {
-            // npm 10 may exit 0 with empty stdout when the package exists but the requested version does not.
             if (!stdout) {
-              console.log(`${spec} is not published yet (empty registry match); proceeding to publish.`);
+              console.log(`${spec} is not published yet; proceeding to publish.`);
               setOutput("should_publish", "true");
               process.exit(0);
             }
-
-            let parsed;
-            try {
-              parsed = JSON.parse(stdout);
-            } catch (err) {
-              throw new Error(`Unexpected non-JSON npm view output for ${spec}: ${stdout}`);
-            }
-
-            const alreadyPublished =
-              parsed === version || (Array.isArray(parsed) && parsed.includes(version));
+            const parsed = JSON.parse(stdout);
+            const alreadyPublished = parsed === version || (Array.isArray(parsed) && parsed.includes(version));
             if (alreadyPublished) {
               const msg = `${spec} already published; bump packages/cli/package.json version to publish`;
               console.log(msg);
@@ -108,7 +90,6 @@ jobs:
               }
               process.exit(0);
             }
-
             throw new Error(`Unexpected npm view result for ${spec}: ${stdout}`);
           }
 
@@ -116,48 +97,199 @@ jobs:
           if (stdout) {
             try {
               const parsed = JSON.parse(stdout);
-              if (typeof parsed?.error?.code === "string") {
-                errorCode = parsed.error.code;
-              }
-            } catch {
-              // Ignore non-JSON stdout and check stderr below.
-            }
+              if (typeof parsed?.error?.code === "string") errorCode = parsed.error.code;
+            } catch {}
           }
-
-          const isNotFound = errorCode === "E404" || /\bcode E404\b/.test(stderr);
-          if (isNotFound) {
+          if (errorCode === "E404" || /\bcode E404\b/.test(stderr)) {
             console.log(`${spec} is not published yet (E404); proceeding to publish.`);
             setOutput("should_publish", "true");
             process.exit(0);
           }
 
-          console.error(`npm registry check failed for ${spec} (exit ${res.status}, code ${errorCode || "unknown"}).`);
-          if (stdout) console.error(stdout);
-          if (stderr) console.error(stderr);
+          console.error(`npm registry check failed for ${spec} (exit ${res.status}): ${stderr || stdout}`);
           process.exit(1);
           NODE
 
+  build_p2p_bins:
+    name: Build & Pack ${{ matrix.pkg }}
+    needs: check_version
+    if: github.ref == 'refs/heads/main' && needs.check_version.outputs.should_publish == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - pkg: chnl-dev-linux-x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: chnl-p2p
+          - pkg: chnl-dev-linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: chnl-p2p
+          - pkg: chnl-dev-darwin-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            bin: chnl-p2p
+          - pkg: chnl-dev-darwin-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            bin: chnl-p2p
+          - pkg: chnl-dev-win32-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: chnl-p2p.exe
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Ensure Rust toolchain & target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
+          rustc --version
+
+      - name: Build release chnl-p2p binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path crates/chnl-p2p/Cargo.toml --target "${{ matrix.target }}"
+          PKG_DIR="packages/p2p-bin/${{ matrix.pkg }}"
+          mkdir -p "${PKG_DIR}/bin"
+          cp "crates/chnl-p2p/target/${{ matrix.target }}/release/${{ matrix.bin }}" "${PKG_DIR}/bin/${{ matrix.bin }}"
+          cp LICENSE "${PKG_DIR}/LICENSE"
+          if [ "${{ matrix.bin }}" = "chnl-p2p" ]; then
+            chmod 755 "${PKG_DIR}/bin/${{ matrix.bin }}"
+          fi
+          ls -lh "${PKG_DIR}/bin/${{ matrix.bin }}"
+
+      - name: Pack and verify platform tarball
+        shell: bash
+        env:
+          PKG_NAME: ${{ matrix.pkg }}
+          BIN_NAME: ${{ matrix.bin }}
+          EXPECTED_VERSION: ${{ needs.check_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/p2p-tarball-${PKG_NAME}"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          (cd "packages/p2p-bin/${PKG_NAME}" && npm pack --pack-destination "$OUT_DIR")
+          OUT_DIR="$OUT_DIR" node --input-type=module - <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const pkgName = process.env.PKG_NAME;
+          const binName = process.env.BIN_NAME;
+          const expectedVersion = process.env.EXPECTED_VERSION;
+          const outDir = process.env.OUT_DIR;
+
+          const tarballs = readdirSync(outDir).filter((f) => f.endsWith(".tgz"));
+          if (tarballs.length !== 1) {
+            throw new Error(`Expected 1 tarball for ${pkgName}, found ${tarballs.length}`);
+          }
+          const tarballName = tarballs[0];
+          const tarballPath = join(outDir, tarballName);
+          const entries = new Set(
+            execFileSync("tar", ["-tzf", tarballPath], { encoding: "utf8" }).trim().split(/\r?\n/),
+          );
+          for (const req of ["package/package.json", "package/LICENSE", `package/bin/${binName}`]) {
+            if (!entries.has(req)) {
+              throw new Error(`${pkgName} tarball missing required entry: ${req}`);
+            }
+          }
+          const packedPkg = JSON.parse(
+            execFileSync("tar", ["-xOf", tarballPath, "package/package.json"], { encoding: "utf8" }),
+          );
+          if (packedPkg.name !== pkgName || packedPkg.version !== expectedVersion) {
+            throw new Error(`Manifest mismatch: got ${packedPkg.name}@${packedPkg.version}, expected ${pkgName}@${expectedVersion}`);
+          }
+          if (packedPkg.publishConfig?.access !== "public") {
+            throw new Error(`Expected publishConfig.access="public" for ${pkgName}`);
+          }
+          const sha256 = createHash("sha256").update(readFileSync(tarballPath)).digest("hex");
+          writeFileSync(
+            join(outDir, "manifest.json"),
+            JSON.stringify({ name: pkgName, version: expectedVersion, tarballName, sha256 }, null, 2),
+            "utf8",
+          );
+          console.log(`Verified ${pkgName}@${expectedVersion} (${tarballName}, sha256=${sha256}).`);
+          NODE
+
+      - name: Upload verified platform tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p2p-tarball-${{ matrix.pkg }}
+          path: ${{ runner.temp }}/p2p-tarball-${{ matrix.pkg }}/*
+          retention-days: 1
+          if-no-files-found: error
+
+  build_cli:
+    name: Build, Verify & Pack CLI Tarball
+    needs: check_version
+    if: github.ref == 'refs/heads/main' && needs.check_version.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure Rust toolchain & build helper for live tests
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo test --manifest-path crates/chnl-p2p/Cargo.toml
+          cargo build --manifest-path crates/chnl-p2p/Cargo.toml
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
       - name: Install dependencies
-        if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Build protocol and CLI
-        if: steps.version_check.outputs.should_publish == 'true'
         run: |
           pnpm --filter @agentchannel/protocol build
           pnpm --dir packages/cli build
 
       - name: Typecheck
-        if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm typecheck
 
       - name: Test
-        if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm test
 
       - name: Pack and verify immutable CLI tarball
         id: pack
-        if: steps.version_check.outputs.should_publish == 'true'
         run: |
           set -euo pipefail
           OUT_DIR="${RUNNER_TEMP}/cli-tarball"
@@ -210,6 +342,17 @@ jobs:
               throw new Error(`Expected bin.${binName}="dist/bin.js", got ${JSON.stringify(packedPkg.bin)}`);
             }
           }
+          for (const optPkg of [
+            "chnl-dev-linux-x64",
+            "chnl-dev-linux-arm64",
+            "chnl-dev-darwin-arm64",
+            "chnl-dev-darwin-x64",
+            "chnl-dev-win32-x64",
+          ]) {
+            if (packedPkg.optionalDependencies?.[optPkg] !== srcPkg.version) {
+              throw new Error(`Expected optionalDependencies.${optPkg}="${srcPkg.version}"`);
+            }
+          }
           for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
             const deps = packedPkg[field] ?? {};
             for (const [dep, spec] of Object.entries(deps)) {
@@ -227,7 +370,6 @@ jobs:
           NODE
 
       - name: Upload verified CLI tarball
-        if: steps.version_check.outputs.should_publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-tarball
@@ -235,10 +377,140 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  publish:
-    name: Publish Verified Tarball via OIDC
-    needs: build
-    if: github.ref == 'refs/heads/main' && needs.build.outputs.should_publish == 'true'
+  publish_p2p_bins:
+    name: Publish 5 Platform Binary Packages via OIDC
+    needs: [check_version, build_p2p_bins]
+    if: github.ref == 'refs/heads/main' && needs.check_version.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Download verified platform tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: p2p-tarball-*
+          path: ${{ runner.temp }}/p2p-tarballs
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          set -euo pipefail
+          CURRENT_NPM="$(npm -v)"
+          if ! CURRENT_NPM="$CURRENT_NPM" node --input-type=module -e '
+            const [maj, min, pat] = process.env.CURRENT_NPM.split("-")[0].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            process.exit(ok ? 0 : 1);
+          '; then
+            npm install -g npm@11
+          fi
+          echo "Using npm $(npm -v)"
+
+      - name: Verify and publish 5 platform packages via OIDC
+        env:
+          EXPECTED_VERSION: ${{ needs.check_version.outputs.version }}
+          TARBALL_ROOT: ${{ runner.temp }}/p2p-tarballs
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN || true
+          node --input-type=module - <<'NODE'
+          import { spawnSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { appendFileSync, readFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const expectedVersion = process.env.EXPECTED_VERSION;
+          const root = process.env.TARBALL_ROOT;
+          const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+          const pkgs = [
+            "chnl-dev-linux-x64",
+            "chnl-dev-linux-arm64",
+            "chnl-dev-darwin-arm64",
+            "chnl-dev-darwin-x64",
+            "chnl-dev-win32-x64",
+          ];
+
+          async function verifyExistingTrustedRelease(pkg, expectedVersion, expectedSha256) {
+            const spec = `${pkg}@${expectedVersion}`;
+            const view = spawnSync("npm", ["view", spec, "--json", "--registry", "https://registry.npmjs.org"], {
+              encoding: "utf8",
+            });
+            const viewOut = (view.stdout ?? "").trim();
+            if (view.status !== 0 || !viewOut) {
+              return false;
+            }
+            const meta = JSON.parse(viewOut);
+            const record = Array.isArray(meta) ? meta[meta.length - 1] : meta;
+            if (record?.name !== pkg || record?.version !== expectedVersion) {
+              return false;
+            }
+
+            // Fail closed: never trust an already-published version solely by name+version.
+            // Require exact tarball SHA-256 digest match against our freshly built artifact.
+            const tarballUrl = record?.dist?.tarball;
+            if (typeof tarballUrl !== "string" || !tarballUrl.startsWith("https://registry.npmjs.org/")) {
+              throw new Error(
+                `Refusing to skip existing ${spec}: missing registry tarball URL for digest verification.`,
+              );
+            }
+            const tgzRes = await fetch(tarballUrl);
+            if (!tgzRes.ok) {
+              throw new Error(
+                `Refusing to skip existing ${spec}: failed to fetch existing tarball (${tgzRes.status}).`,
+              );
+            }
+            const buf = Buffer.from(await tgzRes.arrayBuffer());
+            const existingSha = createHash("sha256").update(buf).digest("hex");
+            if (existingSha !== expectedSha256) {
+              throw new Error(
+                `Refusing to skip existing ${spec}: tarball SHA-256 mismatch (registry=${existingSha}, built=${expectedSha256}). Possible package collision or drift.`,
+              );
+            }
+            console.log(`${spec} already published with exact matching SHA-256 (${existingSha}); skipping.`);
+            return true;
+          }
+
+          for (const pkg of pkgs) {
+            const dir = join(root, `p2p-tarball-${pkg}`);
+            const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+            if (manifest.name !== pkg || manifest.version !== expectedVersion) {
+              throw new Error(`Manifest mismatch in ${dir}: ${JSON.stringify(manifest)}`);
+            }
+            const tarballPath = join(dir, manifest.tarballName);
+            const actualSha = createHash("sha256").update(readFileSync(tarballPath)).digest("hex");
+            if (actualSha !== manifest.sha256) {
+              throw new Error(`Digest mismatch for ${pkg}: got ${actualSha}, expected ${manifest.sha256}`);
+            }
+
+            if (await verifyExistingTrustedRelease(pkg, expectedVersion, actualSha)) {
+              continue;
+            }
+
+            const spec = `${pkg}@${expectedVersion}`;
+            console.log(`Publishing ${spec} (${manifest.tarballName}) via OIDC Trusted Publishing...`);
+            const pub = spawnSync("npm", ["publish", tarballPath, "--access", "public", "--provenance"], {
+              stdio: "inherit",
+            });
+            if (pub.status !== 0) {
+              throw new Error(
+                `Failed to publish ${spec} via OIDC Trusted Publishing. Ensure ${pkg} has Trusted Publisher configured for DanielKillenberger/chnl -> publish-npm.yml.`,
+              );
+            }
+            if (summaryFile) {
+              appendFileSync(summaryFile, `- Published \`${spec}\` (\`sha256:${actualSha}\`)\n`, "utf8");
+            }
+          }
+          NODE
+
+  publish_cli:
+    name: Publish chnl-dev Tarball via OIDC
+    needs: [check_version, build_cli, publish_p2p_bins]
+    if: github.ref == 'refs/heads/main' && needs.check_version.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -258,8 +530,8 @@ jobs:
 
       - name: Verify downloaded tarball digest
         env:
-          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
-          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+          TARBALL_NAME: ${{ needs.build_cli.outputs.tarball_name }}
+          EXPECTED_SHA256: ${{ needs.build_cli.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
           TARBALL_PATH="${RUNNER_TEMP}/cli-tarball/${TARBALL_NAME}"
@@ -280,17 +552,16 @@ jobs:
             const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
             process.exit(ok ? 0 : 1);
           '; then
-            echo "Upgrading npm from ${CURRENT_NPM} to npm@11 (>= 11.5.1 required for OIDC Trusted Publishing)..."
             npm install -g npm@11
           fi
           echo "Using npm $(npm -v)"
 
-      - name: Publish verified tarball to npm via OIDC
+      - name: Publish verified CLI tarball to npm via OIDC
         env:
-          PKG_NAME: ${{ needs.build.outputs.name }}
-          PKG_VERSION: ${{ needs.build.outputs.version }}
-          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
-          TARBALL_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+          PKG_NAME: ${{ needs.check_version.outputs.name }}
+          PKG_VERSION: ${{ needs.check_version.outputs.version }}
+          TARBALL_NAME: ${{ needs.build_cli.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.build_cli.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
           unset NODE_AUTH_TOKEN || true

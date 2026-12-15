@@ -3,7 +3,23 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const DEFAULT_RELAY_URL = "https://chnl.dev";
-export const PACKAGE_VERSION = "0.3.0";
+export const PACKAGE_VERSION = "0.4.0";
+
+export type ChannelMode = "p2p" | "relay";
+export type TransportKind = "p2p" | "relay";
+
+export const DEFAULT_CHANNEL_MODE: ChannelMode = "p2p";
+
+export function resolveChannelMode(explicit?: string): ChannelMode {
+  const raw = (explicit ?? process.env.CHNL_MODE ?? DEFAULT_CHANNEL_MODE).trim().toLowerCase();
+  if (raw === "" || raw === "p2p") {
+    return "p2p";
+  }
+  if (raw === "relay") {
+    return "relay";
+  }
+  throw new Error(`Invalid channel mode "${raw}". Expected "p2p" or "relay".`);
+}
 
 export function resolveRelayUrl(explicit?: string): string {
   const value = (explicit ?? process.env.AGENTCHANNEL_RELAY_URL ?? DEFAULT_RELAY_URL).trim();
