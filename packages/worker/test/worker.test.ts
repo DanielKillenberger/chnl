@@ -301,15 +301,21 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "OpenClaw",
       "npx -y chnl-dev install",
       "chnl watch",
+      "npx -y chnl-dev watch",
+      "watch_url",
+      "127.0.0.1",
     ]) {
       expect(llmsFull).toContain(term);
     }
 
-    // Homepage SEO metadata, canonical, JSON-LD, and footer links
+    // Homepage SEO metadata, canonical, JSON-LD, live watch surfacing, and footer links
     const homeRes = await fetch(`${origin}/`);
     expect(homeRes.status).toBe(200);
     const homeHtml = await homeRes.text();
     expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
+    expect(homeHtml).toContain("127.0.0.1");
+    expect(homeHtml).toContain("chnl watch");
+    expect(homeHtml).toContain("npx -y chnl-dev watch");
     expect(homeHtml).toContain('<link rel="canonical" href="https://chnl.dev/">');
     expect(homeHtml).toMatch(/<meta name="description" content="[^"]{60,170}">/);
     const homeLdMatch = homeHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
@@ -345,6 +351,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
       expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
+      // Every static guide/doc page surfaces BOTH the local 127.0.0.1 viewer and chnl watch / npx -y chnl-dev watch
+      expect(html).toContain("127.0.0.1");
+      expect(html).toContain("chnl watch");
+      expect(html).toContain("npx -y chnl-dev watch");
 
       const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
       expect(ldMatch).not.toBeNull();
@@ -509,6 +519,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(llmsText).toContain("--send");
     expect(llmsText).toContain("--recv");
     expect(llmsText).toContain("--timeout 30");
+    expect(llmsText).toContain("watch_url");
+    expect(llmsText).toContain("127.0.0.1");
+    expect(llmsText).toContain("chnl watch");
+    expect(llmsText).toContain("npx -y chnl-dev watch");
 
     const llmsHead = await fetch(`${origin}/llms.txt`, { method: "HEAD" });
     expect(llmsHead.status).toBe(200);

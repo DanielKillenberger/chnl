@@ -602,8 +602,20 @@ export class ChannelPeer extends EventEmitter {
     return this.session?.sas.display;
   }
 
+  get sasWords(): string | undefined {
+    return this.session?.sas.words;
+  }
+
+  get sasEmoji(): string | undefined {
+    return this.session?.sas.emoji;
+  }
+
   get sasHex(): string | undefined {
     return this.session?.sas.hex;
+  }
+
+  peekUnread(): ReceivedMessage[] {
+    return this.unread.map((entry) => entry.message);
   }
 
   get closeReason(): string | undefined {

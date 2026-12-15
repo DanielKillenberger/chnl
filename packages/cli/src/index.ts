@@ -55,3 +55,24 @@ export {
   type WatchEvent,
   type WatchSnapshotChannel,
 } from "./watch-bus.js";
+export {
+  DEFAULT_CLOSED_TOKEN_RETENTION_MS,
+  DEFAULT_MAX_WATCH_HTTP_CLIENTS,
+  DEFAULT_MAX_WATCH_REPLAY_BYTES,
+  DEFAULT_MAX_WATCH_REPLAY_MESSAGES,
+  DEFAULT_WATCH_HEARTBEAT_MS,
+  WatchHttpServer,
+  type RegisterWatchChannelParams,
+  type WatchHttpServerOptions,
+  type WatchReplayMessage,
+  type WatchSasInfo,
+  type WatchTransport,
+} from "./watch-http.js";
+export {
+  WATCH_CSP,
+  WATCH_HTML,
+  WATCH_SCRIPT,
+  WATCH_SCRIPT_HASH,
+  WATCH_STYLE,
+  WATCH_STYLE_HASH,
+} from "./watch-ui.js";

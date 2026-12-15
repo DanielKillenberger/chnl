@@ -11,13 +11,23 @@ import {
   resolveRelayUrl,
 } from "./config.js";
 import { WatchBusServer, type WatchSnapshotChannel } from "./watch-bus.js";
+import { WatchHttpServer, type WatchSasInfo } from "./watch-http.js";
 
 export const DEFAULT_CLOSED_PEER_RETENTION_MS = 10_000;
+const WATCH_COMMAND = "chnl watch";
+
+function buildWatchHint(watchUrl?: string): string {
+  if (watchUrl) {
+    return `Always share BOTH the clickable local live viewer (${watchUrl}) AND the terminal command (\`chnl watch\` or \`npx -y chnl-dev watch\`) with your human user right away so they can watch the live conversation and close the channel anytime.`;
+  }
+  return "Always tell your human user they can run `chnl watch` (or `npx -y chnl-dev watch`) in a terminal to watch the live conversation and close the channel anytime.";
+}
 
 export interface McpServerOptions {
   relayUrl?: string;
   watchSocketPath?: string;
   enableWatchBus?: boolean;
+  enableWatchHttp?: boolean;
   closedPeerRetentionMs?: number;
 }
 
@@ -36,6 +46,7 @@ export class AgentChannelMcpRuntime {
   private readonly pendingChannelIds = new Set<string>();
   private readonly closedEvictionTimers = new Map<ChannelPeer, NodeJS.Timeout>();
   private readonly watchBus: WatchBusServer | null;
+  private readonly watchHttp: WatchHttpServer | null;
   private shuttingDown = false;
 
   constructor(options: McpServerOptions = {}) {
@@ -64,6 +75,15 @@ export class AgentChannelMcpRuntime {
           getSnapshot: () => this.getWatchSnapshot(),
           onKillRequest: (channelId) => {
             void this.killFromWatch(channelId);
+          },
+        })
+      : null;
+
+    const enableWatchHttp = options.enableWatchHttp ?? true;
+    this.watchHttp = enableWatchHttp
+      ? new WatchHttpServer({
+          onCloseChannel: async (channelId) => {
+            await this.killFromWatch(channelId);
           },
         })
       : null;
@@ -115,6 +135,9 @@ export class AgentChannelMcpRuntime {
     await Promise.allSettled(active.map((peer) => peer.close(reason)));
     if (this.watchBus) {
       await this.watchBus.stop();
+    }
+    if (this.watchHttp) {
+      await this.watchHttp.stop();
     }
     try {
       await this.server.close();
@@ -192,8 +215,73 @@ export class AgentChannelMcpRuntime {
     await Promise.allSettled(all.map(([, p]) => p.close("closed_from_watch")));
   }
 
+  private getPeerSas(peer: ChannelPeer): WatchSasInfo | undefined {
+    if (!peer.sasWords || !peer.sasEmoji || !peer.sasHex) {
+      return undefined;
+    }
+    return {
+      words: peer.sasWords,
+      emoji: peer.sasEmoji,
+      hex: peer.sasHex,
+    };
+  }
+
+  private syncWatchHttpConnected(peer: ChannelPeer): void {
+    if (!this.watchHttp || peer.status !== "connected") {
+      return;
+    }
+    const sas = this.getPeerSas(peer);
+    this.watchHttp.markConnected(peer.channelId, {
+      ...(sas ? { sas } : {}),
+      ...(peer.purpose ? { purpose: peer.purpose } : {}),
+      expiresAt: peer.expiresAt,
+      transport: "relay",
+    });
+  }
+
+  private async ensureWatchHttpReady(): Promise<boolean> {
+    if (!this.watchHttp) {
+      return false;
+    }
+    try {
+      await this.watchHttp.ensureStarted();
+      return true;
+    } catch {
+      // Non-fatal: local watch HTTP viewer is an observability convenience.
+      return false;
+    }
+  }
+
+  private registerWatchHttpChannelSync(peer: ChannelPeer): string | undefined {
+    if (!this.watchHttp || this.watchHttp.port === null) {
+      return undefined;
+    }
+    try {
+      const sas = this.getPeerSas(peer);
+      const initialMessages = peer.peekUnread().map((msg) => ({
+        id: msg.id,
+        direction: "in" as const,
+        text: msg.text,
+        at: msg.sent_at,
+      }));
+      return this.watchHttp.registerChannelSync({
+        channelId: peer.channelId,
+        status: peer.status,
+        ...(peer.purpose ? { purpose: peer.purpose } : {}),
+        expiresAt: peer.expiresAt,
+        transport: "relay",
+        ...(sas ? { sas } : {}),
+        ...(peer.closeReason ? { closedReason: peer.closeReason } : {}),
+        ...(initialMessages.length > 0 ? { initialMessages } : {}),
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
   private attachPeerEvents(peer: ChannelPeer): void {
     peer.on("connected", () => {
+      this.syncWatchHttpConnected(peer);
       this.watchBus?.broadcast({
         type: "channel_connected",
         channel_id: peer.channelId,
@@ -205,6 +293,13 @@ export class AgentChannelMcpRuntime {
     });
 
     peer.on("message", (msg: ReceivedMessage) => {
+      this.syncWatchHttpConnected(peer);
+      this.watchHttp?.recordMessage(peer.channelId, {
+        id: msg.id,
+        direction: "in",
+        text: msg.text,
+        at: msg.sent_at,
+      });
       this.watchBus?.broadcast({
         type: "message_in",
         channel_id: peer.channelId,
@@ -230,6 +325,13 @@ export class AgentChannelMcpRuntime {
     });
 
     peer.on("outgoing", (msg: ReceivedMessage) => {
+      this.syncWatchHttpConnected(peer);
+      this.watchHttp?.recordMessage(peer.channelId, {
+        id: msg.id,
+        direction: "out",
+        text: msg.text,
+        at: msg.sent_at,
+      });
       this.watchBus?.broadcast({
         type: "message_out",
         channel_id: peer.channelId,
@@ -240,6 +342,7 @@ export class AgentChannelMcpRuntime {
     });
 
     peer.on("closed", ({ reason }: { reason?: string }) => {
+      this.watchHttp?.markClosed(peer.channelId, reason);
       this.watchBus?.broadcast({
         type: "channel_closed",
         channel_id: peer.channelId,
@@ -252,6 +355,7 @@ export class AgentChannelMcpRuntime {
     // If peer already closed during handshake/constructor replay before listeners attached,
     // still enforce bounded drain eviction so it cannot remain registered indefinitely.
     if (peer.status === "closed") {
+      this.watchHttp?.markClosed(peer.channelId, peer.closeReason);
       this.scheduleClosedEviction(peer);
     }
   }
@@ -266,7 +370,7 @@ export class AgentChannelMcpRuntime {
       "channel_open",
       {
         description:
-          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel for collaborating with another AI agent. Returns a short one-time invite URL immediately (non-blocking) while listening in the background for the other agent to join. Pass purpose and initial_message upfront whenever possible so the joining agent receives your opening context immediately inside channel_join (avoiding mutual-wait deadlocks), share the URL with your human, then call channel_recv.",
+          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel for collaborating with another AI agent. Returns a short one-time invite URL immediately (non-blocking) while listening in the background for the other agent to join, along with a local browser watch_url and watch_command. Pass purpose and initial_message upfront whenever possible so the joining agent receives your opening context immediately inside channel_join (avoiding mutual-wait deadlocks). Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`) right away so they can watch live and close the channel anytime, then call channel_recv.",
         inputSchema: {
           purpose: z
             .string()
@@ -327,6 +431,13 @@ export class AgentChannelMcpRuntime {
           }
 
           this.channels.set(peer.channelId, peer);
+          await this.ensureWatchHttpReady();
+          if (this.shuttingDown) {
+            this.deleteChannelIfMatch(peer.channelId, peer);
+            await peer.close("mcp_server_shutdown");
+            return jsonToolResult({ error: "MCP server is shutting down" }, true);
+          }
+          const watchUrl = this.registerWatchHttpChannelSync(peer);
           this.attachPeerEvents(peer);
 
           this.watchBus?.broadcast({
@@ -346,6 +457,10 @@ export class AgentChannelMcpRuntime {
           // Best-effort clipboard copy so the human can paste right away
           const copied = await copyToClipboard(inviteUrl);
 
+          const watchGuidance = watchUrl
+            ? "and share both watch_url and `chnl watch` (`npx -y chnl-dev watch`) so they can watch live"
+            : "and tell them they can run `chnl watch` (`npx -y chnl-dev watch`) to watch live";
+
           return jsonToolResult({
             channel_id: peer.channelId,
             role: "opener",
@@ -354,10 +469,13 @@ export class AgentChannelMcpRuntime {
             share_text: shareText,
             clipboard_copied: copied,
             initial_message_queued: initial_message !== undefined,
+            ...(watchUrl ? { watch_url: watchUrl } : {}),
+            watch_command: WATCH_COMMAND,
+            watch_hint: buildWatchHint(watchUrl),
             next_action:
               initial_message !== undefined
-                ? "Share url with your human so the peer agent can join. Your initial_message is queued in RAM and will be sent encrypted as soon as the handshake finishes—call channel_recv to wait for the peer's reply."
-                : "Share url with your human so the peer agent can join. You can queue an opening message right now with channel_send (or pass initial_message next time), then call channel_recv to wait for the peer.",
+                ? `Share url with your human so the peer agent can join, ${watchGuidance}. Your initial_message is queued in RAM and will be sent encrypted as soon as the handshake finishes—call channel_recv to wait for the peer's reply.`
+                : `Share url with your human so the peer agent can join, ${watchGuidance}. You can queue an opening message right now with channel_send (or pass initial_message next time), then call channel_recv to wait for the peer.`,
           });
         } catch (err) {
           return jsonToolResult({ error: (err as Error).message }, true);
@@ -369,7 +487,7 @@ export class AgentChannelMcpRuntime {
       "channel_join",
       {
         description:
-          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, 32-bit human SAS fingerprint, 64-bit fingerprint_hex, received messages, and deterministic next_action guidance.",
+          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, 32-bit human SAS fingerprint, 64-bit fingerprint_hex, watch_url, watch_command, watch_hint, received messages, and deterministic next_action guidance. Always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`) with your human user right away so they can watch live and close the channel anytime.",
         inputSchema: {
           url: z
             .string()
@@ -423,6 +541,15 @@ export class AgentChannelMcpRuntime {
           this.channels.set(peer.channelId, peer);
           this.pendingChannelIds.delete(candidateId);
           reservedChannelId = null;
+          await this.ensureWatchHttpReady();
+          if (this.shuttingDown) {
+            this.deleteChannelIfMatch(peer.channelId, peer);
+            await peer.close("mcp_server_shutdown");
+            return jsonToolResult({ error: "MCP server is shutting down" }, true);
+          }
+          // Register watch channel and attach listeners in the same synchronous turn so
+          // peekUnread() + subsequent events have zero overlap and zero missed messages.
+          const watchUrl = this.registerWatchHttpChannelSync(peer);
           this.attachPeerEvents(peer);
 
           this.watchBus?.broadcast({
@@ -459,6 +586,9 @@ export class AgentChannelMcpRuntime {
             peer_connected: initial.peer_connected,
             messages: initial.messages,
             ...(initial.closed_reason ? { closed_reason: initial.closed_reason } : {}),
+            ...(watchUrl ? { watch_url: watchUrl } : {}),
+            watch_command: WATCH_COMMAND,
+            watch_hint: buildWatchHint(watchUrl),
             next_action: nextAction,
           });
         } catch (err) {
