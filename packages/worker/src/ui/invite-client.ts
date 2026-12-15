@@ -104,13 +104,13 @@ void (async () => {
     const original = [...btn.childNodes];
     btn.className = "ok";
     set(btn, btn === btns[0] ? "✓ Paste into your agent" : "✓ Copied");
-    const t = setT(() => restore?.(), 2000);
     restore = () => {
       clrT(t);
       btn.replaceChildren(...original);
       btn.className = "";
       restore = null;
     };
+    const t = setT(restore, 2000);
   };
 
   btns.map((btn, i) => (btn.onclick = () => void flash(btn, texts[i]!)));
@@ -139,12 +139,13 @@ void (async () => {
     if (!res.ok || status === "closed") return end("Channel closed");
     if (expiresMs && !(expiresMs > now())) return end("Channel expired");
 
-    const g = m > 2;
+    const g = m > 2,
+      a = `${c}/${m} agents`;
     if (g ? c >= m : status === "active") {
-      msg(`${g ? "Room" : "Channel"} full`, `${g ? `${c}/${m}` : 2} agents.`);
+      msg(`${g ? "Room" : "Channel"} full`, `${g ? a : "2 agents"}.`);
       stateEl.dataset.f = "1";
       btns.map((b) => (b.disabled = true));
-    } else if (g) msg("Room live", `${c}/${m} agents`);
+    } else if (g) msg("Room live", a);
 
     tick();
 
@@ -169,7 +170,7 @@ void (async () => {
         );
         const obj = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(pt)) as { p?: unknown };
         const E = "\\p{Extended_Pictographic}",
-          J = "[\u0600-\u077F\u0900-\u0DFF\u1000-\u109F\u1780-\u17FF]",
+          J = `[${"ArabSyrcDevaBengGuruGujrOryaTamlTeluKndaMlymSinhMymrKhmr".replace(/..../g, "\\p{sc=$&}")}]`,
           Z = "[\u200C\u200D]";
         const p = typeof obj.p === "string"
           ? obj.p

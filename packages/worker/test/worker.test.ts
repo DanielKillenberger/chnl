@@ -558,15 +558,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(nonCanonical.stateText).toBe("Invalid invite");
 
     // B8 + S9: Strip stealth invisible Unicode (Unicode Tags, bidi overrides/isolates, variation smuggling,
-    // zero-width & deceptive joiners including non-ASCII and invisible-adjacent contexts) while preserving
-    // legitimate emoji ZWJ sequences and complex-script joiners!
+    // zero-width & deceptive joiners including non-ASCII, Script=Common punctuation in Arabic/Devanagari
+    // blocks, and invisible-adjacent contexts) while preserving legitimate emoji ZWJ & complex-script joiners!
     const stealthRes = await runInviteClient(
       "amber-lynx-4k9",
       generatePsk(),
-      "Debug\u{E0041}\u{E007F}\u202E\u2066\u200B\uFEFF\u{E0100} \u200D\u200DAPI\u200D é\u200Dé 👨\u200D\u200B\u200D👩 👨‍👩‍👧‍👦 👩‍💻 🕵️‍♀️ می‌خواهم",
+      "Debug\u{E0041}\u{E007F}\u202E\u2066\u200B\uFEFF\u{E0100} \u200D\u200DAPI\u200D é\u200Dé \u060C\u200D\u060C \u0964\u200C\u0964 👨\u200D\u200B\u200D👩 👨‍👩‍👧‍👦 👩‍💻 🕵️‍♀️ می‌خواهم",
     );
     expect(stealthRes.bodyClass).toBe("");
-    expect(stealthRes.purposeText).toBe("Debug API éé 👨👩 👨‍👩‍👧‍👦 👩‍💻 🕵️‍♀️ می‌خواهم");
+    expect(stealthRes.purposeText).toBe("Debug API éé \u060C\u060C \u0964\u0964 👨👩 👨‍👩‍👧‍👦 👩‍💻 🕵️‍♀️ می‌خواهم");
 
     // All-stealth purpose (including joiner between invisible chars) must be treated as empty
     const emptyStealthRes = await runInviteClient(
