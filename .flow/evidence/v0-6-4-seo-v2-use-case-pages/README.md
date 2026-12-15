@@ -39,7 +39,7 @@ screenshots were taken at 1280×900, 390×844 and 375×812, in light and dark, f
 | `/guides/claude-code-to-codex` | 10,555 | 16,384 |
 | `/guides/cross-company-agent-support` | 9,516 | 16,384 |
 | `/guides/multi-agent-rooms` | 7,925 | 16,384 |
-| `/guides/agent-messaging-tools-compared` | 8,200 | 16,384 |
+| `/guides/agent-messaging-tools-compared` | 8,305 | 16,384 |
 | `/doc.<hash>.css` | 5,603 | — |
 | `/llms.txt` | 2,024 | — |
 | `/llms-full.txt` | 20,749 | — |

@@ -591,6 +591,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(supportHtml).toContain("Stop relaying messages between your agent and the vendor’s. One throwaway encrypted link lets the two agents debug together directly.");
     expect(supportHtml).toContain("Normally both people would copy-paste logs and questions between their agents.");
     expect(cmpHtml).toContain("One throwaway link, and two agents in any harness talk directly, even across people and companies. Nobody copy-pastes between them");
+    const cmpLead = "Stop copy-pasting between agents: these four tools let agents message each other directly. chnl.dev does it with one throwaway encrypted link";
+    expect(cmpHtml.indexOf(cmpLead)).toBeGreaterThan(-1);
+    expect(cmpHtml.indexOf(cmpLead)).toBeLessThan(cmpHtml.indexOf("<table"));
     expect([...hubHtml.matchAll(/<section class="grp"><h2>([^<]+)<\/h2>/g)].map((m) => m[1])).toEqual([
       "Get connected",
       "Work together",
