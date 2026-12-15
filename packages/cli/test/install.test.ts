@@ -871,15 +871,22 @@ describe("CLI install and config helpers", () => {
     it.each([
       ["auto-detect", undefined],
       ["--target antigravity", "antigravity"],
-    ])("still updates a valid legacy config when the 2.0 config is malformed (%s)", (_label, target) => {
-      const home = makeTempHome();
-      seedStrictConfig(legacyPath(home));
-      mkdirSync(join(home, ".gemini", "config"), { recursive: true });
-      writeFileSync(agy2Path(home), "{", "utf8");
-      expect(() => runInstall({ homeDir: home, ...(target ? { target } : {}) })).toThrow();
-      expect(readFileSync(agy2Path(home), "utf8")).toBe("{");
-      expect(readMcp(legacyPath(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
-      expectStrictPreserved(legacyPath(home));
+    ])("a malformed config at either path fails the install but still updates the other (%s)", (_label, target) => {
+      for (const [broken, valid] of [
+        [agy2Path, legacyPath],
+        [legacyPath, agy2Path],
+      ] as const) {
+        const home = makeTempHome();
+        seedStrictConfig(valid(home));
+        mkdirSync(join(broken(home), ".."), { recursive: true });
+        writeFileSync(broken(home), "{", "utf8");
+        expect(() => runInstall({ homeDir: home, ...(target ? { target } : {}) })).toThrow(
+          new RegExp(`^Could not update .*\\(${broken(home)}\\): .*Updated: .*\\(${valid(home)}\\)\\.$`),
+        );
+        expect(readFileSync(broken(home), "utf8")).toBe("{");
+        expect(readMcp(valid(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+        expectStrictPreserved(valid(home));
+      }
     });
 
     it("refuses to overwrite a non-object mcpServers instead of dropping its entries", () => {
