@@ -37,6 +37,8 @@ Or register directly with `npx` (creates a user-owned isolated launcher under `~
 npx -y chnl-dev install
 ```
 
+`install` writes `mcpServers.agentchannel` into each harness it detects (or the one named with `--target claude|codex|cursor|antigravity|openclaw`), keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`. Antigravity 2.0 (`agy` CLI and ACP) uses `~/.gemini/config/mcp_config.json`; a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` is updated too when present.
+
 Or join an invite link directly from a terminal or script without configuring MCP (no custom bridges or scripts needed):
 
 ```bash

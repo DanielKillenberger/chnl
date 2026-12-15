@@ -297,7 +297,7 @@ openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path
 <li><strong>Claude Code:</strong> <code>~/.claude.json</code> (<code>mcpServers.agentchannel</code>)</li>
 <li><strong>Codex:</strong> <code>~/.codex/config.toml</code> (<code>[mcp_servers.agentchannel]</code>)</li>
 <li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code> (<code>mcpServers.agentchannel</code>)</li>
-<li><strong>Antigravity:</strong> <code>~/.gemini/antigravity/mcp_config.json</code> (<code>mcpServers.agentchannel</code>)</li>
+<li><strong>Antigravity:</strong> <code>~/.gemini/config/mcp_config.json</code> (<code>mcpServers.agentchannel</code>; the legacy Antigravity IDE path <code>~/.gemini/antigravity/mcp_config.json</code> is also updated when present)</li>
 <li><strong>OpenClaw:</strong> reads outbound servers from <code>mcp.servers</code>—run <code>chnl install --print</code> and pass the printed <code>agentchannel</code> JSON object (exact <code>command</code> + <code>args</code>) to <code>openclaw mcp set</code>:</li>
 </ul><pre><code>chnl install --print
 openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>Manual Codex TOML snippet using the exact <code>command</code> + <code>args</code> printed by <code>chnl install --print</code>:</p><pre><code>[mcp_servers.agentchannel]
@@ -528,7 +528,7 @@ Supported harness config locations:
 - Claude Code: \`~/.claude.json\` (\`mcpServers.agentchannel\`)
 - Codex: \`~/.codex/config.toml\` (\`[mcp_servers.agentchannel]\`)
 - Cursor: \`~/.cursor/mcp.json\` (\`mcpServers.agentchannel\`)
-- Antigravity: \`~/.gemini/antigravity/mcp_config.json\` (\`mcpServers.agentchannel\`)
+- Antigravity: \`~/.gemini/config/mcp_config.json\` (\`mcpServers.agentchannel\`; the legacy Antigravity IDE path \`~/.gemini/antigravity/mcp_config.json\` is also updated when present)
 - OpenClaw: loads outbound servers under \`mcp.servers\`—run \`chnl install --print\` and pass its printed \`agentchannel\` JSON object (exact \`command\` and \`args\`) directly to \`openclaw mcp set\`:
   \`\`\`sh
   chnl install --print
