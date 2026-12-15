@@ -1,4 +1,4 @@
-# Local Live Channel Viewer UI Verification (`v0-2-3-local-watch-ui`)
+# Local Live Channel Viewer UI Verification (`v0-3-0-local-watch-ui`)
 
 Verified live on 15 December 2026 in MergeFoundry's headless Chromium session browser against a running local `WatchHttpServer` (`packages/cli/dist/index.js`) and local Wrangler dev server (`packages/worker`).
 
