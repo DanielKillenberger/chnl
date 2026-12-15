@@ -25,6 +25,7 @@ import {
   scanSecrets,
 } from "./dlp.js";
 import { type GuardMode } from "./guard.js";
+import { runGuest } from "./guest.js";
 import {
   INBOUND_PROVENANCE_NOTE,
   INBOUND_PROVENANCE_SOURCE,
@@ -55,6 +56,10 @@ Usage:
   chnl join <url> [--name "<label>"] [--mode p2p|relay] [--guard standard|strict] [--send "<msg>"] [--redact] [--to "<peer>"] [--recv] [--timeout 60]
       Join an invite link interactively, or send/receive once from a script or agent without MCP
 
+  chnl guest [--mode relay|p2p] [--expected-max-peers 2..16] [--jsonl] [--timeout <seconds>]
+      Join one invite as a zero-install guest and stay for the conversation. The link is asked for at a hidden
+      prompt (never pass it as an argument); --jsonl speaks JSON lines on stdin/stdout for agents without a TTY
+
   chnl watch [--socket <path>]
       Tail live messages from your local MCP server (press q or Ctrl-C to close active channels)
 
@@ -79,6 +84,9 @@ const VALUE_FLAGS = new Set([
   "max-peers",
   "name",
   "to",
+  "expected-max-peers",
+  "export-dir",
+  "import-dir",
 ]);
 
 const KNOWN_FLAGS = new Set([
@@ -87,6 +95,7 @@ const KNOWN_FLAGS = new Set([
   "no-copy",
   "recv",
   "redact",
+  "jsonl",
   "help",
   "version",
 ]);
@@ -331,7 +340,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
   await closedDone;
 }
 
-function checkCliOutbound(
+export function checkCliOutbound(
   text: string,
   redact: boolean,
   guard: GuardMode,
@@ -972,10 +981,13 @@ export async function runCli(argv: string[]): Promise<number> {
         const defaultGuard = resolveGuardFloor(
           typeof flags.guard === "string" ? flags.guard : undefined,
         );
+        // File-transfer roots are launch-time only; an unsafe root fails startup here.
         await runMcpServer({
           ...(relayUrl ? { relayUrl } : {}),
           ...(defaultMode ? { defaultMode } : {}),
           defaultGuard,
+          ...(typeof flags["export-dir"] === "string" ? { exportDir: flags["export-dir"] } : {}),
+          ...(typeof flags["import-dir"] === "string" ? { importDir: flags["import-dir"] } : {}),
         });
         return 0;
       }
@@ -984,6 +996,9 @@ export async function runCli(argv: string[]): Promise<number> {
       }
       case "join": {
         return await handleJoin(positional.slice(1), flags);
+      }
+      case "guest": {
+        return await runGuest({ positional: positional.slice(1), flags });
       }
       case "watch": {
         await handleWatch(flags);
@@ -999,7 +1014,9 @@ export async function runCli(argv: string[]): Promise<number> {
         return 0;
       }
       default: {
-        process.stderr.write(`Unknown command: ${sanitizeTerminalText(command)}\n\n${HELP_TEXT}`);
+        // A pasted invite link is a secret: never echo it back.
+        const shown = /[#:/]/.test(command) ? "" : `: ${sanitizeTerminalText(command)}`;
+        process.stderr.write(`Unknown command${shown}\n\n${HELP_TEXT}`);
         return 1;
       }
     }

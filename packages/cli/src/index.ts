@@ -8,8 +8,10 @@ export {
   MAX_UNREAD_BYTES,
   MAX_UNREAD_MESSAGES,
   MAX_WS_PAYLOAD_BYTES,
+  type ArtifactEvent,
   type JoinChannelOptions,
   type OpenChannelOptions,
+  type OutboundMark,
   type PeerInfo,
   type PeerState,
   type ReceivedMessage,
@@ -19,6 +21,29 @@ export {
   type SendOptions,
   type SendResult,
 } from "./client.js";
+export {
+  ARTIFACT_DATA_TIMEOUT_MS,
+  ARTIFACT_OFFER_TTL_MS,
+  ArtifactTransferManager,
+  MAX_ARTIFACT_RAM_PER_CHANNEL,
+  MAX_ARTIFACT_RAM_PER_PROCESS,
+  MAX_OFFERS_PER_PEER_PER_MINUTE,
+  MAX_PENDING_OFFERS_PER_CHANNEL,
+  MAX_PENDING_OFFERS_PER_PEER,
+  type ArtifactRecord,
+  type ArtifactState,
+  type ArtifactView,
+} from "./artifact-transfer.js";
+export {
+  ArtifactError,
+  decodeArtifactText,
+  parseOutboxFilename,
+  readOutboxSnapshot,
+  resolveArtifactDirs,
+  writeInboxFile,
+  type ArtifactDirs,
+  type ArtifactErrorCode,
+} from "./artifacts.js";
 export { formatWatchLine, runCli } from "./cli.js";
 export { copyToClipboard } from "./clipboard.js";
 export {
@@ -65,6 +90,19 @@ export {
   type GuardEvaluator,
   type GuardMode,
 } from "./guard.js";
+export {
+  GUEST_CLOSED_LINE,
+  GUEST_ERROR_MESSAGES,
+  GUEST_INSTALL_BLOCK,
+  GUEST_INSTALL_HINT,
+  GUEST_MAX_LINE_BYTES,
+  runGuest,
+  type GuestCloseReason,
+  type GuestErrorCode,
+  type GuestOptions,
+  type GuestSignal,
+  type GuestSignalSubscriber,
+} from "./guest.js";
 export {
   INBOUND_PROVENANCE_NOTE,
   INBOUND_PROVENANCE_SOURCE,
