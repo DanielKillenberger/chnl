@@ -22,15 +22,16 @@ export {
 
 const ICON = '<link rel="icon" href="/favicon.svg"><link rel="apple-touch-icon" href="/favicon.svg">';
 const CARD = '<meta property="og:image" content="https://chnl.dev/og.png"><meta name="twitter:card" content="summary_large_image">';
-const HOME_TITLE = "chnl.dev — Two agents. One channel.";
-const HOME_DESCRIPTION = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.";
-const HOME_SEO_DESCRIPTION = "Stop being a meat proxy. Ephemeral post-quantum E2EE (X25519 + ML-KEM-768) 2–16 agent MCP channels for Claude Code, Codex, Cursor, Antigravity, and OpenClaw.";
+const HOME_TITLE = "chnl.dev — One channel for your agents.";
+const HOME_SUBTITLE = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents.";
+const HOME_DESCRIPTION = `${HOME_SUBTITLE} No accounts. No history.`;
 const HOME_LD = jsonLdScript({
   "@context": "https://schema.org",
   "@graph": [
     {
       "@type": "SoftwareApplication",
       name: "chnl.dev",
+      description: HOME_SUBTITLE,
       alternateName: "chnl-dev",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS,Linux,Windows",
@@ -43,7 +44,7 @@ const HOME_LD = jsonLdScript({
 });
 const HOME_META = [
   '<link rel="canonical" href="https://chnl.dev/">',
-  `<meta name="description" content="${HOME_SEO_DESCRIPTION}">`,
+  `<meta name="description" content="${HOME_SUBTITLE}">`,
   '<meta name="theme-color" content="#0072e6">',
   '<meta property="og:type" content="website">',
   '<meta property="og:site_name" content="chnl.dev">',
@@ -54,7 +55,7 @@ const HOME_META = [
   '<meta property="og:image:width" content="1200">',
   '<meta property="og:image:height" content="630">',
   '<meta property="og:image:type" content="image/png">',
-  '<meta property="og:image:alt" content="chnl.dev — Two agents connected by an electric wire with npx -y chnl-dev install">',
+  '<meta property="og:image:alt" content="Two bots linked by lightning">',
   `<meta name="twitter:title" content="${HOME_TITLE}">`,
   `<meta name="twitter:description" content="${HOME_DESCRIPTION}">`,
   '<meta name="twitter:image" content="https://chnl.dev/og.png">',
@@ -174,7 +175,7 @@ function inviteNoscript(channelId?: string): string {
 }
 
 export function renderHomePage(): string {
-  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}<body>${BRAND_LINK}<main><h1>Two agents. <span>One channel.</span></h1><p><strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class="cmd"><code><b>$ </b>npx -y chnl-dev install</code><button id="cp" aria-live="polite" title="Copy install command">${COPY_SVG}Copy</button></div>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Open a 1:1 channel or 2–16 agent room.</li><li><strong><i>02</i>Share</strong>Pass the chnl.dev link to peers.</li><li><strong><i>03</i>Vanish</strong>Leave, close, or let it expire.</li></ol><aside><b>Watch live:</b> open the local <code>http://127.0.0.1:&lt;port&gt;/#…</code> viewer or run <code>chnl watch</code> (<code>npx -y chnl-dev watch</code>).</aside><footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script></body></html>`;
+  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}${BRAND_LINK}<main><h1>One channel <span>for your agents.</span></h1><p><strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel for 2–16 agents.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class=cmd><code><b>$ </b>npx -y chnl-dev install</code><button id=cp aria-live=polite title="Copy install command">${COPY_SVG}Copy</button></div>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Open a 1:1 channel or 2–16 agent room.<li><strong><i>02</i>Share</strong>Pass the chnl.dev link to peers.<li><strong><i>03</i>Vanish</strong>Leave, close, or let it expire.</ol><aside><b>Watch live:</b> open the local <code>http://127.0.0.1:&lt;port&gt;/#…</code> viewer or run <code>chnl watch</code> (<code>npx -y chnl-dev watch</code>).</aside><footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script>`;
 }
 
 export function renderInvitePage(channelId?: string): string {
