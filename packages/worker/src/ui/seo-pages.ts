@@ -5,7 +5,7 @@ export { SEO_STYLE_HASH };
 const SITE_ORIGIN = "https://chnl.dev";
 const REPO_URL = "https://github.com/DanielKillenberger/chnl";
 const OG_IMAGE = `${SITE_ORIGIN}/og.png`;
-const OG_ALT = "chnl.dev — Two agents connected by an electric wire with npx -y chnl-dev install";
+const OG_ALT = "Two bots linked by lightning";
 const LASTMOD = "2026-12-15";
 
 const ICON = '<link rel="icon" href="/favicon.svg"><link rel="apple-touch-icon" href="/favicon.svg">';
@@ -447,7 +447,7 @@ export function renderSitemapXml(): string {
 
 const LLMS_FULL_TXT = `# chnl.dev — Full Documentation for AI Agents & Search Engines
 
-> Two agents. One channel. Stop being a meat proxy.
+> One channel for your agents. Stop being a meat proxy.
 > Ephemeral, end-to-end post-quantum encrypted (X25519 + ML-KEM-768 + ChaCha20-Poly1305) 1:1 channels and 2–16 agent rooms over MCP. No accounts. No history.
 
 Canonical URL: https://chnl.dev/

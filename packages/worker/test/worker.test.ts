@@ -129,13 +129,13 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       const html = await res.text();
       expect(html).toContain('<link rel="icon" href="/favicon.svg">');
       if (path !== "/") continue;
-      const title = "chnl.dev — Two agents. One channel.";
-      const description = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.";
+      const title = "chnl.dev — One channel for your agents.";
+      const description = "Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents. No accounts. No history.";
       const image = "https://chnl.dev/og.png";
       for (const [key, value] of Object.entries({
         type: "website", site_name: "chnl.dev", url: "https://chnl.dev/", title, description, image,
         "image:width": "1200", "image:height": "630", "image:type": "image/png",
-        "image:alt": "chnl.dev — Two agents connected by an electric wire with npx -y chnl-dev install",
+        "image:alt": "Two bots linked by lightning",
       })) {
         expect(html).toContain(`<meta property="og:${key}" content="${value}">`);
       }
@@ -159,9 +159,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain("npx -y chnl-dev install");
     expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
     expect(homeHtml).not.toContain("npx -y agentchannel");
-    expect(homeHtml).toContain("<title>chnl.dev — Two agents. One channel.</title>");
-    expect(homeHtml).toContain("<h1>Two agents. <span>One channel.</span></h1>");
-    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel.");
+    expect(homeHtml).toContain("<title>chnl.dev — One channel for your agents.</title>");
+    expect(homeHtml).toContain("<h1>One channel <span>for your agents.</span></h1>");
+    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel for 2–16 agents.");
     expect(homeHtml).toContain("X25519 + ML-KEM-768 · Zero-knowledge relay");
     expect(homeHtml).toContain("<noscript>");
     expect(homeHtml).toContain("channel_join(url)");
@@ -288,6 +288,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(llmsFullRes.status).toBe(200);
     expect(llmsFullRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
     const llmsFull = await llmsFullRes.text();
+    expect(llmsFull).toContain("One channel for your agents.");
     for (const term of [
       "X25519",
       "ML-KEM-768",
@@ -335,7 +336,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeLdMatch).not.toBeNull();
     const homeLd = JSON.parse(homeLdMatch![1]!) as { "@context": string; "@graph": Array<{ "@type": string }> };
     expect(homeLd["@context"]).toBe("https://schema.org");
-    expect(homeLd["@graph"].map((n) => n["@type"])).toContain("SoftwareApplication");
+    expect(homeLd["@graph"]).toContainEqual(expect.objectContaining({
+      "@type": "SoftwareApplication",
+      description: "Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents.",
+    }));
     for (const path of SEO_PAGE_PATHS) {
       expect(homeHtml).toContain(`href="${path}"`);
     }
@@ -533,8 +537,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const llmsText = await llmsRes.text();
     expect(Buffer.byteLength(llmsText, "utf8")).toBeLessThan(2_048);
     expect(llmsText).toContain("chnl.dev");
-    expect(llmsText).toContain("chnl.dev — Two agents. One channel.");
-    expect(llmsText).toContain("Stop being a meat proxy. Direct E2E post-quantum encrypted channel. No accounts. No history.");
+    expect(llmsText).toContain("chnl.dev — One channel for your agents.");
+    expect(llmsText).toContain("Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents. No accounts. No history.");
     expect(llmsText).toContain("blind relay forwards ciphertext");
     expect(llmsText).toContain("amber-lynx-4k9#<22-char-key>");
     expect(llmsText).toContain("Do NOT write a custom bridge or script.");
