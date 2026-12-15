@@ -162,6 +162,14 @@ function maskIfSecret(text: string): string {
   return scan.detected ? scan.redacted_preview : text;
 }
 
+function maskPeerInfo<T extends { readonly peer_id: string; readonly name?: string }>(info: T): T {
+  return info.name !== undefined ? { ...info, name: maskIfSecret(info.name) } : info;
+}
+
+function maskPeers(peers: readonly PeerInfo[]): PeerInfo[] {
+  return peers.map(maskPeerInfo);
+}
+
 function formatSafeMcpError(errOrMessage: unknown, maxChars = 200): string {
   const raw =
     errOrMessage instanceof Error
@@ -841,6 +849,8 @@ export class AgentChannelMcpRuntime {
 
       const sanitizedMsg: SanitizedReceivedMessage = {
         ...rawMsg,
+        ...(rawMsg.from ? { from: maskPeerInfo(rawMsg.from) } : {}),
+        ...(rawMsg.to ? { to: maskPeerInfo(rawMsg.to) } : {}),
         text: decision.text,
         ...(decision.sanitized_hidden_chars && decision.sanitized_hidden_chars > 0
           ? { sanitized_hidden_chars: decision.sanitized_hidden_chars }
@@ -1273,7 +1283,7 @@ export class AgentChannelMcpRuntime {
         guardState.pendingRosterEvents.push({
           type: "peer_joined",
           peer_id: ev.peer_id,
-          ...(ev.name ? { name: ev.name } : {}),
+          ...(safeName ? { name: safeName } : {}),
           at: ev.at,
         });
         this.wakeGuardWaiters(guardState);
@@ -1331,7 +1341,7 @@ export class AgentChannelMcpRuntime {
         guardState.pendingRosterEvents.push({
           type: "peer_left",
           peer_id: ev.peer_id,
-          ...(ev.name ? { name: ev.name } : {}),
+          ...(safeName ? { name: safeName } : {}),
           at: ev.at,
         });
         this.wakeGuardWaiters(guardState);
@@ -1836,7 +1846,7 @@ export class AgentChannelMcpRuntime {
             peer_id: peer.peerId,
             max_peers: peer.maxPeers,
             ...(peer.name ? { name: peer.name } : {}),
-            ...(peer.maxPeers > 2 ? { peers: peer.peers } : {}),
+            ...(peer.maxPeers > 2 ? { peers: maskPeers(peer.peers) } : {}),
             mode: peer.mode,
             guard: effectiveGuard,
             transport: peer.transport,
@@ -2113,11 +2123,11 @@ export class AgentChannelMcpRuntime {
               peer_id: peer.peerId,
               max_peers: peer.maxPeers,
               ...(peer.name ? { name: peer.name } : {}),
-              peers: peer.peers,
+              peers: maskPeers(peer.peers),
               mode: peer.mode,
               guard: effectiveGuard,
               transport: peer.transport,
-              purpose: peer.purpose ?? null,
+              purpose: peer.purpose ? maskIfSecret(peer.purpose) : null,
               fingerprint: peer.fingerprint ?? null,
               fingerprint_hex: peer.sasHex ?? null,
               expires_at: peer.expiresAt,
@@ -2165,11 +2175,11 @@ export class AgentChannelMcpRuntime {
             peer_id: peer.peerId,
             max_peers: peer.maxPeers,
             ...(peer.name ? { name: peer.name } : {}),
-            peers: peer.peers,
+            peers: maskPeers(peer.peers),
             mode: peer.mode,
             guard: effectiveGuard,
             transport: peer.transport,
-            purpose: peer.purpose ?? null,
+            purpose: peer.purpose ? maskIfSecret(peer.purpose) : null,
             fingerprint: peer.fingerprint ?? null,
             fingerprint_hex: peer.sasHex ?? null,
             expires_at: peer.expiresAt,
@@ -2425,7 +2435,7 @@ export class AgentChannelMcpRuntime {
             status: result.status,
             delivered: result.delivered,
             transport: result.transport,
-            ...(result.to ? { to: result.to } : {}),
+            ...(result.to ? { to: maskPeerInfo(result.to) } : {}),
             ...(result.recipient_count !== undefined ? { recipient_count: result.recipient_count } : {}),
             ...(result.queued_count !== undefined ? { queued_count: result.queued_count } : {}),
             ...(wasRedacted ? { redacted: true } : {}),
@@ -2486,7 +2496,7 @@ export class AgentChannelMcpRuntime {
           mode: peer.mode,
           guard: guardState.mode,
           transport: peer.transport,
-          ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
+          ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: maskPeers(peer.peers) } : {}),
           ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
           ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
           ...(peer.closeReason ? { closed_reason: maskIfSecret(peer.closeReason) } : {}),
