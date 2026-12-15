@@ -38,7 +38,15 @@ import {
   resolveRelayUrl,
   type TransportKind,
 } from "./config.js";
-import { type DlpFinding, redactSecrets, scanSecrets } from "./dlp.js";
+import {
+  type DlpFinding,
+  maskIfSecret,
+  maskPeerInfo,
+  maskPeers,
+  REDACTED_PLACEHOLDER_RE,
+  redactSecrets,
+  scanSecrets,
+} from "./dlp.js";
 import {
   DEFAULT_APPROVAL_TIMEOUT_MS,
   defaultGuardEvaluator,
@@ -157,19 +165,6 @@ function formatFindingSummary(findings: readonly DlpFinding[]): string {
   return findings.map((f) => `${f.label} (${f.masked_preview})`).join(", ");
 }
 
-function maskIfSecret(text: string): string {
-  const scan = scanSecrets(text);
-  return scan.detected ? scan.redacted_preview : text;
-}
-
-function maskPeerInfo<T extends { readonly peer_id: string; readonly name?: string }>(info: T): T {
-  return info.name !== undefined ? { ...info, name: maskIfSecret(info.name) } : info;
-}
-
-function maskPeers(peers: readonly PeerInfo[]): PeerInfo[] {
-  return peers.map(maskPeerInfo);
-}
-
 function formatSafeMcpError(errOrMessage: unknown, maxChars = 200): string {
   const raw =
     errOrMessage instanceof Error
@@ -197,6 +192,11 @@ function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { err
   const target = rawTo.trim();
   if (!target) {
     return { error: "Target recipient `to` must not be empty" };
+  }
+  if (REDACTED_PLACEHOLDER_RE.test(target)) {
+    return {
+      error: "Cannot route directed message by a redacted display name. Specify the target peer_id instead.",
+    };
   }
   const peers = peer.peers;
   // Reserve valid peer-ID syntax (`p1`, `p2`, ...) exclusively for ID lookup so a departed

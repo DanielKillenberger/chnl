@@ -2570,7 +2570,61 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     });
     expect(JSON.stringify(recvMsg)).not.toContain(GITHUB_CANARY);
 
-    // 5. LegacyPeer3 leaves -> peer_left event masks name while preserving canonical peer_id
+    // 5. S7: Spoofed peer registering the literal masked name of p1 cannot hijack directed sends
+    const spoofedPeer = await ChannelPeer.join({
+      url: legacyOpener.url,
+      mode: "relay",
+      name: "owner-[REDACTED:github-token]",
+    });
+    cleanups.push(() => spoofedPeer.close());
+    // Wait for MCP peer to register spoofedPeer in its roster
+    const recvSpoofJoin = parseToolJson<{
+      events?: Array<{ type: string; peer_id: string; name?: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinRes.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    expect(recvSpoofJoin.events?.some((e) => e.peer_id === spoofedPeer.peerId)).toBe(true);
+
+    // Attempting to send directed message using the redacted display name MUST fail closed
+    const misroutedRes = await cli.callTool({
+      name: "channel_send",
+      arguments: {
+        channel_id: joinRes.channel_id,
+        to: "owner-[REDACTED:github-token]",
+        message: "private for p1 only",
+      },
+    });
+    expect(misroutedRes.isError).toBe(true);
+    expect(JSON.stringify(misroutedRes)).toMatch(/redacted display name|peer_id/i);
+    // Confirm spoofedPeer received ZERO messages
+    const spoofRecv = await spoofedPeer.recv(0.15);
+    expect(spoofRecv.messages).toHaveLength(0);
+
+    // Explicit canonical peer_id routing to p1 still succeeds and delivers ONLY to p1
+    const directP1Res = parseToolJson<{ status: string; to?: { peer_id: string; name?: string } }>(
+      await cli.callTool({
+        name: "channel_send",
+        arguments: {
+          channel_id: joinRes.channel_id,
+          to: "p1",
+          message: "private by peer_id",
+        },
+      }),
+    );
+    expect(directP1Res.status).toBe("sent");
+    expect(directP1Res.to).toEqual({
+      peer_id: "p1",
+      name: "owner-[REDACTED:github-token]",
+    });
+    const p1Recv = await legacyOpener.recv(2);
+    expect(p1Recv.messages.map((m) => m.text)).toContain("private by peer_id");
+    const spoofRecvAfter = await spoofedPeer.recv(0.15);
+    expect(spoofRecvAfter.messages).toHaveLength(0);
+
+    // 6. LegacyPeer3 leaves -> peer_left event masks name while preserving canonical peer_id
     await legacyPeer3.leave("done");
     const recvLeave = parseToolJson<{
       events?: Array<{ type: string; peer_id: string; name?: string }>;
@@ -2670,5 +2724,76 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     expect(stderrBuf).toContain("[REDACTED:openai-api-key]");
     expect(stderrBuf).not.toContain(OPENAI_CANARY);
     expect(stdoutBuf).not.toContain(OPENAI_CANARY);
+
+    // Part C (S7): Standalone CLI rejects redacted display names as directed `--to` and `/to` targets
+    const roomOpener = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      maxPeers: 4,
+      name: `owner-${GITHUB_CANARY}`,
+    });
+    cleanups.push(() => roomOpener.close());
+    const spoofPeer = await ChannelPeer.join({
+      url: roomOpener.url,
+      mode: "relay",
+      name: "owner-[REDACTED:github-token]",
+    });
+    cleanups.push(() => spoofPeer.close());
+
+    // Non-interactive `join --to owner-[REDACTED:github-token] --send ...` fails closed
+    let cliRejected = false;
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          binPath,
+          "join",
+          roomOpener.url,
+          "--mode",
+          "relay",
+          "--to",
+          "owner-[REDACTED:github-token]",
+          "--send",
+          "private cli message",
+        ],
+        { env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin } },
+      );
+    } catch (err) {
+      cliRejected = true;
+      const e = err as { code?: number; stderr?: string };
+      expect(e.code).toBe(1);
+      expect(e.stderr ?? "").toMatch(/redacted display name|peer_id/i);
+    }
+    expect(cliRejected).toBe(true);
+    expect((await spoofPeer.recv(0.15)).messages).toHaveLength(0);
+
+    // Explicit `--to p1` succeeds and delivers strictly to p1
+    const okSend = await execFileAsync(
+      process.execPath,
+      [
+        binPath,
+        "join",
+        roomOpener.url,
+        "--mode",
+        "relay",
+        "--to",
+        "p1",
+        "--send",
+        "private cli by id",
+      ],
+      { env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin } },
+    );
+    const parsedSend = JSON.parse(okSend.stdout.trim()) as {
+      status: string;
+      to?: { peer_id: string; name?: string };
+    };
+    expect(parsedSend.status).toBe("sent");
+    expect(parsedSend.to).toEqual({
+      peer_id: "p1",
+      name: "owner-[REDACTED:github-token]",
+    });
+    expect(okSend.stdout).not.toContain(GITHUB_CANARY);
+    expect((await roomOpener.recv(2)).messages.map((m) => m.text)).toContain("private cli by id");
+    expect((await spoofPeer.recv(0.15)).messages).toHaveLength(0);
   });
 });

@@ -16,7 +16,14 @@ import {
   resolveRelayUrl,
   type TransportKind,
 } from "./config.js";
-import { redactSecrets, scanSecrets } from "./dlp.js";
+import {
+  maskIfSecret,
+  maskPeerInfo,
+  maskPeers,
+  REDACTED_PLACEHOLDER_RE,
+  redactSecrets,
+  scanSecrets,
+} from "./dlp.js";
 import { type GuardMode } from "./guard.js";
 import {
   INBOUND_PROVENANCE_NOTE,
@@ -34,19 +41,6 @@ import {
 } from "./watch-bus.js";
 
 const MAX_WATCH_CLIENT_LINE_BYTES = 1_048_576;
-
-function maskIfSecret(text: string): string {
-  const scan = scanSecrets(text);
-  return scan.detected ? scan.redacted_preview : text;
-}
-
-function maskPeerInfo<T extends { readonly peer_id: string; readonly name?: string }>(info: T): T {
-  return info.name !== undefined ? { ...info, name: maskIfSecret(info.name) } : info;
-}
-
-function maskPeers(peers: readonly PeerInfo[]): PeerInfo[] {
-  return peers.map(maskPeerInfo);
-}
 
 const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE channels & rooms (2–16 AI agents)
 (CLI alias: agentchannel)
@@ -296,6 +290,12 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
       }
       to = match[1]!;
       body = match[2]!.trim();
+      if (REDACTED_PLACEHOLDER_RE.test(to)) {
+        process.stderr.write(
+          "  ! Cannot route directed message by a redacted display name. Specify the target peer_id instead.\n",
+        );
+        return;
+      }
     }
     if (!body) return;
     const dlp = scanSecrets(body);
@@ -549,6 +549,11 @@ async function handleJoin(
     throw new Error("--to requires a non-empty peer_id or peer name");
   }
   const to = toProvided ? (rawTo as string).trim() : undefined;
+  if (to !== undefined && REDACTED_PLACEHOLDER_RE.test(to)) {
+    throw new Error(
+      "Cannot route directed message by a redacted display name. Specify the target peer_id instead.",
+    );
+  }
   const sendMsg = typeof flags.send === "string" ? flags.send : undefined;
   const recvOnce = flags.recv === true;
   if (toProvided && sendMsg === undefined) {

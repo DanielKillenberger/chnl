@@ -1198,3 +1198,24 @@ export function redactSecrets(text: string): { text: string; findings: readonly 
     findings: result.findings,
   };
 }
+
+/** Matches deterministic `[REDACTED:<rule-id>]` placeholders produced by `applyRedactions`. */
+export const REDACTED_PLACEHOLDER_RE = /\[REDACTED:[^\]]+\]/;
+
+/** Mask detected secrets in metadata/telemetry text without altering clean text. */
+export function maskIfSecret(text: string): string {
+  const scan = scanSecrets(text);
+  return scan.detected ? scan.redacted_preview : text;
+}
+
+/** Mask detected secrets in a peer descriptor's display name while preserving `peer_id` and other fields. */
+export function maskPeerInfo<T extends { readonly peer_id: string; readonly name?: string }>(info: T): T {
+  return info.name !== undefined ? { ...info, name: maskIfSecret(info.name) } : info;
+}
+
+/** Mask detected secrets across a list of peer descriptors. */
+export function maskPeers<T extends { readonly peer_id: string; readonly name?: string }>(
+  peers: readonly T[],
+): T[] {
+  return peers.map(maskPeerInfo);
+}
