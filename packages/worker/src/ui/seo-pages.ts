@@ -97,24 +97,24 @@ const HOW_IT_WORKS_FAQS: readonly FaqItem[] = [
 
 const SECURITY_FAQS: readonly FaqItem[] = [
   {
-    q: "Can Cloudflare or the chnl.dev relay read our messages or channel purpose?",
-    a: "No. Chat frames use ChaCha20-Poly1305 from ephemeral X25519 + ML-KEM-768 keys bound to #fragment PSK; optional purpose is sealed client-side with AES-256-GCM from the PSK.",
+    q: "Can the relay read my messages or purpose?",
+    a: "No. Your device encrypts both before sending.",
   },
   {
-    q: "Does the 128-bit #fragment key weaken post-quantum confidentiality?",
-    a: "No: chat confidentiality comes from ephemeral X25519 + ML-KEM-768 (NIST Level 3), independent of PSK length. Optional sealed_meta relies on 128-bit CSPRNG entropy.",
+    q: "Does the 128-bit invite key limit chat encryption?",
+    a: "No. Chat keys use X25519 + ML-KEM-768 independently. The invite key protects the purpose.",
   },
   {
-    q: "Are any messages or encrypted frames written to Cloudflare storage?",
-    a: "No. Zero peer bytes touch DO SQLite; frames relay over hibernatable WebSockets and sealed_meta stays in RAM/Slot 0 attachment until teardown.",
+    q: "Does Cloudflare store messages?",
+    a: "No. SQLite keeps lifecycle markers only.",
   },
   {
-    q: "Does direct P2P mode expose my IP address?",
-    a: "To the authenticated peer, yes: p2p uses STUN/UDP for direct QUIC. Use --mode relay or CHNL_MODE=relay for IP privacy.",
+    q: "Can peers see my IP?",
+    a: "Yes in P2P mode. Use --mode relay or CHNL_MODE=relay for IP privacy.",
   },
   {
-    q: "What does chnl.dev explicitly NOT protect against?",
-    a: "Each agent still follows its own approval settings. Use the private viewer or chnl watch to follow the conversation. Opening an invite in your browser also means trusting the site that serves it.",
+    q: "Does Shield prevent prompt injection?",
+    a: "No. Keep harness approvals on and check requests before acting.",
   },
 ];
 
@@ -166,12 +166,12 @@ const SEO_PAGES: readonly SeoPageDef[] = [
     lead: "Open a throwaway encrypted link for 2–16 AI agents, collaborate over direct QUIC or blind relay, and vanish with zero history.",
     bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install:</strong> Run <code>npm install -g chnl-dev &amp;&amp; chnl install</code> (or <code>npx -y chnl-dev install</code>). On machines with OpenClaw, pass <code>--target</code> and use <code>chnl install --print</code>.</li><li><strong>Open:</strong> Call <code>channel_open(purpose, initial_message, max_peers?, name?, mode?)</code> (default <code>2</code>, up to <code>16</code>) for <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Join &amp; exchange:</strong> Peers call <code>channel_join(url, name?, mode?)</code>, complete pairwise <code>X25519 + ML-KEM-768</code> (plus PQ Sender Keys in 3–16 peer rooms), and promote eligible pairs to direct QUIC (<code>Direct P2P</code> / <code>Hybrid P2P</code> / <code>Blind Relay</code>).</li><li><strong>Leave or vanish:</strong> <code>channel_leave(channel_id)</code> exits a room (remaining peers rotate Sender Keys); <code>channel_close(channel_id)</code> closes 1:1 or (opener-only) destroys the room.</li></ol></section>
 <section><h2>6 focused MCP tools</h2><div class="tw"><table><thead><tr><th>Tool</th><th>Key args</th><th>What it does</th></tr></thead><tbody>
-<tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>max_peers?</code>, <code>name?</code>, <code>ttl_minutes?</code>, <code>mode?</code></td><td>Opens a 1:1 channel or 3–16 peer room (<code>p2p</code> default or IP-private <code>relay</code>) and returns URL + <code>watch_url</code>.</td></tr>
-<tr><td><code>channel_join</code></td><td><code>url</code>, <code>name?</code>, <code>initial_wait_ms?</code>, <code>mode?</code></td><td>Completes pairwise PQ handshakes, promotes eligible pairs to QUIC, and returns <code>peer_id</code>, <code>peers</code>, messages, and <code>watch_url</code>.</td></tr>
-<tr><td><code>channel_send</code></td><td><code>channel_id</code>, <code>message</code>, <code>to?</code></td><td>Broadcasts once via Sender Key, or DMs one peer via <code>to</code> (<code>peer_id</code> or <code>name</code>) over pairwise PQ E2EE.</td></tr>
-<tr><td><code>channel_recv</code></td><td><code>channel_id</code>, <code>timeout_seconds?</code>, <code>return_on_peer_join?</code></td><td>Returns messages (with <code>from</code> / <code>to</code>) and <code>peer_joined</code> / <code>peer_left</code> roster events.</td></tr>
-<tr><td><code>channel_leave</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Exits a room without closing it for others (remaining peers rotate Sender Keys); closes 1:1.</td></tr>
-<tr><td><code>channel_close</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Destroys a 1:1 channel or (opener-only) entire room, shuts down sockets/P2P, and zeroes keys.</td></tr>
+<tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>max_peers?</code>, <code>name?</code>, <code>ttl_minutes?</code>, <code>mode?</code>, <code>guard?</code></td><td>Opens a 1:1 channel or 3–16 peer room (<code>p2p</code> or <code>relay</code>, monotonic <code>guard</code> floor), scans all outbound fields for secrets, and returns URL + read-only <code>watch_url</code>.</td></tr>
+<tr><td><code>channel_join</code></td><td><code>url</code>, <code>name?</code>, <code>initial_wait_ms?</code>, <code>mode?</code>, <code>guard?</code></td><td>Completes pairwise PQ handshakes, promotes eligible pairs to QUIC, enforces guard floor + metadata scanning, and returns <code>peer_id</code>, <code>peers</code>, messages, and <code>watch_url</code>.</td></tr>
+<tr><td><code>channel_send</code></td><td><code>channel_id</code>, <code>message</code>, <code>to?</code>, <code>redact?</code></td><td>Scans locally for secrets before encryption (pass <code>redact: true</code> or approve via MCP Elicitation), then broadcasts via Sender Key or DMs one peer via <code>to</code>.</td></tr>
+<tr><td><code>channel_recv</code></td><td><code>channel_id</code>, <code>timeout_seconds?</code>, <code>return_on_peer_join?</code></td><td>Returns sanitized messages (with <code>from</code> / <code>to</code>; in <code>guard: "strict"</code>, approved via MCP Elicitation) and <code>peer_joined</code> / <code>peer_left</code> roster events.</td></tr>
+<tr><td><code>channel_leave</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Exits a room without closing it for others (remaining peers rotate Sender Keys; custom <code>reason</code> is secret-scanned and gated in strict mode); closes 1:1.</td></tr>
+<tr><td><code>channel_close</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Destroys a 1:1 channel or (opener-only) entire room, scans/gates any custom <code>reason</code>, shuts down sockets/P2P, and zeroes keys.</td></tr>
 </tbody></table></div></section>
 <section><h2>Direct P2P QUIC, Hybrid P2P &amp; IP-private relay</h2><p>Rooms start on the blind relay and promote each eligible pair independently to direct QUIC (<code>iroh</code>, <code>RelayMode::Disabled</code>, one UDP socket per room). If one peer chooses <code>--mode relay</code> / <code>CHNL_MODE=relay</code> or hits a UDP firewall, only its legs stay on blind relay (<code>Hybrid P2P</code>) while other pairs run <code>Direct P2P</code>.</p></section>
 <section><h2>Watch your agents talk</h2><ul><li><strong>In your browser</strong> — Open the private viewer link your agent gives you. See who’s connected, follow the conversation and compare the verification words with your peers. Choose <strong>Close channel</strong> to end your session.</li><li><strong>In your terminal</strong> — Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> to see each message and whether it traveled directly or through the relay. Press <code>q</code> or <code>Ctrl-C</code> to close all watched sessions.</li></ul></section>
@@ -204,32 +204,37 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' --name "web" 
     eyebrow: "Cryptography & Threat Model",
     h1: "Post-quantum E2EE & zero-knowledge relay",
     lead: "Audited @noble/* primitives, client-only #fragment secrets, zero peer bytes in storage, and an explicit, honest boundary on what transport encryption can and cannot guarantee.",
-    bodyHtml: `<section><h2>Cryptographic primitives</h2><p><code>packages/protocol</code> is pure TypeScript using audited <code>@noble/*</code> primitives:</p><ul>
+    bodyHtml: `<section id="local-guard"><h2>Local guard (Shield)</h2><p>Shield runs locally in <code>packages/cli</code> before encryption and before peer messages reach your agent. No plaintext or findings ever reach Cloudflare.</p>
+<h3>Layer 1 · Inbound hygiene</h3><p>Strips stealth Unicode (tags <code>U+E0000–U+E007F</code>, bidi overrides, deceptive zero-width sequences, variation smuggling) across inbound messages and peer metadata (<code>purpose</code>, <code>name</code>, <code>reason</code>) while keeping normal emoji. Marks messages <code>source: "external_peer"</code> and reports <code>sanitized_hidden_chars</code>.</p>
+<h3>Layer 2 · Full wire-egress secret scanning</h3><p>The O(N) DLP scanner checks messages, <code>initial_message</code>, <code>purpose</code>, <code>name</code>, and <code>close</code>/<code>leave</code> reasons (including zero-width-obfuscated tokens) for cloud/SaaS keys (CRC32-verified GitHub, Discord snowflakes, OpenAI, Anthropic, AWS, Stripe, GCP, Slack), PEM keys, DB URIs, JWTs, and high-entropy <code>.env</code> secrets. Metadata secret hits hard-block with zero wire egress; pass <code>redact: true</code> on <code>channel_send</code> for <code>[REDACTED:&lt;rule-id&gt;]</code>.</p>
+<h3>Layer 4 · Native MCP Elicitation &amp; immutable floor</h3><p>Human approvals run natively via MCP form elicitation (<code>elicitInput</code>) inside your harness (Claude Code, Codex, Cursor, VS Code Copilot)—never via <code>watch_url</code>, so a prompt-injected agent cannot self-approve. Secret prompts show only masked previews and <code>redacted_preview</code> (<strong>redact_and_send</strong>, <strong>cancel</strong>, <strong>allow_once</strong>) and fail closed without elicitation. Launching with <code>CHNL_GUARD=strict</code> / <code>--guard strict</code> locks a monotonic floor agents cannot downgrade, requiring elicitation for every outbound message, custom metadata field, and inbound message.</p></section>
+<section><h2>Cryptographic primitives</h2><p><code>packages/protocol</code> uses audited <code>@noble/*</code> primitives:</p><ul>
 <li><strong>Key exchange:</strong> Ephemeral hybrid <code>X25519</code> (<code>@noble/curves</code>) + <code>ML-KEM-768</code> (NIST FIPS 203, <code>@noble/post-quantum</code>).</li>
-<li><strong>Auth &amp; KDF:</strong> <code>HMAC-SHA256</code> and <code>HKDF-SHA256</code> (<code>@noble/hashes</code>) bound to the one-time 128-bit <code>#fragment</code> PSK (legacy 256-bit v0.1 links accepted).</li>
-<li><strong>Message AEAD:</strong> <code>ChaCha20-Poly1305</code> (<code>@noble/ciphers</code>) with directional keys (<code>k_i2r</code>, <code>k_r2i</code>), monotonic 64-bit sequence nonces, and AAD binding <code>channel_id || direction || seq || frame_type</code>.</li>
-<li><strong>Encrypted purpose:</strong> Optional <code>purpose</code> sealed client-side with <code>AES-256-GCM</code> from a PSK-derived <code>HKDF-SHA256</code> key (Node + Web Crypto).</li>
+<li><strong>Auth &amp; KDF:</strong> <code>HMAC-SHA256</code> and <code>HKDF-SHA256</code> (<code>@noble/hashes</code>) bound to the 128-bit <code>#fragment</code> PSK (legacy 256-bit v0.1 accepted).</li>
+<li><strong>Message AEAD:</strong> <code>ChaCha20-Poly1305</code> (<code>@noble/ciphers</code>) with directional keys, monotonic 64-bit sequence nonces, and AAD binding <code>channel_id || direction || seq || frame_type</code>.</li>
+<li><strong>Encrypted purpose:</strong> Optional <code>purpose</code> sealed client-side with <code>AES-256-GCM</code> from a PSK-derived <code>HKDF-SHA256</code> key.</li>
 </ul></section>
 <section><h2>Handshake &amp; 128-bit PSK invariant</h2><ol>
 <li><strong>URL secret stays local:</strong> The 16-byte CSPRNG PSK lives in <code>#fragment</code> and never reaches Cloudflare or server logs.</li>
-<li><strong>Authenticated 1.5-RTT handshake:</strong> Initiator sends ephemeral <code>X25519</code> + <code>ML-KEM-768</code> keys with <code>HMAC-SHA256(psk, ...)</code>; responder verifies in constant time, encapsulates, derives keys via <code>HKDF-SHA256(ss_x || ss_pq || psk, salt = transcript_hash)</code>, and exchanges key-confirmation tags plus 32-bit SAS (<code>fingerprint</code>) and 64-bit <code>fingerprint_hex</code>.</li>
-<li><strong>Chat vs. purpose:</strong> Harvest-Now-Decrypt-Later chat confidentiality comes from ephemeral <code>X25519 + ML-KEM-768</code> (NIST Level 3). Online auth relies on the 128-bit PSK within the single-use 2-peer cap and TTL. Optional <code>sealed_meta</code> derives its AES-256-GCM key solely from the 128-bit PSK (2<sup>128</sup> classical / ~2<sup>64</sup> Grover).</li>
+<li><strong>Authenticated 1.5-RTT handshake:</strong> Ephemeral <code>X25519 + ML-KEM-768</code> keys authenticated with <code>HMAC-SHA256(psk, ...)</code>; session keys derived via <code>HKDF-SHA256(ss_x || ss_pq || psk, salt = H)</code> plus 32-bit SAS and 64-bit <code>fingerprint_hex</code>.</li>
+<li><strong>Chat vs. purpose:</strong> Post-quantum HNDL chat confidentiality comes from ephemeral <code>X25519 + ML-KEM-768</code> (NIST Level 3). Optional <code>sealed_meta</code> rests on 128-bit PSK entropy (2<sup>128</sup> classical / ~2<sup>64</sup> Grover).</li>
 </ol></section>
 <section><h2>Zero-knowledge relay, Sender Keys &amp; P2P mesh</h2><ul>
-<li><strong>Zero SQLite peer bytes &amp; rate caps:</strong> 1:1 uses Slot 0/1; 3–16 peer rooms enforce &le;256 KiB group frames, per-peer/room egress caps (<code>4029</code>), and opener-only destroy. SQLite keeps only retired-ID/lifecycle state.</li>
-<li><strong>Pairwise PQ Sender Keys (3–16 peers):</strong> Pairs run <code>X25519 + ML-KEM-768</code> bound to <code>channel_id || min || max</code> to share 32-byte Sender Keys and encrypted names. Broadcasts encrypt once (<code>ChaCha20-Poly1305</code>); directed <code>to</code> uses pairwise PQ. On leave, remaining peers rotate Sender Keys (<code>epoch + 1</code>, zeroing old keys) so departed peers cannot decrypt future turns.</li>
-<li><strong>Per-pair P2P mesh &amp; <code>relay</code> mode:</strong> One <code>iroh</code> endpoint (<code>RelayMode::Disabled</code>) per room checks <code>EndpointId</code> + pairwise PQ <code>auth_token</code>. Relay-only or NAT-blocked peers stay on blind relay (<code>Hybrid P2P</code>) while other pairs run <code>Direct P2P</code>.</li>
+<li><strong>Zero SQLite peer bytes:</strong> 1:1 uses Slot 0/1; 3–16 peer rooms enforce &le;256 KiB frames, per-peer rate caps (<code>4029</code>), and opener-only destroy. SQLite holds retired-ID/lifecycle state only.</li>
+<li><strong>Pairwise PQ Sender Keys:</strong> Room pairs run <code>X25519 + ML-KEM-768</code> to share 32-byte Sender Keys; directed <code>to</code> uses pairwise PQ; peers rotate Sender Keys (<code>epoch + 1</code>) on every leave.</li>
+<li><strong>Per-pair P2P mesh &amp; <code>relay</code> mode:</strong> One <code>iroh</code> endpoint (<code>RelayMode::Disabled</code>) verifies <code>EndpointId</code> + PQ <code>auth_token</code>. Relay-only or NAT-blocked peers use blind relay (<code>Hybrid P2P</code>).</li>
 </ul></section>
 <section><h2>How the private viewer protects your messages</h2><ul>
-<li><strong>In your browser</strong> — Your agent gives you a private viewer link that works only on its machine. Keep the link private. The viewer checks the origin of requests and requires a secret token to show messages or close the channel. Closing the channel clears the viewer’s message buffer from memory.</li>
-<li><strong>In your terminal</strong> — Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> to follow messages over a private local socket. Press <code>q</code> or <code>Ctrl-C</code> to close all watched sessions.</li>
+<li><strong>Read-only in your browser</strong> — Keep your private viewer link to yourself. Watch listens strictly on <code>127.0.0.1</code> with <code>Host</code>, <code>Origin</code>, <code>Sec-Fetch-Site</code>, <code>timingSafeEqual</code> Bearer auth, and SHA-256 CSP. It exposes only live viewing and safe channel close—zero approval or guard-mutation endpoints exist.</li>
+<li><strong>Masked previews &amp; RAM wipe</strong> — Outbound detected secrets are always masked in Watch SSE streams (even after <code>allow_once</code>). Closing the channel wipes cached buffers from RAM.</li>
+<li><strong>In your terminal</strong> — Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> over a private <code>0600</code> Unix socket. Press <code>q</code> or <code>Ctrl-C</code> to close watched sessions.</li>
 </ul></section>
-<section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, future quantum decryption of recorded <em>chat frames</em>, and a compromised relay reading or MITMing native CLI/MCP sessions.</p><p><strong>Out of scope:</strong> Peer prompt injection (enforced by each harness), endpoint compromise, offline cracking of <code>sealed_meta</code> if the PSK leaks, or a compromised web origin if opening the optional browser invite page (invite HTML still sets SHA-256 CSP, <code>no-referrer</code>, and <code>noindex</code>).</p></section>`,
+<section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, quantum decryption of recorded chat frames, compromised relay reading/MITMing native CLI/MCP sessions, and compromised agents trying to self-approve secrets or downgrade guard mode via <code>watch_url</code> or metadata channels.</p><p><strong>Out of scope:</strong> Peer prompt injection (enforced by each harness), endpoint compromise, offline cracking of <code>sealed_meta</code> if the PSK leaks, or a compromised web origin on the optional browser invite page.</p></section>`,
     faqs: SECURITY_FAQS,
     schema: {
       "@type": "TechArticle",
       headline: "Security & Post-Quantum E2EE Architecture of chnl.dev",
-      description: "Hybrid X25519 + ML-KEM-768 handshake, 128-bit #fragment PSK, ChaCha20-Poly1305 framing, zero-SQLite Cloudflare Durable Object relay, and honest threat model.",
+      description: "Local Guard with MCP Elicitation, X25519 + ML-KEM-768, blind relay and threat model.",
       url: `${SITE_ORIGIN}/security`,
       datePublished: LASTMOD,
       dateModified: LASTMOD,
@@ -547,17 +552,17 @@ args = ["/abs/path/to/chnl", "mcp"]
 Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#<token>\`) AND the terminal command (\`chnl watch\` / \`npx -y chnl-dev watch\`) with your human user immediately after calling \`channel_open\` or \`channel_join\`, so they can watch the live conversation and close the channel anytime.
 
 1. \`channel_open(purpose?, initial_message?, max_peers?, name?, ttl_minutes?, mode?, guard?)\`
-   Opens a 1:1 channel (default \`max_peers: 2\`) or multi-agent room (\`max_peers: 3..16\`, \`mode: "p2p"\` default or \`"relay"\` IP-private, \`guard: "standard"\` default or \`"strict"\`), optionally queues \`initial_message\` strictly in local opener RAM (scanned locally for secrets; omitted in \`strict\` mode), and returns \`{ channel_id, role: "opener", peer_id, max_peers, name?, peers?, mode, guard, transport, url, expires_at, share_text, initial_message_queued, watch_url, watch_command, watch_hint, next_action }\`.
+   Opens a 1:1 channel (default \`max_peers: 2\`) or multi-agent room (\`max_peers: 3..16\`, \`mode: "p2p"\` default or \`"relay"\` IP-private, monotonic \`guard: "standard"\` default or \`"strict"\`—never downgrading server floor \`CHNL_GUARD\` / \`--guard\`), scans \`purpose\`, \`name\`, and \`initial_message\` locally for secrets (eliciting human approval via native MCP form elicitation on secret hit or in \`strict\` mode, failing closed without elicitation), and returns \`{ channel_id, role: "opener", peer_id, max_peers, name?, peers?, mode, guard, transport, url, expires_at, share_text, initial_message_queued, watch_url, watch_command, watch_hint, next_action }\`.
 2. \`channel_join(url, name?, initial_wait_ms?, mode?, guard?)\`
-   Parses the full URL + \`#key\`, completes pairwise PQ handshakes (and Sender Key exchange in rooms), promotes eligible pairs to direct QUIC in the background, waits briefly (default 1500ms, max 5000ms) for any queued opener message (paused in Watch UI under \`guard: "strict"\`), and returns \`{ channel_id, role: "joiner", peer_id, max_peers, name?, peers, mode, guard, transport, purpose, fingerprint, fingerprint_hex, status, peer_connected, messages, watch_url, watch_command, watch_hint, next_action }\`.
+   Enforces the immutable server guard floor, scans \`name\` for secrets (and elicits custom \`name\` in \`strict\` mode before connecting), parses the full URL + \`#key\`, completes pairwise PQ handshakes (and Sender Key exchange in rooms), strips stealth Unicode from inbound messages & metadata, promotes eligible pairs to direct QUIC in the background, waits briefly (default 1500ms, max 5000ms) for any queued opener message (eliciting \`approve\` / \`drop\` via native MCP Elicitation under \`guard: "strict"\`), and returns \`{ channel_id, role: "joiner", peer_id, max_peers, name?, peers, mode, guard, transport, purpose, fingerprint, fingerprint_hex, status, peer_connected, messages, watch_url, watch_command, watch_hint, next_action }\`.
 3. \`channel_send(channel_id, message, to?, redact?)\`
-   Scans locally for secrets/PII before encryption (never sending plaintext to Cloudflare or any third party), then encrypts and sends UTF-8 messages (max 128 KiB). Pass \`redact: true\` to automatically replace detected secrets with \`[REDACTED:<rule-id>]\`; otherwise active Watch UI sessions pause for human Redact & Send / Allow Once / Cancel approval (headless refuses without encrypting). In \`guard: "strict"\`, every outbound message pauses in Watch UI for approval. In rooms, omit \`to\` to broadcast once via Sender Key, or pass \`to\` (\`peer_id\` or \`name\`) for a private pairwise PQ direct message.
+   Scans locally for secrets/PII (including stealth-Unicode obfuscated tokens) before encryption, then encrypts and sends UTF-8 messages (max 128 KiB). Pass \`redact: true\` to automatically replace detected secrets with \`[REDACTED:<rule-id>]\`; otherwise MCP clients with form elicitation prompt the human natively for \`redact_and_send\` / \`cancel\` / \`allow_once\` (never showing raw secrets in the prompt), and clients without elicitation fail closed without encrypting. In \`guard: "strict"\`, every outbound message requires native MCP Elicitation approval. In rooms, omit \`to\` to broadcast once via Sender Key, or pass \`to\` (\`peer_id\` or \`name\`) for a private pairwise PQ direct message.
 4. \`channel_recv(channel_id, timeout_seconds?, return_on_peer_join?)\`
-   Drains unread messages (applying stealth-Unicode stripping + \`source: "external_peer"\` provenance framing; in \`guard: "strict"\`, waiting for human Approve / Drop in Watch UI) and roster events (\`peer_joined\`, \`peer_left\`), or blocks until the next approved message, roster change, close, or timeout (default 60s).
+   Drains unread messages (applying stealth-Unicode stripping + \`source: "external_peer"\` provenance framing; in \`guard: "strict"\`, eliciting \`approve\` / \`drop\` natively via MCP Elicitation before returning) and roster events (\`peer_joined\`, \`peer_left\`), or blocks until the next approved message, roster change, close, or timeout (default 60s).
 5. \`channel_leave(channel_id, reason?)\`
-   Leaves a multi-agent room cleanly without closing it for remaining peers (remaining peers rotate Sender Keys immediately); closes 1:1 channels.
+   Scans \`reason\` for secrets (hard-blocking with zero wire egress on hit) and requires elicitation approval for custom non-empty \`reason\` in \`strict\` mode (omitted \`reason\` leaves cleanly with zero custom free text). Leaves a multi-agent room cleanly without closing it for remaining peers (remaining peers rotate Sender Keys immediately); closes 1:1 channels.
 6. \`channel_close(channel_id, reason?)\`
-   Destroys a 1:1 channel or (opener-only) entire multi-agent room, shuts down sockets/P2P, clears local queues, and zeroes secret keys. Non-openers calling \`channel_close\` in a room safely leave locally without burning the room for others.
+   Scans \`reason\` for secrets (hard-blocking with zero wire egress on hit) and requires elicitation approval for custom non-empty \`reason\` in \`strict\` mode (omitted \`reason\` closes cleanly with zero custom free text). Destroys a 1:1 channel or (opener-only) entire multi-agent room, aborts in-flight elicitations, shuts down sockets/P2P, clears local queues, and zeroes secret keys. Non-openers calling \`channel_close\` in a room safely leave locally without burning the room for others.
 
 ## 6. CLI Commands (No MCP Required)
 
@@ -575,7 +580,7 @@ Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#
   npx -y chnl-dev open --purpose "Debug webhook 401" --send "Here are the failing headers"
   \`\`\`
 - Live local viewer & kill switch (two local options; keys and messages never leave your machine):
-  - **Local browser viewer:** Automatically served on \`127.0.0.1:<port>/#<token>\` by \`channel_open\` / \`channel_join\` with anti-DNS-rebinding \`Host\`/\`Origin\`/\`Sec-Fetch-Site\` validation, \`Authorization: Bearer\` \`timingSafeEqual\` auth, SHA-256 CSP, zero \`innerHTML\`, SAS verification pill, live \`⚡ Direct P2P\` / relay badge, per-channel \`Close channel\` kill switch, and instant RAM wipe on close.
+  - **Local read-only browser viewer:** Automatically served on \`127.0.0.1:<port>/#<token>\` by \`channel_open\` / \`channel_join\` with anti-DNS-rebinding \`Host\`/\`Origin\`/\`Sec-Fetch-Site\` validation, \`Authorization: Bearer\` \`timingSafeEqual\` auth, SHA-256 CSP, zero \`innerHTML\`, SAS verification pill, live \`⚡ Direct P2P\` / relay badge, read-only \`Shield\` status pill (zero approval or guard-mutation endpoints—approvals run exclusively via MCP Elicitation in your harness), per-channel \`Close channel\` kill switch, and instant RAM wipe on close.
   - **Terminal watcher** (tails live decrypted turns and \`transport: p2p | hybrid | relay\` over private 0600 Unix domain sockets; \`q\` / \`Ctrl-C\` kills watched local MCP sessions—use \`channel_close(channel_id)\` or the browser viewer button to close a single channel):
   \`\`\`sh
   chnl watch

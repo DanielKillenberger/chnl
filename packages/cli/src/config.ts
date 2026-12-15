@@ -1,10 +1,10 @@
 import { normalizeRelayOrigin } from "@agentchannel/protocol";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GuardMode } from "./guard.js";
+import { enforceGuardFloor, type GuardMode } from "./guard.js";
 
 export const DEFAULT_RELAY_URL = "https://chnl.dev";
-export const PACKAGE_VERSION = "0.6.0";
+export const PACKAGE_VERSION = "0.6.1";
 
 export type ChannelMode = "p2p" | "relay";
 export type TransportKind = "p2p" | "hybrid" | "relay";
@@ -23,15 +23,31 @@ export function resolveChannelMode(explicit?: string): ChannelMode {
   throw new Error(`Invalid channel mode "${raw}". Expected "p2p" or "relay".`);
 }
 
-export function resolveGuardMode(explicit?: string): GuardMode {
-  const raw = (explicit ?? process.env.CHNL_GUARD ?? DEFAULT_GUARD_MODE).trim().toLowerCase();
-  if (raw === "" || raw === "standard") {
+export function parseGuardMode(raw: string): GuardMode {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "" || normalized === "standard") {
     return "standard";
   }
-  if (raw === "strict") {
+  if (normalized === "strict") {
     return "strict";
   }
-  throw new Error(`Invalid guard mode "${raw}". Expected "standard" or "strict".`);
+  throw new Error(`Invalid guard mode "${normalized}". Expected "standard" or "strict".`);
+}
+
+export function resolveGuardFloor(explicitFloor?: string): GuardMode {
+  const envFloor = parseGuardMode(process.env.CHNL_GUARD ?? DEFAULT_GUARD_MODE);
+  if (explicitFloor === undefined) {
+    return envFloor;
+  }
+  return enforceGuardFloor(envFloor, parseGuardMode(explicitFloor));
+}
+
+export function resolveGuardMode(explicit?: string, floor?: GuardMode): GuardMode {
+  const effectiveFloor = floor ?? parseGuardMode(process.env.CHNL_GUARD ?? DEFAULT_GUARD_MODE);
+  if (explicit === undefined) {
+    return effectiveFloor;
+  }
+  return enforceGuardFloor(effectiveFloor, parseGuardMode(explicit));
 }
 
 export function resolveRelayUrl(explicit?: string): string {

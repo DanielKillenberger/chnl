@@ -14,6 +14,8 @@ import {
   FRAME_DATA,
   FRAME_GROUP_DATA,
   InitiatorHandshake,
+  isValidIsoTimestamp,
+  isValidMessageId,
   LocalSenderKey,
   MAX_GROUP_ENVELOPE_BYTES,
   MAX_GROUP_FRAME_BYTES,
@@ -55,6 +57,8 @@ import {
   type SendResult,
 } from "./client.js";
 import { type ChannelMode, type TransportKind } from "./config.js";
+import { scanSecrets } from "./dlp.js";
+import { sanitizeInboundText } from "./hygiene.js";
 import {
   DEFAULT_P2P_TIMEOUT_MS,
   P2pMeshHelperProcess,
@@ -378,8 +382,8 @@ export class GroupRoomPeer extends EventEmitter {
     return items.map((e) => e.message);
   }
 
-  enqueueInitialMessage(text: string): ReceivedMessage {
-    return this.enqueuePreJoinMessage(text);
+  enqueueInitialMessage(text: string, redacted = false): ReceivedMessage {
+    return this.enqueuePreJoinMessage(text, redacted);
   }
 
   async waitForWelcome(timeoutMs = 15_000): Promise<void> {
@@ -387,7 +391,7 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
     if (this.state === "closed") {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel closed");
+      throw new Error("Channel is closed");
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -409,7 +413,7 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
     if (this.state === "closed") {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel closed");
+      throw new Error("Channel is closed");
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -439,7 +443,7 @@ export class GroupRoomPeer extends EventEmitter {
     if (PEER_ID_SYNTAX_RE.test(trimmed)) {
       const byId = authenticated.find((p) => p.peerId === trimmed);
       if (!byId) {
-        throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
+        throw new Error("Unknown or disconnected recipient");
       }
       return byId;
     }
@@ -450,10 +454,10 @@ export class GroupRoomPeer extends EventEmitter {
     if (byName.length > 1) {
       const ids = byName.map((p) => p.peerId).join(", ");
       throw new Error(
-        `Multiple peers share the name "${trimmed}" (${ids}). Specify the target peer_id instead.`,
+        `Multiple peers share that display name (${ids}). Specify the target peer_id instead.`,
       );
     }
-    throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
+    throw new Error("Unknown or disconnected recipient");
   }
 
   private assertEnvelopeFitsGroupFrame(
@@ -511,7 +515,7 @@ export class GroupRoomPeer extends EventEmitter {
     const redacted = opts.redacted === true;
 
     if (this.state === "closed") {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+      throw new Error("Channel is closed");
     }
 
     if (opts.to !== undefined) {
@@ -520,7 +524,7 @@ export class GroupRoomPeer extends EventEmitter {
         await this.awaitPeerRecovery(target);
       }
       if (this.status === "closed") {
-        throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+        throw new Error("Channel is closed");
       }
       if (target.stage !== "connected" || !target.session) {
         throw new Error(`No encrypted session with peer ${target.peerId}`);
@@ -597,7 +601,7 @@ export class GroupRoomPeer extends EventEmitter {
     if (recoveringPeers.length > 0) {
       await Promise.all(recoveringPeers.map((p) => this.awaitPeerRecovery(p)));
       if (this.status === "closed") {
-        throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+        throw new Error("Channel is closed");
       }
     }
 
@@ -935,13 +939,13 @@ export class GroupRoomPeer extends EventEmitter {
     openedSocket.detachEarly();
     this.ws.on("message", onMessage);
 
-    this.ws.on("close", (code, reasonBuf) => {
-      const reasonText = reasonBuf.toString() || `ws_close_${code}`;
-      this.finalizeClose(this.closedReason ?? reasonText, false);
+    this.ws.on("close", (code) => {
+      // Never copy untrusted relay WebSocket close reasons into local error/close state.
+      this.finalizeClose(this.closedReason ?? `ws_close_${code}`, false);
     });
 
-    this.ws.on("error", (err) => {
-      this.finalizeClose(this.closedReason ?? `ws_error: ${err.message}`, false);
+    this.ws.on("error", () => {
+      this.finalizeClose(this.closedReason ?? "ws_error", false);
     });
 
     for (const early of openedSocket.earlyMessages) {
@@ -1373,7 +1377,10 @@ export class GroupRoomPeer extends EventEmitter {
           key: envelope.key,
           nextSeq,
         });
-        entry.name = envelope.name;
+        entry.name =
+          envelope.name !== undefined
+            ? sanitizeInboundText(envelope.name).text.trim() || undefined
+            : undefined;
         entry.authenticated = true;
         this.initialWelcomePeers.delete(entry.peerNum);
 
@@ -1403,7 +1410,7 @@ export class GroupRoomPeer extends EventEmitter {
           nextSeq,
         });
         if (envelope.name !== undefined) {
-          entry.name = envelope.name;
+          entry.name = sanitizeInboundText(envelope.name).text.trim() || undefined;
         }
       }
       return;
@@ -1411,6 +1418,13 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (envelope.type === "msg") {
       if (!entry.authenticated) {
+        return;
+      }
+      if (
+        !isValidMessageId(envelope.id) ||
+        !isValidIsoTimestamp(envelope.sent_at) ||
+        scanSecrets(envelope.id).detected
+      ) {
         return;
       }
       const msgBytes = utf8Encode(envelope.text).length;
@@ -1536,14 +1550,23 @@ export class GroupRoomPeer extends EventEmitter {
     }
 
     if (envelope.type === "leave") {
+      const safeReason =
+        envelope.reason !== undefined
+          ? sanitizeInboundText(envelope.reason).text.trim() || undefined
+          : undefined;
+      void safeReason;
       this.handleRemotePeerLeft(entry.peerNum);
       return;
     }
 
     if (envelope.type === "close") {
+      const safeReason =
+        envelope.reason !== undefined
+          ? sanitizeInboundText(envelope.reason).text.trim() || undefined
+          : undefined;
       // Only the room owner can destroy the entire room via encrypted close envelope.
       if (entry.peerNum === this.ownerPeerNum) {
-        this.finalizeClose(envelope.reason ?? "closed_by_owner", true);
+        this.finalizeClose(safeReason ?? "closed_by_owner", true);
       } else {
         this.handleRemotePeerLeft(entry.peerNum);
       }
@@ -1564,6 +1587,13 @@ export class GroupRoomPeer extends EventEmitter {
     }
     try {
       const env = entry.remoteSenderKey.decryptBroadcast(payload, fromPeerNum);
+      if (
+        !isValidMessageId(env.id) ||
+        !isValidIsoTimestamp(env.sent_at) ||
+        scanSecrets(env.id).detected
+      ) {
+        return;
+      }
       const msgBytes = utf8Encode(env.text).length;
       const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
@@ -2261,11 +2291,11 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (!this.welcomeSettled) {
       this.welcomeSettled = true;
-      this.rejectWelcome(new Error(`Room closed before welcome: ${reason}`));
+      this.rejectWelcome(new Error("Room closed before welcome"));
     }
     if (!this.connectedSettled) {
       this.connectedSettled = true;
-      this.rejectConnected(new Error(`Room closed before connected: ${reason}`));
+      this.rejectConnected(new Error("Room closed before connected"));
     }
 
     for (const [, resolve] of this.pendingAcks) {

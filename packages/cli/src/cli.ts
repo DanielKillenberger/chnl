@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_BYTES, utf8Encode } from "@agentchannel/protocol";
+import { MAX_MESSAGE_BYTES, parseInviteUrl, utf8Encode, zeroBytes } from "@agentchannel/protocol";
 import { lstatSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -11,6 +11,7 @@ import {
   PACKAGE_VERSION,
   parseDurationMinutes,
   resolveChannelMode,
+  resolveGuardFloor,
   resolveGuardMode,
   resolveRelayUrl,
   type TransportKind,
@@ -100,6 +101,16 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
   const flags: Record<string, string | boolean> = {};
   const positional: string[] = [];
 
+  const setGuardFlag = (val: string) => {
+    if (Object.prototype.hasOwnProperty.call(flags, "guard")) {
+      throw new Error("Duplicate --guard flag is not allowed");
+    }
+    if (val.trim() === "") {
+      throw new Error('Invalid --guard value "". Expected "standard" or "strict".');
+    }
+    flags.guard = val;
+  };
+
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
@@ -109,7 +120,13 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        const key = arg.slice(2, eq);
+        const val = arg.slice(eq + 1);
+        if (key === "guard") {
+          setGuardFlag(val);
+        } else {
+          flags[key] = val;
+        }
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
@@ -119,7 +136,11 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
               `Missing value for --${key} (use --${key}=<value> if the value matches a CLI option)`,
             );
           }
-          flags[key] = next;
+          if (key === "guard") {
+            setGuardFlag(next);
+          } else {
+            flags[key] = next;
+          }
           i++;
         } else if (
           next !== undefined &&
@@ -318,8 +339,9 @@ function checkCliOutbound(
       ok: false,
       payload: {
         blocked: true,
-        reason: dlp.detected && !redact ? "secret_detected" : "strict_watch_unavailable",
-        error: "Strict guard requires the local Watch UI (use `chnl mcp --guard strict`).",
+        reason: dlp.detected && !redact ? "secret_detected" : "elicitation_unsupported",
+        error:
+          "Strict guard requires an MCP client supporting form elicitation (use `chnl mcp --guard strict`).",
         ...(dlp.detected
           ? {
               findings: dlp.findings.map((f) => ({
@@ -357,7 +379,8 @@ function checkCliOutbound(
 }
 
 async function handleOpen(flags: Record<string, string | boolean>): Promise<number> {
-  const relayUrl = resolveRelayUrl(typeof flags.relay === "string" ? flags.relay : undefined);
+  const rawRelayFlag = typeof flags.relay === "string" ? flags.relay : undefined;
+  const relayUrl = resolveRelayUrl(rawRelayFlag);
   const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
   const guard = resolveGuardMode(typeof flags.guard === "string" ? flags.guard : undefined);
   const redact = flags.redact === true;
@@ -375,13 +398,14 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
     maxPeers = parsedMax;
   }
 
-  // Fail closed whenever strict mode is requested on standalone CLI (no Watch UI approval server).
+  // Fail closed whenever strict mode is requested on standalone CLI (no MCP elicitation).
   if (guard === "strict") {
     process.stdout.write(
       `${JSON.stringify({
         blocked: true,
-        reason: "strict_watch_unavailable",
-        error: "Strict guard requires the local Watch UI approval gate (use `chnl mcp --guard strict`).",
+        reason: "elicitation_unsupported",
+        error:
+          "Strict guard requires an MCP client supporting form elicitation (use `chnl mcp --guard strict`).",
       })}\n`,
     );
     return 1;
@@ -406,6 +430,50 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
       );
       return 1;
     }
+  }
+
+  if (name) {
+    const nameScan = scanSecrets(name);
+    if (nameScan.detected) {
+      process.stdout.write(
+        `${JSON.stringify({
+          blocked: true,
+          reason: "secret_detected",
+          field: "name",
+          findings: nameScan.findings.map((f) => ({
+            rule_id: f.rule_id,
+            category: f.category,
+            label: f.label,
+            masked_preview: f.masked_preview,
+          })),
+          redacted_preview: nameScan.redacted_preview,
+        })}\n`,
+      );
+      return 1;
+    }
+  }
+
+  // Scan --relay / AGENTCHANNEL_RELAY_URL (raw casing) and normalized relay origin for secrets
+  // before any DNS/HTTP egress.
+  const rawRelayCandidate = (rawRelayFlag ?? process.env.AGENTCHANNEL_RELAY_URL ?? relayUrl).trim();
+  const relayScanRaw = scanSecrets(rawRelayCandidate);
+  const relayScan = relayScanRaw.detected ? relayScanRaw : scanSecrets(relayUrl);
+  if (relayScan.detected) {
+    process.stdout.write(
+      `${JSON.stringify({
+        blocked: true,
+        reason: "secret_detected",
+        field: "relay",
+        findings: relayScan.findings.map((f) => ({
+          rule_id: f.rule_id,
+          category: f.category,
+          label: f.label,
+          masked_preview: f.masked_preview,
+        })),
+        redacted_preview: relayScan.redacted_preview,
+      })}\n`,
+    );
+    return 1;
   }
 
   if (initialMessage !== undefined) {
@@ -488,11 +556,57 @@ async function handleJoin(
           ? check.payload
           : {
               blocked: true,
-              reason: "strict_watch_unavailable",
+              reason: "elicitation_unsupported",
               error:
-                "Strict guard requires the local Watch UI approval gate (use `chnl mcp --guard strict`).",
+                "Strict guard requires an MCP client supporting form elicitation (use `chnl mcp --guard strict`).",
             },
       )}\n`,
+    );
+    return 1;
+  }
+
+  if (name) {
+    const nameScan = scanSecrets(name);
+    if (nameScan.detected) {
+      process.stdout.write(
+        `${JSON.stringify({
+          blocked: true,
+          reason: "secret_detected",
+          field: "name",
+          findings: nameScan.findings.map((f) => ({
+            rule_id: f.rule_id,
+            category: f.category,
+            label: f.label,
+            masked_preview: f.masked_preview,
+          })),
+          redacted_preview: nameScan.redacted_preview,
+        })}\n`,
+      );
+      return 1;
+    }
+  }
+
+  // Scan the public invite URL (both raw pre-fragment casing and normalized publicUrl) for secrets
+  // BEFORE any DNS/HTTP egress, keeping the #fragment PSK strictly out of scans and error output.
+  const parsedUrl = parseInviteUrl(url);
+  zeroBytes(parsedUrl.psk);
+  const rawPublicUrl = url.trim().split("#", 1)[0] ?? "";
+  const rawUrlScan = scanSecrets(rawPublicUrl);
+  const originScan = rawUrlScan.detected ? rawUrlScan : scanSecrets(parsedUrl.publicUrl);
+  if (originScan.detected) {
+    process.stdout.write(
+      `${JSON.stringify({
+        blocked: true,
+        reason: "secret_detected",
+        field: "url",
+        findings: originScan.findings.map((f) => ({
+          rule_id: f.rule_id,
+          category: f.category,
+          label: f.label,
+          masked_preview: f.masked_preview,
+        })),
+        redacted_preview: originScan.redacted_preview,
+      })}\n`,
     );
     return 1;
   }
@@ -822,12 +936,13 @@ export async function runCli(argv: string[]): Promise<number> {
         const relayUrl = typeof flags.relay === "string" ? flags.relay : undefined;
         const defaultMode =
           typeof flags.mode === "string" ? resolveChannelMode(flags.mode) : undefined;
-        const defaultGuard =
-          typeof flags.guard === "string" ? resolveGuardMode(flags.guard) : undefined;
+        const defaultGuard = resolveGuardFloor(
+          typeof flags.guard === "string" ? flags.guard : undefined,
+        );
         await runMcpServer({
           ...(relayUrl ? { relayUrl } : {}),
           ...(defaultMode ? { defaultMode } : {}),
-          ...(defaultGuard ? { defaultGuard } : {}),
+          defaultGuard,
         });
         return 0;
       }

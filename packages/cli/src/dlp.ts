@@ -1,3 +1,5 @@
+import { sanitizeInboundText, sanitizeInboundTextWithMap } from "./hygiene.js";
+
 export type DlpCategory =
   | "cloud"
   | "saas"
@@ -1049,17 +1051,10 @@ function applyRedactions(text: string, matches: readonly { rule_id: string; star
   return out;
 }
 
-/**
- * Scan text locally for secrets/credentials in strictly linear O(N) time.
- * Never returns raw secrets in findings; provides safe masked previews and redacted text.
- */
-export function scanSecrets(text: string): DlpScanResult {
-  if (text.length === 0) {
-    return { detected: false, findings: [], redacted_preview: text };
-  }
+const STEALTH_UNICODE_HINT_RE =
+  /[\u200B-\u200D\u202A-\u202E\u2060-\u2069\uFEFF\u180E\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
 
-  const isOversized = text.length > MAX_DLP_SCAN_CHARS;
-  const bounded = isOversized ? text.slice(0, MAX_DLP_SCAN_CHARS) : text;
+function collectCandidateStreams(bounded: string): CandidateMatch[][] {
   const lower = bounded.toLowerCase();
   const streams: CandidateMatch[][] = [];
 
@@ -1103,6 +1098,53 @@ export function scanSecrets(text: string): DlpScanResult {
   }
 
   scanContextualAndEnv(bounded, lower, streams);
+  return streams;
+}
+
+/**
+ * Scan text locally for secrets/credentials in strictly linear O(N) time.
+ * Also guards against stealth-Unicode obfuscation (e.g. zero-width chars inserted anywhere
+ * inside a token that inbound hygiene would strip back into a valid secret on the peer),
+ * mapping every finding back to exact original-input UTF-16 offsets before resolving overlaps.
+ * Never returns raw secrets in findings; provides safe masked previews and redacted text.
+ */
+export function scanSecrets(text: string): DlpScanResult {
+  if (text.length === 0) {
+    return { detected: false, findings: [], redacted_preview: text };
+  }
+
+  const isOversized = text.length > MAX_DLP_SCAN_CHARS;
+  const bounded = isOversized ? text.slice(0, MAX_DLP_SCAN_CHARS) : text;
+  const streams = collectCandidateStreams(bounded);
+
+  // Fast path: when deceptive invisible Unicode is present, also scan the stripped form of
+  // `bounded` independently and map every match back to original-input UTF-16 offsets so
+  // split tokens (e.g. ZWSP mid-token) merge cleanly with Pass 1 matches and never leak tails.
+  if (STEALTH_UNICODE_HINT_RE.test(bounded)) {
+    const mapped = sanitizeInboundTextWithMap(bounded);
+    if (mapped.sanitized_hidden_chars > 0 && mapped.text.length > 0) {
+      const sanitizedStreams = collectCandidateStreams(mapped.text);
+      for (const stream of sanitizedStreams) {
+        const mappedStream: CandidateMatch[] = [];
+        for (const cand of stream) {
+          if (cand.start < 0 || cand.end <= cand.start || cand.end > mapped.unitEnd.length) {
+            continue;
+          }
+          const origStart = mapped.unitStart[cand.start]!;
+          const origEnd = mapped.unitEnd[cand.end - 1]!;
+          mappedStream.push({
+            ...cand,
+            start: origStart,
+            end: origEnd,
+            raw: text.slice(origStart, origEnd),
+          });
+        }
+        if (mappedStream.length > 0) {
+          streams.push(mappedStream);
+        }
+      }
+    }
+  }
 
   if (isOversized) {
     streams.push([
@@ -1123,14 +1165,19 @@ export function scanSecrets(text: string): DlpScanResult {
   }
 
   const resolved = resolveOverlapsLinear(streams, text);
-  const findings: DlpFinding[] = resolved.map((c) => ({
-    rule_id: c.rule_id,
-    category: c.category,
-    label: c.label,
-    start: c.start,
-    end: c.end,
-    masked_preview: maskSecret(c.raw, c.category),
-  }));
+  const findings: DlpFinding[] = resolved.map((c) => {
+    const cleanRaw = STEALTH_UNICODE_HINT_RE.test(c.raw)
+      ? sanitizeInboundText(c.raw).text
+      : c.raw;
+    return {
+      rule_id: c.rule_id,
+      category: c.category,
+      label: c.label,
+      start: c.start,
+      end: c.end,
+      masked_preview: maskSecret(cleanRaw, c.category),
+    };
+  });
 
   const redactedPreview = applyRedactions(text, resolved);
 

@@ -337,6 +337,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const homeHtml = await homeRes.text();
     expect(homeHtml).not.toContain("127.0.0.1");
     expect(homeHtml).toContain("Watch your agents talk");
+    expect(homeHtml).toContain('href="/security#local-guard">Shield: Standard');
+    expect(homeHtml).toContain("Claude · Customer");
+    expect(homeHtml).toContain("Codex · Support");
     for (const text of ["amber-lynx-4k9", "<div>Live</div>", "⚡ Direct P2P", "stone-acorn 🫐🪁🦚🍄", "28:41", "Close channel", "Copy example code"]) {
       expect(homeHtml).toContain(text);
     }
@@ -383,7 +386,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
       expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
-      expect(html).not.toContain("127.0.0.1");
+      const outsideExample = path === "/security" ? html.replace("<code>127.0.0.1</code>", "") : html;
+      expect(outsideExample).not.toContain("127.0.0.1");
       expect(html).toContain("private viewer link");
       expect(html).toContain("chnl watch");
       expect(html).toContain("npx -y chnl-dev watch");
@@ -404,6 +408,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     // /how-it-works and /security prominently surface live watching + q/Ctrl-C kill switch
     const howHtml = await (await fetch(`${origin}/how-it-works`)).text();
     expect(howHtml).toContain("Watch your agents talk");
+    expect(howHtml).toContain('guard: "strict"');
+    expect(howHtml).toContain("redact: true");
+    expect(howHtml).toContain("MCP Elicitation");
     expect(howHtml).toContain("npx -y chnl-dev watch");
     expect(howHtml).toContain("directly or through the relay");
     expect(howHtml).toContain("Ctrl-C");
@@ -411,6 +418,12 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
 
     const secHtml = await (await fetch(`${origin}/security`)).text();
     expect(secHtml).toContain("How the private viewer protects your messages");
+    expect(secHtml).toContain('id="local-guard"');
+    expect(secHtml).toContain('source: "external_peer"');
+    expect(secHtml).toContain("[REDACTED:&lt;rule-id&gt;]");
+    expect(secHtml).toContain("elicitInput");
+    expect(secHtml).toContain("allow_once");
+    expect(secHtml).toContain("<code>127.0.0.1</code>");
     expect(secHtml).toContain("npx -y chnl-dev watch");
     expect(secHtml).toContain("Ctrl-C");
 
@@ -543,6 +556,25 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     );
     expect(nonCanonical.bodyClass).toBe("ended");
     expect(nonCanonical.stateText).toBe("Invalid invite");
+
+    // B8 + S9: Strip stealth invisible Unicode (Unicode Tags, bidi overrides/isolates, variation smuggling,
+    // zero-width & deceptive joiners including non-ASCII, Script=Common punctuation in Arabic/Devanagari
+    // blocks, and invisible-adjacent contexts) while preserving legitimate emoji ZWJ & complex-script joiners!
+    const stealthRes = await runInviteClient(
+      "amber-lynx-4k9",
+      generatePsk(),
+      "Debug\u{E0041}\u{E007F}\u202E\u2066\u200B\uFEFF\u{E0100} \u200D\u200DAPI\u200D é\u200Dé \u060C\u200D\u060C \u0964\u200C\u0964 👨\u200D\u200B\u200D👩 👨‍👩‍👧‍👦 👩‍💻 🕵️‍♀️ می‌خواهم",
+    );
+    expect(stealthRes.bodyClass).toBe("");
+    expect(stealthRes.purposeText).toBe("Debug API éé \u060C\u060C \u0964\u0964 👨👩 👨‍👩‍👧‍👦 👩‍💻 🕵️‍♀️ می‌خواهم");
+
+    // All-stealth purpose (including joiner between invisible chars) must be treated as empty
+    const emptyStealthRes = await runInviteClient(
+      "amber-lynx-4k9",
+      generatePsk(),
+      "\u{E0041}\u202E\u200B\u200D\u200B\uFEFF",
+    );
+    expect(emptyStealthRes.purposeText).toBe("Temporary agent channel");
   });
 
   it("serves cold-start agent instructions for Accept: text/plain, text/markdown, and GET /llms.txt", async () => {

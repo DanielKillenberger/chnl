@@ -315,31 +315,124 @@ export function resolveWatchCommand(runtime?: {
   return "npx -y chnl-dev watch";
 }
 
+type RecognizedGuardMode = "standard" | "strict";
+
+interface PreservedGuardConfig {
+  readonly guardArg?: RecognizedGuardMode;
+  readonly guardEnv?: RecognizedGuardMode;
+}
+
+function parseRecognizedGuard(value: unknown): RecognizedGuardMode | undefined {
+  if (typeof value !== "string") return undefined;
+  const norm = value.trim().toLowerCase();
+  if (norm === "standard" || norm === "strict") {
+    return norm;
+  }
+  return undefined;
+}
+
+function pickStrongerGuard(
+  a?: RecognizedGuardMode,
+  b?: RecognizedGuardMode,
+): RecognizedGuardMode | undefined {
+  if (a === "strict" || b === "strict") return "strict";
+  return a ?? b;
+}
+
+function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfig {
+  if (typeof existingEntry !== "object" || existingEntry === null || Array.isArray(existingEntry)) {
+    return {};
+  }
+  const record = existingEntry as Record<string, unknown>;
+  let guardArg: RecognizedGuardMode | undefined;
+
+  if (Array.isArray(record.args)) {
+    const args = record.args;
+    for (let i = 0; i < args.length; i++) {
+      const item = args[i];
+      if (typeof item !== "string") continue;
+      if (item === "--guard") {
+        guardArg = pickStrongerGuard(guardArg, parseRecognizedGuard(args[i + 1]));
+        i++;
+      } else if (item.startsWith("--guard=")) {
+        guardArg = pickStrongerGuard(guardArg, parseRecognizedGuard(item.slice("--guard=".length)));
+      }
+    }
+  }
+
+  let guardEnv: RecognizedGuardMode | undefined;
+  if (
+    typeof record.env === "object" &&
+    record.env !== null &&
+    !Array.isArray(record.env)
+  ) {
+    guardEnv = parseRecognizedGuard((record.env as Record<string, unknown>).CHNL_GUARD);
+  }
+
+  // If both CLI arg and env exist and either is strict, keep both monotonic at strict so
+  // re-install never writes a self-conflicting config that fails startup floor validation.
+  const stronger = pickStrongerGuard(guardArg, guardEnv);
+  return {
+    ...(guardArg ? { guardArg: stronger ?? guardArg } : {}),
+    ...(guardEnv ? { guardEnv: stronger ?? guardEnv } : {}),
+  };
+}
+
+function applyPreservedGuard(
+  invocation: { command: string; args: string[] },
+  relayUrl: string | undefined,
+  preserved: PreservedGuardConfig,
+): { invocation: { command: string; args: string[] }; env?: Record<string, string> } {
+  const args = [...invocation.args];
+  const alreadyHasGuardArg = args.some((a) => a === "--guard" || a.startsWith("--guard="));
+  if (preserved.guardArg && !alreadyHasGuardArg) {
+    // Isolated launcher expects `mcp` as its first sub-arg whenever extra flags are passed.
+    if (!args.includes("mcp")) {
+      args.push("mcp");
+    }
+    args.push("--guard", preserved.guardArg);
+  }
+
+  const env: Record<string, string> = {};
+  if (relayUrl) {
+    env.AGENTCHANNEL_RELAY_URL = relayUrl;
+  }
+  if (preserved.guardEnv) {
+    env.CHNL_GUARD = preserved.guardEnv;
+  }
+
+  return {
+    invocation: { command: invocation.command, args },
+    ...(Object.keys(env).length > 0 ? { env } : {}),
+  };
+}
+
 function buildJsonMcpEntry(
   invocation: { command: string; args: string[] },
-  relayUrl?: string,
+  env?: Record<string, string>,
 ): Record<string, unknown> {
   const entry: Record<string, unknown> = {
     command: invocation.command,
     args: invocation.args,
   };
-  if (relayUrl) {
-    entry.env = { AGENTCHANNEL_RELAY_URL: relayUrl };
+  if (env && Object.keys(env).length > 0) {
+    entry.env = env;
   }
   return entry;
 }
 
 function buildCodexTomlBlock(
   invocation: { command: string; args: string[] },
-  relayUrl?: string,
+  env?: Record<string, string>,
 ): string {
   const lines = [
     "[mcp_servers.agentchannel]",
     `command = ${JSON.stringify(invocation.command)}`,
     `args = [${invocation.args.map((a) => JSON.stringify(a)).join(", ")}]`,
   ];
-  if (relayUrl) {
-    lines.push(`env = { AGENTCHANNEL_RELAY_URL = ${JSON.stringify(relayUrl)} }`);
+  if (env && Object.keys(env).length > 0) {
+    const pairs = Object.entries(env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`);
+    lines.push(`env = { ${pairs.join(", ")} }`);
   }
   return lines.join("\n");
 }
@@ -471,9 +564,12 @@ function upsertJsonConfig(
       ? (root.mcpServers as Record<string, unknown>)
       : {};
 
+  const preserved = extractExistingGuardConfig(existingServers.agentchannel);
+  const effective = applyPreservedGuard(invocation, relayUrl, preserved);
+
   root.mcpServers = {
     ...existingServers,
-    agentchannel: buildJsonMcpEntry(invocation, relayUrl),
+    agentchannel: buildJsonMcpEntry(effective.invocation, effective.env),
   };
 
   atomicWrite(filePath, `${JSON.stringify(root, null, 2)}\n`);
@@ -593,7 +689,7 @@ function isAgentchannelTableHeader(cleanedHeader: string): boolean {
 export function validateCodexToml(
   toml: string,
   expectedInvocation: { command: string; args: string[] },
-  expectedRelayUrl?: string,
+  expectedRelayUrlOrEnv?: string | Record<string, string>,
 ): void {
   let parsed: Record<string, unknown>;
   try {
@@ -621,15 +717,19 @@ export function validateCodexToml(
   ) {
     throw new Error("TOML validation failed: args mismatch in [mcp_servers.agentchannel]");
   }
-  if (expectedRelayUrl) {
+  const expectedEnv =
+    typeof expectedRelayUrlOrEnv === "string"
+      ? { AGENTCHANNEL_RELAY_URL: expectedRelayUrlOrEnv }
+      : expectedRelayUrlOrEnv;
+  if (expectedEnv && Object.keys(expectedEnv).length > 0) {
     const envObj = record.env;
-    if (
-      typeof envObj !== "object" ||
-      envObj === null ||
-      Array.isArray(envObj) ||
-      (envObj as Record<string, unknown>).AGENTCHANNEL_RELAY_URL !== expectedRelayUrl
-    ) {
+    if (typeof envObj !== "object" || envObj === null || Array.isArray(envObj)) {
       throw new Error("TOML validation failed: env mismatch in [mcp_servers.agentchannel]");
+    }
+    for (const [k, v] of Object.entries(expectedEnv)) {
+      if ((envObj as Record<string, unknown>)[k] !== v) {
+        throw new Error("TOML validation failed: env mismatch in [mcp_servers.agentchannel]");
+      }
     }
   }
 }
@@ -644,15 +744,26 @@ function upsertCodexToml(
 
   // Validate existing TOML with a standards-compliant parser before modifying anything so
   // malformed input (e.g. unclosed array/string or duplicate tables) cannot drop sections.
+  let parsedExisting: Record<string, unknown> | undefined;
   if (existing.trim().length > 0) {
     try {
-      parseToml(existing);
+      parsedExisting = parseToml(existing) as Record<string, unknown>;
     } catch (err) {
       throw new Error(`Malformed existing TOML in ${filePath}: ${(err as Error).message}`);
     }
   }
 
-  const block = buildCodexTomlBlock(invocation, relayUrl);
+  const existingServers =
+    parsedExisting &&
+    typeof parsedExisting.mcp_servers === "object" &&
+    parsedExisting.mcp_servers !== null &&
+    !Array.isArray(parsedExisting.mcp_servers)
+      ? (parsedExisting.mcp_servers as Record<string, unknown>)
+      : undefined;
+  const preserved = extractExistingGuardConfig(existingServers?.agentchannel);
+  const effective = applyPreservedGuard(invocation, relayUrl, preserved);
+
+  const block = buildCodexTomlBlock(effective.invocation, effective.env);
   const lines = existing.split(/\r?\n/);
 
   // Scan top-level section boundaries while respecting multiline strings and arrays.
@@ -694,7 +805,7 @@ function upsertCodexToml(
     next = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
   }
 
-  validateCodexToml(next, invocation, relayUrl);
+  validateCodexToml(next, effective.invocation, effective.env);
   atomicWrite(filePath, next);
 }
 
@@ -703,12 +814,13 @@ function formatConfigSnippets(
   relayUrl?: string,
   note?: string,
 ): string {
+  const env = relayUrl ? { AGENTCHANNEL_RELAY_URL: relayUrl } : undefined;
   const jsonSnippet = JSON.stringify(
-    { mcpServers: { agentchannel: buildJsonMcpEntry(invocation, relayUrl) } },
+    { mcpServers: { agentchannel: buildJsonMcpEntry(invocation, env) } },
     null,
     2,
   );
-  const tomlSnippet = buildCodexTomlBlock(invocation, relayUrl);
+  const tomlSnippet = buildCodexTomlBlock(invocation, env);
   const lines = [
     "Add agentchannel to your MCP client config:",
     "",

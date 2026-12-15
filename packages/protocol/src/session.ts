@@ -25,6 +25,45 @@ const HEADER_BYTES = 1 + 8; // frame_type + u64_be(seq)
 const AEAD_TAG_BYTES = 16;
 export const MAX_SEQ = 0xffff_ffff_ffff_ffffn; // exact u64 max to prevent wraparound
 export const P2P_CAP_ACK_ID = "__chnl_v3_p2p__";
+export const MESSAGE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+export function isValidMessageId(value: unknown): value is string {
+  return typeof value === "string" && MESSAGE_ID_RE.test(value);
+}
+
+export function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 64) {
+    return false;
+  }
+  const match = ISO_TIMESTAMP_RE.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (match[7] !== undefined) {
+    const tzHour = Number(match[8]);
+    const tzMin = Number(match[9]);
+    if (tzHour > 23 || tzMin > 59) {
+      return false;
+    }
+  }
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  if (day > daysInMonth) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
 export const P2P_ALPN_PREFIX = "chnl-p2p-v1/";
 export const MAX_P2P_ADDRS = 16;
 
@@ -147,13 +186,9 @@ function validateEnvelope(raw: unknown): ChannelEnvelope {
   const obj = raw as Record<string, unknown>;
   if (obj.type === "msg") {
     if (
-      typeof obj.id !== "string" ||
-      obj.id.length === 0 ||
-      obj.id.length > 128 ||
+      !isValidMessageId(obj.id) ||
       typeof obj.text !== "string" ||
-      typeof obj.sent_at !== "string" ||
-      obj.sent_at.length === 0 ||
-      obj.sent_at.length > 64
+      !isValidIsoTimestamp(obj.sent_at)
     ) {
       throw new ProtocolError("INVALID_ENVELOPE", "Invalid msg envelope fields");
     }
@@ -179,7 +214,7 @@ function validateEnvelope(raw: unknown): ChannelEnvelope {
     };
   }
   if (obj.type === "ack") {
-    if (typeof obj.id !== "string" || obj.id.length === 0 || obj.id.length > 128) {
+    if (!isValidMessageId(obj.id)) {
       throw new ProtocolError("INVALID_ENVELOPE", "Invalid ack envelope fields");
     }
     return { type: "ack", id: obj.id };

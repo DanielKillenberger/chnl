@@ -1,3 +1,4 @@
+import { isValidIsoTimestamp, isValidMessageId } from "@agentchannel/protocol";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createServer,
@@ -6,6 +7,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Socket } from "node:net";
+import { scanSecrets } from "./dlp.js";
 import type { GuardMode } from "./guard.js";
 import { MAX_WATCH_CLIENT_BUFFERED_BYTES } from "./watch-bus.js";
 import { WATCH_CSP, WATCH_HTML } from "./watch-ui.js";
@@ -15,15 +17,10 @@ export const DEFAULT_MAX_WATCH_REPLAY_MESSAGES = 500;
 export const DEFAULT_MAX_WATCH_REPLAY_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_CLOSED_TOKEN_RETENTION_MS = 60_000;
 export const DEFAULT_WATCH_HEARTBEAT_MS = 15_000;
-export const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
-export const MAX_PENDING_APPROVALS_PER_CHANNEL = 64;
 const MAX_CONTROL_BODY_BYTES = 4096;
-const APPROVAL_PATH_RE = /^\/approvals\/([A-Za-z0-9_-]{8,64})$/;
 
 export type WatchTransport = "relay" | "hybrid" | "direct";
-export type WatchApprovalDirection = "in" | "out";
-export type WatchApprovalAction = "allow" | "redact" | "cancel" | "drop";
-export type WatchApprovalResolution = WatchApprovalAction | "timeout" | "channel_closed";
+export type WatchNoticeKind = "awaiting_approval" | "blocked" | "redacted" | "info";
 
 export interface WatchSasInfo {
   readonly words: string;
@@ -31,44 +28,10 @@ export interface WatchSasInfo {
   readonly hex: string;
 }
 
-export interface WatchApprovalFinding {
-  readonly rule_id: string;
-  readonly category: string;
-  readonly label: string;
-  readonly masked_preview: string;
-}
-
-export interface WatchApprovalPublicItem {
-  readonly id: string;
-  readonly direction: WatchApprovalDirection;
+export interface WatchStatusNotice {
+  readonly kind: WatchNoticeKind;
+  readonly text: string;
   readonly at: string;
-  readonly sender?: string;
-  readonly to?: string;
-  /** Safe display text: for outbound DLP holds this is ALWAYS redacted_preview, never raw secrets. */
-  readonly preview: string;
-  readonly reason: string;
-  readonly findings?: readonly WatchApprovalFinding[];
-  readonly can_redact?: boolean;
-  readonly sanitized_hidden_chars?: number;
-}
-
-export interface EnqueueApprovalParams {
-  readonly direction: WatchApprovalDirection;
-  readonly preview: string;
-  readonly reason: string;
-  readonly at?: string;
-  readonly sender?: string;
-  readonly to?: string;
-  readonly findings?: readonly WatchApprovalFinding[];
-  readonly canRedact?: boolean;
-  readonly sanitizedHiddenChars?: number;
-  /** Timeout in ms (0 or undefined = no automatic timeout; cleared on close). */
-  readonly timeoutMs?: number;
-}
-
-export interface EnqueuedApproval {
-  readonly id: string;
-  readonly promise: Promise<WatchApprovalResolution>;
 }
 
 export interface WatchReplayMessage {
@@ -98,7 +61,6 @@ export interface RegisterWatchChannelParams {
 
 export interface WatchHttpServerOptions {
   readonly onCloseChannel: (channelId: string) => Promise<void> | void;
-  readonly onGuardModeChange?: (channelId: string, mode: GuardMode) => Promise<void> | void;
   readonly maxClients?: number;
   readonly maxReplayMessages?: number;
   readonly maxReplayBytes?: number;
@@ -106,17 +68,9 @@ export interface WatchHttpServerOptions {
   readonly heartbeatIntervalMs?: number;
 }
 
-interface BufferedWatchMessage {
-  readonly message: WatchReplayMessage;
-  readonly bytes: number;
-}
-
-interface PendingApprovalEntry {
-  publicItem: WatchApprovalPublicItem;
-  resolve: (resolution: WatchApprovalResolution) => void;
-  timer: NodeJS.Timeout | null;
-  settled: boolean;
-}
+type BufferedWatchEntry =
+  | { readonly kind: "message"; readonly message: WatchReplayMessage; readonly bytes: number }
+  | { readonly kind: "notice"; readonly notice: WatchStatusNotice; readonly bytes: number };
 
 interface WatchSseClient {
   readonly res: ServerResponse;
@@ -135,14 +89,14 @@ interface WatchChannelRecord {
   purpose?: string;
   expiresAt: string;
   transport: WatchTransport;
-  guard: GuardMode;
+  readonly guard: GuardMode;
   maxPeers: number;
   peerCount: number;
   sas?: WatchSasInfo;
   closedReason?: string;
-  readonly messages: BufferedWatchMessage[];
+  readonly replay: BufferedWatchEntry[];
+  messageCount: number;
   replayBytes: number;
-  readonly pendingApprovals: Map<string, PendingApprovalEntry>;
   readonly clients: Set<WatchSseClient>;
   evictionTimer: NodeJS.Timeout | null;
 }
@@ -176,6 +130,15 @@ function toMessageEvent(msg: WatchReplayMessage): Record<string, unknown> {
   };
 }
 
+function toNoticeEvent(notice: WatchStatusNotice): Record<string, unknown> {
+  return {
+    type: "notice",
+    kind: notice.kind,
+    text: notice.text,
+    at: notice.at,
+  };
+}
+
 function measureMessageBytes(msg: WatchReplayMessage): number {
   return (
     Buffer.byteLength(msg.id, "utf8") +
@@ -187,9 +150,17 @@ function measureMessageBytes(msg: WatchReplayMessage): number {
   );
 }
 
+function measureNoticeBytes(notice: WatchStatusNotice): number {
+  return (
+    Buffer.byteLength(notice.kind, "utf8") +
+    Buffer.byteLength(notice.text, "utf8") +
+    Buffer.byteLength(notice.at, "utf8") +
+    64
+  );
+}
+
 export class WatchHttpServer {
   private readonly onCloseChannel: (channelId: string) => Promise<void> | void;
-  private readonly onGuardModeChange?: (channelId: string, mode: GuardMode) => Promise<void> | void;
   private readonly maxClients: number;
   private readonly maxReplayMessages: number;
   private readonly maxReplayBytes: number;
@@ -208,7 +179,6 @@ export class WatchHttpServer {
 
   constructor(options: WatchHttpServerOptions) {
     this.onCloseChannel = options.onCloseChannel;
-    this.onGuardModeChange = options.onGuardModeChange;
     this.maxClients = Math.max(1, options.maxClients ?? DEFAULT_MAX_WATCH_HTTP_CLIENTS);
     this.maxReplayMessages = Math.max(
       1,
@@ -246,11 +216,7 @@ export class WatchHttpServer {
   }
 
   getCachedMessageCount(channelId: string): number {
-    return this.channelsById.get(channelId)?.messages.length ?? 0;
-  }
-
-  getPendingApprovalCount(channelId: string): number {
-    return this.channelsById.get(channelId)?.pendingApprovals.size ?? 0;
+    return this.channelsById.get(channelId)?.messageCount ?? 0;
   }
 
   getGuardMode(channelId: string): GuardMode | undefined {
@@ -345,16 +311,20 @@ export class WatchHttpServer {
       peerCount: params.peerCount ?? (isClosed ? 0 : params.status === "connected" ? 2 : 1),
       ...(!isClosed && params.sas ? { sas: params.sas } : {}),
       ...(isClosed && params.closedReason ? { closedReason: params.closedReason } : {}),
-      messages: [],
+      replay: [],
+      messageCount: 0,
       replayBytes: 0,
-      pendingApprovals: new Map<string, PendingApprovalEntry>(),
       clients: new Set<WatchSseClient>(),
       evictionTimer: null,
     };
 
     if (!isClosed && params.initialMessages) {
       for (const msg of params.initialMessages) {
-        this.appendReplay(record, msg);
+        this.appendReplay(record, {
+          kind: "message",
+          message: msg,
+          bytes: measureMessageBytes(msg),
+        });
       }
     }
 
@@ -376,121 +346,6 @@ export class WatchHttpServer {
       return undefined;
     }
     return `http://127.0.0.1:${this.boundPort}/#${record.tokenBytes.toString("utf8")}`;
-  }
-
-  setGuardMode(channelId: string, mode: GuardMode): void {
-    const record = this.channelsById.get(channelId);
-    if (!record || record.status === "closed" || record.guard === mode) {
-      return;
-    }
-    record.guard = mode;
-    this.broadcast(record, { type: "guard", mode });
-  }
-
-  enqueueApproval(channelId: string, params: EnqueueApprovalParams): EnqueuedApproval | null {
-    const record = this.channelsById.get(channelId);
-    if (!record || record.status === "closed") {
-      return null;
-    }
-    if (record.pendingApprovals.size >= MAX_PENDING_APPROVALS_PER_CHANNEL) {
-      return null;
-    }
-
-    const id = randomBytes(12).toString("base64url");
-    const publicItem: WatchApprovalPublicItem = {
-      id,
-      direction: params.direction,
-      at: params.at ?? new Date().toISOString(),
-      ...(params.sender ? { sender: params.sender } : {}),
-      ...(params.to ? { to: params.to } : {}),
-      preview: params.preview,
-      reason: params.reason,
-      ...(params.findings && params.findings.length > 0 ? { findings: params.findings } : {}),
-      ...(params.canRedact ? { can_redact: true } : {}),
-      ...(params.sanitizedHiddenChars && params.sanitizedHiddenChars > 0
-        ? { sanitized_hidden_chars: params.sanitizedHiddenChars }
-        : {}),
-    };
-
-    let resolveFn!: (resolution: WatchApprovalResolution) => void;
-    const promise = new Promise<WatchApprovalResolution>((resolve) => {
-      resolveFn = resolve;
-    });
-
-    const entry: PendingApprovalEntry = {
-      publicItem,
-      resolve: resolveFn,
-      timer: null,
-      settled: false,
-    };
-
-    if (params.timeoutMs !== undefined && params.timeoutMs > 0) {
-      const timer = setTimeout(() => {
-        this.settleApproval(record, id, "timeout", true);
-      }, params.timeoutMs);
-      timer.unref();
-      entry.timer = timer;
-    }
-
-    record.pendingApprovals.set(id, entry);
-    this.broadcast(record, { type: "approval_pending", approval: publicItem });
-    return { id, promise };
-  }
-
-  cancelApproval(
-    channelId: string,
-    approvalId: string,
-    resolution: "timeout" | "channel_closed" | "cancel" | "drop" = "cancel",
-  ): boolean {
-    const record = this.channelsById.get(channelId);
-    if (!record) {
-      return false;
-    }
-    return this.settleApproval(record, approvalId, resolution, true);
-  }
-
-  private settleApproval(
-    record: WatchChannelRecord,
-    approvalId: string,
-    resolution: WatchApprovalResolution,
-    broadcast: boolean,
-  ): boolean {
-    const entry = record.pendingApprovals.get(approvalId);
-    if (!entry || entry.settled) {
-      return false;
-    }
-    entry.settled = true;
-    record.pendingApprovals.delete(approvalId);
-    if (entry.timer) {
-      clearTimeout(entry.timer);
-      entry.timer = null;
-    }
-    const direction = entry.publicItem.direction;
-    // Wipe preview/findings references from RAM immediately on settlement.
-    entry.publicItem = {
-      id: approvalId,
-      direction,
-      at: "",
-      preview: "",
-      reason: "",
-    };
-    if (broadcast && record.status !== "closed") {
-      this.broadcast(record, {
-        type: "approval_resolved",
-        id: approvalId,
-        action: resolution,
-        direction,
-      });
-    }
-    entry.resolve(resolution);
-    return true;
-  }
-
-  private wipePendingApprovals(record: WatchChannelRecord): void {
-    for (const [id] of [...record.pendingApprovals.entries()]) {
-      this.settleApproval(record, id, "channel_closed", false);
-    }
-    record.pendingApprovals.clear();
   }
 
   updatePurpose(channelId: string, purpose: string): void {
@@ -594,8 +449,41 @@ export class WatchHttpServer {
     if (!record || record.status === "closed") {
       return;
     }
-    this.appendReplay(record, msg);
-    this.broadcast(record, toMessageEvent(msg));
+    const safeId =
+      isValidMessageId(msg.id) && !scanSecrets(msg.id).detected ? msg.id : "[redacted-id]";
+    const safeAt = isValidIsoTimestamp(msg.at) ? msg.at : new Date().toISOString();
+    const safeMsg: WatchReplayMessage =
+      safeId === msg.id && safeAt === msg.at ? msg : { ...msg, id: safeId, at: safeAt };
+    this.appendReplay(record, {
+      kind: "message",
+      message: safeMsg,
+      bytes: measureMessageBytes(safeMsg),
+    });
+    this.broadcast(record, toMessageEvent(safeMsg));
+  }
+
+  /**
+   * Emit a strictly read-only status notice (never containing raw secrets).
+   */
+  recordNotice(
+    channelId: string,
+    notice: { readonly kind: WatchNoticeKind; readonly text: string; readonly at?: string },
+  ): void {
+    const record = this.channelsById.get(channelId);
+    if (!record || record.status === "closed") {
+      return;
+    }
+    const entry: WatchStatusNotice = {
+      kind: notice.kind,
+      text: notice.text,
+      at: notice.at ?? new Date().toISOString(),
+    };
+    this.appendReplay(record, {
+      kind: "notice",
+      notice: entry,
+      bytes: measureNoticeBytes(entry),
+    });
+    this.broadcast(record, toNoticeEvent(entry));
   }
 
   markClosed(channelId: string, reason?: string): void {
@@ -606,9 +494,9 @@ export class WatchHttpServer {
     record.status = "closed";
     record.closedReason = reason;
 
-    // Immediately cancel & wipe all pending approvals, cached plaintext, and metadata from RAM on close.
-    this.wipePendingApprovals(record);
-    record.messages.length = 0;
+    // Immediately wipe all cached plaintext and metadata from RAM on close.
+    record.replay.length = 0;
+    record.messageCount = 0;
     record.replayBytes = 0;
     record.purpose = undefined;
     record.sas = undefined;
@@ -714,8 +602,8 @@ export class WatchHttpServer {
       clearTimeout(record.evictionTimer);
       record.evictionTimer = null;
     }
-    this.wipePendingApprovals(record);
-    record.messages.length = 0;
+    record.replay.length = 0;
+    record.messageCount = 0;
     record.replayBytes = 0;
     record.purpose = undefined;
     record.sas = undefined;
@@ -731,20 +619,25 @@ export class WatchHttpServer {
     }
   }
 
-  private appendReplay(record: WatchChannelRecord, msg: WatchReplayMessage): void {
-    const bytes = measureMessageBytes(msg);
-    if (bytes <= this.maxReplayBytes) {
+  private appendReplay(record: WatchChannelRecord, entry: BufferedWatchEntry): void {
+    if (entry.bytes <= this.maxReplayBytes) {
       while (
-        record.messages.length >= this.maxReplayMessages ||
-        (record.messages.length > 0 && record.replayBytes + bytes > this.maxReplayBytes)
+        record.replay.length >= this.maxReplayMessages ||
+        (record.replay.length > 0 && record.replayBytes + entry.bytes > this.maxReplayBytes)
       ) {
-        const dropped = record.messages.shift();
+        const dropped = record.replay.shift();
         if (dropped) {
           record.replayBytes = Math.max(0, record.replayBytes - dropped.bytes);
+          if (dropped.kind === "message") {
+            record.messageCount = Math.max(0, record.messageCount - 1);
+          }
         }
       }
-      record.messages.push({ message: msg, bytes });
-      record.replayBytes += bytes;
+      record.replay.push(entry);
+      record.replayBytes += entry.bytes;
+      if (entry.kind === "message") {
+        record.messageCount++;
+      }
     }
   }
 
@@ -1052,13 +945,6 @@ export class WatchHttpServer {
       res.flushHeaders?.();
 
       const isClosed = record.status === "closed";
-      const pendingApprovalFrames = isClosed
-        ? []
-        : [...record.pendingApprovals.values()].map((entry) =>
-            sseFrame({ type: "approval_pending", approval: entry.publicItem }),
-          );
-      // Keep the snapshot frame compact (never pack large pending approvals into one SSE frame);
-      // stream each pending approval individually through bounded catch-up frames.
       const snapshotPayload = sseFrame({
         type: "snapshot",
         channel_id: record.channelId,
@@ -1072,7 +958,6 @@ export class WatchHttpServer {
         ...(!isClosed && record.sas ? { sas: record.sas } : {}),
         ...(record.closedReason ? { reason: record.closedReason } : {}),
         messages: [],
-        pending_approvals: [],
       });
 
       if (isClosed) {
@@ -1083,10 +968,11 @@ export class WatchHttpServer {
       const client: WatchSseClient = {
         res,
         draining: true,
-        backlogFrames: [
-          ...record.messages.map((entry) => sseFrame(toMessageEvent(entry.message))),
-          ...pendingApprovalFrames,
-        ],
+        backlogFrames: record.replay.map((entry) =>
+          entry.kind === "message"
+            ? sseFrame(toMessageEvent(entry.message))
+            : sseFrame(toNoticeEvent(entry.notice)),
+        ),
         queuedFrames: [],
         queuedBytes: 0,
         closedFrame: null,
@@ -1138,122 +1024,6 @@ export class WatchHttpServer {
         this.markClosed(record.channelId, "closed_from_watch");
       }
       this.sendJson(res, 200, { closed: true });
-      return;
-    }
-
-    if (pathname === "/guard") {
-      if (method !== "POST") {
-        this.sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      if (url.searchParams.has("token")) {
-        this.sendJson(res, 400, {
-          error: "Bearer token must be sent in the Authorization header, never in query string",
-        });
-        return;
-      }
-      const record = this.authenticateBearer(req);
-      if (!record) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      const rawBody = await this.readBoundedText(req, res, MAX_CONTROL_BODY_BYTES);
-      if (rawBody === null) {
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBody);
-      } catch {
-        this.sendJson(res, 400, { error: "Invalid JSON body" });
-        return;
-      }
-      const mode =
-        parsed && typeof parsed === "object" && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>).mode
-          : undefined;
-      if (mode !== "standard" && mode !== "strict") {
-        this.sendJson(res, 400, { error: 'Invalid guard mode; expected "standard" or "strict"' });
-        return;
-      }
-      if (record.status === "closed") {
-        this.sendJson(res, 409, { error: "Channel is closed" });
-        return;
-      }
-      try {
-        await this.onGuardModeChange?.(record.channelId, mode);
-      } catch {
-        this.sendJson(res, 500, { error: "Failed to update guard mode" });
-        return;
-      }
-      this.setGuardMode(record.channelId, mode);
-      this.sendJson(res, 200, { guard: record.guard });
-      return;
-    }
-
-    const approvalMatch = APPROVAL_PATH_RE.exec(pathname);
-    if (approvalMatch) {
-      if (method !== "POST") {
-        this.sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      if (url.searchParams.has("token")) {
-        this.sendJson(res, 400, {
-          error: "Bearer token must be sent in the Authorization header, never in query string",
-        });
-        return;
-      }
-      const record = this.authenticateBearer(req);
-      if (!record) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      const rawBody = await this.readBoundedText(req, res, MAX_CONTROL_BODY_BYTES);
-      if (rawBody === null) {
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBody);
-      } catch {
-        this.sendJson(res, 400, { error: "Invalid JSON body" });
-        return;
-      }
-      const action =
-        parsed && typeof parsed === "object" && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>).action
-          : undefined;
-      if (action !== "allow" && action !== "redact" && action !== "cancel" && action !== "drop") {
-        this.sendJson(res, 400, {
-          error: 'Invalid approval action; expected "allow", "redact", "cancel", or "drop"',
-        });
-        return;
-      }
-      const approvalId = approvalMatch[1]!;
-      const entry = record.pendingApprovals.get(approvalId);
-      if (!entry || entry.settled) {
-        this.sendJson(res, 404, { error: "Approval not found or already resolved" });
-        return;
-      }
-      const dir = entry.publicItem.direction;
-      if (dir === "out") {
-        if (action === "drop") {
-          this.sendJson(res, 400, { error: 'Outbound approvals accept "allow", "redact", or "cancel"' });
-          return;
-        }
-        if (action === "redact" && !entry.publicItem.can_redact) {
-          this.sendJson(res, 400, { error: "Redaction is not available for this approval item" });
-          return;
-        }
-      } else {
-        if (action !== "allow" && action !== "drop") {
-          this.sendJson(res, 400, { error: 'Inbound approvals accept "allow" or "drop"' });
-          return;
-        }
-      }
-
-      this.settleApproval(record, approvalId, action, true);
-      this.sendJson(res, 200, { id: approvalId, action, resolved: true });
       return;
     }
 
