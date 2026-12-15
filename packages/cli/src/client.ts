@@ -91,11 +91,15 @@ export interface ReceivedMessage {
   readonly sent_at: string;
   readonly from?: PeerInfo;
   readonly to?: PeerInfo;
+  /** Local-only flag on outgoing events indicating the message was redacted before encryption. */
+  readonly redacted?: boolean;
 }
 
 export interface SendOptions {
   readonly to?: string;
   readonly ackTimeoutMs?: number;
+  /** Local-only metadata carried onto the local "outgoing" event (never serialized on wire). */
+  readonly redacted?: boolean;
 }
 
 export interface SendResult {
@@ -1011,11 +1015,13 @@ export class ChannelPeer extends EventEmitter {
       typeof ackTimeoutOrOptions === "number"
         ? ackTimeoutOrOptions
         : (ackTimeoutOrOptions?.ackTimeoutMs ?? 5_000);
+    const redacted =
+      typeof ackTimeoutOrOptions === "object" && ackTimeoutOrOptions?.redacted === true;
     validateMessageText(text);
 
     if (this.state === "waiting") {
       if (this.role === "initiator") {
-        const queued = this.enqueuePreJoinMessage(text);
+        const queued = this.enqueuePreJoinMessage(text, redacted);
         return {
           message_id: queued.id,
           delivered: false,
@@ -1063,7 +1069,12 @@ export class ChannelPeer extends EventEmitter {
       }
       throw new Error("Active channel transport is not open");
     }
-    this.emit("outgoing", { id: messageId, text, sent_at: sentAt });
+    this.emit("outgoing", {
+      id: messageId,
+      text,
+      sent_at: sentAt,
+      ...(redacted ? { redacted: true } : {}),
+    } satisfies ReceivedMessage);
 
     const delivered = await ackPromise;
     return { message_id: messageId, delivered, status: "sent", transport: sentTransport };
@@ -1223,7 +1234,7 @@ export class ChannelPeer extends EventEmitter {
     this.finalizeClose(finalReason, true, true);
   }
 
-  private enqueuePreJoinMessage(text: string): ReceivedMessage {
+  private enqueuePreJoinMessage(text: string, redacted = false): ReceivedMessage {
     if (this.preJoinQueue.length >= MAX_PRE_JOIN_QUEUE) {
       throw new Error(
         `Pre-join outbound queue is full (max ${MAX_PRE_JOIN_QUEUE} messages). Wait for the peer to join before sending more.`,
@@ -1233,6 +1244,7 @@ export class ChannelPeer extends EventEmitter {
       id: randomUUID(),
       text,
       sent_at: new Date().toISOString(),
+      ...(redacted ? { redacted: true } : {}),
     };
     this.preJoinQueue.push(item);
     this.hasSentOutbound = true;

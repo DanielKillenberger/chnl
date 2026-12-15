@@ -89,8 +89,6 @@ interface ChannelGuardState {
   readonly inboundWaiters: Set<() => void>;
   readonly pendingRosterEvents: RoomRosterEvent[];
   ingestChain: Promise<void>;
-  activeRedactedSend: boolean;
-  readonly redactedOutgoingIds: Set<string>;
 }
 
 const PEER_ID_SYNTAX_RE = /^p[1-9]\d*$/;
@@ -294,8 +292,6 @@ export class AgentChannelMcpRuntime {
       inboundWaiters: new Set<() => void>(),
       pendingRosterEvents: [],
       ingestChain: Promise.resolve(),
-      activeRedactedSend: false,
-      redactedOutgoingIds: new Set<string>(),
     };
   }
 
@@ -320,8 +316,6 @@ export class AgentChannelMcpRuntime {
     guardState.inFlightInboundCount = 0;
     guardState.inFlightInboundBytes = 0;
     guardState.pendingRosterEvents.length = 0;
-    guardState.activeRedactedSend = false;
-    guardState.redactedOutgoingIds.clear();
     this.wakeGuardWaiters(guardState);
   }
 
@@ -837,16 +831,11 @@ export class AgentChannelMcpRuntime {
 
       // Independently redact at the telemetry boundary so concurrent sends, pre-join flushes,
       // or transport recovery can NEVER leak raw detected secrets into Watch HTTP or Watch Bus.
-      // Distinguish display-only masking after Allow Once (redacted omitted) from messages that
-      // were actually redacted before transmission (redacted: true).
+      // Per-message `msg.redacted` carries true redaction attribution without shared mutable state,
+      // distinguishing display-only masking after Allow Once from messages redacted pre-transmission.
       const telemetryScan = scanSecrets(msg.text);
       const telemetryText = telemetryScan.detected ? telemetryScan.redacted_preview : msg.text;
-      const queuedRedacted = guardState.redactedOutgoingIds.delete(msg.id);
-      const transmittedRedacted =
-        !telemetryScan.detected && (queuedRedacted || guardState.activeRedactedSend);
-      if (guardState.activeRedactedSend) {
-        guardState.activeRedactedSend = false;
-      }
+      const transmittedRedacted = !telemetryScan.detected && msg.redacted === true;
 
       this.watchHttp?.recordMessage(peer.channelId, {
         id: msg.id,
@@ -1601,19 +1590,14 @@ export class AgentChannelMcpRuntime {
 
           const sendTo = boundPeerId ?? to;
           guardState.hasSentOutbound = true;
-          guardState.activeRedactedSend = wasRedacted;
-          let result;
-          try {
-            result = await peer.send(
-              textToSend,
-              sendTo !== undefined ? { to: sendTo } : undefined,
-            );
-            if (wasRedacted && result.status === "queued_until_peer_joins") {
-              guardState.redactedOutgoingIds.add(result.message_id);
-            }
-          } finally {
-            guardState.activeRedactedSend = false;
-          }
+          const sendOpts =
+            sendTo !== undefined || wasRedacted
+              ? {
+                  ...(sendTo !== undefined ? { to: sendTo } : {}),
+                  ...(wasRedacted ? { redacted: true } : {}),
+                }
+              : undefined;
+          const result = await peer.send(textToSend, sendOpts);
 
           return jsonToolResult({
             message_id: result.message_id,

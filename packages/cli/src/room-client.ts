@@ -508,6 +508,7 @@ export class GroupRoomPeer extends EventEmitter {
         ? { ackTimeoutMs: ackTimeoutOrOptions }
         : (ackTimeoutOrOptions ?? {});
     const ackTimeoutMs = opts.ackTimeoutMs ?? 5_000;
+    const redacted = opts.redacted === true;
 
     if (this.state === "closed") {
       throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
@@ -574,6 +575,7 @@ export class GroupRoomPeer extends EventEmitter {
         sent_at: sentAt,
         from: this.getSelfInfo(),
         to: targetInfo,
+        ...(redacted ? { redacted: true } : {}),
       } satisfies ReceivedMessage);
 
       const delivered = await ackPromise;
@@ -604,7 +606,7 @@ export class GroupRoomPeer extends EventEmitter {
     const broadcastRecipients = this.getBroadcastRecipients();
     if (broadcastRecipients.length === 0) {
       if (this.isOwner && this.state === "waiting") {
-        const queued = this.enqueuePreJoinMessage(text);
+        const queued = this.enqueuePreJoinMessage(text, redacted);
         return {
           message_id: queued.id,
           delivered: false,
@@ -656,6 +658,7 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: sentAt,
       from: this.getSelfInfo(),
+      ...(redacted ? { redacted: true } : {}),
     } satisfies ReceivedMessage);
 
     return {
@@ -869,7 +872,7 @@ export class GroupRoomPeer extends EventEmitter {
     this.finalizeClose(reason ?? "closed_by_local", true, true);
   }
 
-  private enqueuePreJoinMessage(text: string): ReceivedMessage {
+  private enqueuePreJoinMessage(text: string, redacted = false): ReceivedMessage {
     if (this.preJoinQueue.length >= MAX_PRE_JOIN_QUEUE) {
       throw new Error(
         `Pre-join outbound queue is full (max ${MAX_PRE_JOIN_QUEUE} messages). Wait for a peer to join before sending more.`,
@@ -880,6 +883,7 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: new Date().toISOString(),
       from: this.getSelfInfo(),
+      ...(redacted ? { redacted: true } : {}),
     };
     // Preflight encoded JSON + AEAD overhead BEFORE accepting into the pre-join queue!
     this.assertEnvelopeFitsGroupFrame(
