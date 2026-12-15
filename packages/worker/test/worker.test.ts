@@ -515,7 +515,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(secHtml).toContain("<code>127.0.0.1</code>");
     expect(secHtml).toContain("Does Shield detect personal data (PII)?");
     expect(secHtml).toContain("review personal data before sharing");
-    expect(secHtml).toContain("the relay still sees your connection");
+    expect(secHtml).toContain("The relay still sees your connection");
+    expect(secHtml).toContain("only sets the default; an explicit mode:");
 
     const codexHtml = await (await fetch(`${origin}/guides/claude-code-to-codex`)).text();
     expect(codexHtml).toContain('<li id="antigravity"><strong>Antigravity 2.0:</strong> <code>~/.gemini/config/mcp_config.json</code>');
@@ -752,6 +753,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       [`/api/channels/${fakeId}`],
       ["/api/channels/not-valid"],
       ["/ws/not-valid"],
+      // Valid ID without Upgrade reaches the Durable Object's 426 JSON path
+      [`/ws/${fakeId}`],
       ["/api/channels", { method: "POST", body: "{bad json" }],
       ["/security", { method: "POST" }],
       ...SEO_PAGE_PATHS.map((p): [string] => [p]),
@@ -761,6 +764,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(res.headers.get("x-content-type-options"), path).toBe("nosniff");
       const type = res.headers.get("content-type") ?? "";
       if (path !== SEO_STYLE_PATH) expect(type, path).not.toContain("text/css");
+      if (path === `/ws/${fakeId}`) expect(res.status, path).toBe(426);
       await res.arrayBuffer();
     }
 
@@ -926,6 +930,15 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(llmsText).toMatch(new RegExp(`\\]\\(https://chnl\\.dev${path.replace(/\//g, "\\/")}\\)`));
     }
     expect(llmsText).toContain("[Full docs](https://chnl.dev/llms-full.txt)");
+    // llmstxt.org: only H1 and H2 headings; every H2 section is a file list of one link per item
+    expect(llmsText).not.toMatch(/^#{3,} /m);
+    const h2Sections = llmsText.split(/^## .*$/m).slice(1);
+    expect(h2Sections.length).toBeGreaterThan(0);
+    for (const section of h2Sections) {
+      for (const line of section.split("\n").filter((l) => l.trim() !== "")) {
+        expect(line).toMatch(/^- \[[^\]]+\]\(https:\/\/[^)\s]+\)(?::[^[\]]*)?$/);
+      }
+    }
     expect(llmsText).toContain("amber-lynx-4k9#<22-char-key>");
     expect(llmsText).toContain("Do NOT write a custom bridge or script.");
     expect(llmsText).toContain("`#<key>`");

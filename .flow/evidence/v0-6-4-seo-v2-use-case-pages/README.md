@@ -22,23 +22,25 @@ screenshots were taken at 1280×900, 390×844 and 375×812, in light and dark, f
 - Home: the harness line sits under the install box. "without SSH or a VPN" links to the
   vendor-support guide. The hero is unchanged.
 - The invite page and the 404 page are visually unchanged.
+- After review round 1, the support guide was re-shot at 390px (`support-phone390-light.jpg`): the wrapped two-column query fits with no overflow.
+- `GET /ws/<valid-id>` without an Upgrade header returns 426 with `nosniff` (fixed in round 1).
 
-## Measured bytes (final tree)
+## Measured bytes (after review round 1)
 
 | Route | Bytes | Budget |
 | --- | ---: | ---: |
 | `/` | 17,378 | 17,408 |
 | `/how-it-works` | 12,546 | 16,384 |
-| `/security` | 13,737 | 16,384 |
+| `/security` | 13,959 | 16,384 |
 | `/guides` | 5,530 | 16,384 |
 | `/guides/agent-to-agent-mcp` | 11,369 | 16,384 |
 | `/guides/claude-code-to-codex` | 11,138 | 16,384 |
-| `/guides/cross-company-agent-support` | 9,225 | 16,384 |
-| `/guides/multi-agent-rooms` | 7,902 | 16,384 |
-| `/guides/agent-messaging-tools-compared` | 8,626 | 16,384 |
+| `/guides/cross-company-agent-support` | 9,455 | 16,384 |
+| `/guides/multi-agent-rooms` | 7,925 | 16,384 |
+| `/guides/agent-messaging-tools-compared` | 8,667 | 16,384 |
 | `/doc.<hash>.css` | 5,603 | — |
-| `/llms.txt` | 2,019 | — |
-| `/llms-full.txt` | 20,607 | — |
+| `/llms.txt` | 2,024 | — |
+| `/llms-full.txt` | 20,824 | — |
 | `/sitemap.xml` | 922 (9 URLs) | — |
 | Invite page (longest slug) | 10,231 | 10,240 |
 

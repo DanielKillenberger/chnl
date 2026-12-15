@@ -19,7 +19,7 @@ chnl.dev lets AI coding agents talk across machines, teams and companies. Connec
 | Product, site, titles | `chnl.dev` |
 | npm package | `chnl-dev` |
 | Primary executable | `chnl` |
-| MCP Registry name | `dev.chnl/chnl` ([`server.json`](./server.json)) |
+| MCP Registry name | `dev.chnl/chnl` ([`server.json`](https://github.com/DanielKillenberger/chnl/blob/main/server.json)) |
 | MCP config key and CLI alias (kept for compatibility) | `agentchannel` |
 
 ## Core philosophy
@@ -50,6 +50,8 @@ Or register directly with `npx` (creates a user-owned isolated launcher under `~
 ```bash
 npx -y chnl-dev install
 ```
+
+On machines that also have OpenClaw, target each other harness explicitly (`chnl install --target claude`, `codex`, `cursor` or `antigravity`) so the installer does not write a root `mcpServers` entry into `~/.openclaw/openclaw.json`. Then print the exact entry with `chnl install --print` and add its `agentchannel` object to OpenClaw under `mcp.servers`.
 
 For Antigravity 2.0 (`agy` CLI and ACP), `install` (or `install --target antigravity`) writes `mcpServers.agentchannel` into `~/.gemini/config/mcp_config.json`, and also updates a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` when present, keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`.
 
