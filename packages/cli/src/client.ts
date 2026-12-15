@@ -156,6 +156,11 @@ export interface OpenChannelOptions {
 export interface JoinChannelOptions {
   url: string;
   name?: string;
+  /**
+   * Optional participant limit (`2..16`) approved during a prior channel preview.
+   * Rejects any mismatch from `GET /api/channels/<id>` before opening a WebSocket.
+   */
+  expectedMaxPeers?: number;
   handshakeTimeoutMs?: number;
   timeoutMs?: number;
   mode?: ChannelMode;
@@ -725,6 +730,11 @@ export class ChannelPeer extends EventEmitter {
   }
 
   static async join(options: JoinChannelOptions): Promise<ChannelPeer> {
+    if (options.expectedMaxPeers !== undefined && !isValidMaxPeers(options.expectedMaxPeers)) {
+      throw new Error(
+        `expected_max_peers must be an integer between ${MIN_MAX_PEERS} and ${MAX_MAX_PEERS}`,
+      );
+    }
     const mode = resolveChannelMode(options.mode);
     const p2pBinaryPath =
       mode === "p2p"
@@ -779,6 +789,12 @@ export class ChannelPeer extends EventEmitter {
       if (!isValidMaxPeers(maxPeers)) {
         zeroBytes(parsed.psk);
         throw new Error("Relay returned invalid max_peers");
+      }
+      if (options.expectedMaxPeers !== undefined && maxPeers !== options.expectedMaxPeers) {
+        zeroBytes(parsed.psk);
+        throw new Error(
+          `Channel max_peers mismatch (relay reported ${maxPeers}, expected ${options.expectedMaxPeers})`,
+        );
       }
       if (meta.peer_count !== undefined && meta.peer_count > maxPeers) {
         zeroBytes(parsed.psk);

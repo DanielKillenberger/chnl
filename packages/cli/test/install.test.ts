@@ -559,9 +559,13 @@ describe("CLI install and config helpers", () => {
     const outDir = makeTempHome();
     execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
 
-    const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
-    expect(pkgJson.version).toBe("0.6.3");
-    expect(PACKAGE_VERSION).toBe("0.6.3");
+    const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
+      version: string;
+      mcpName?: string;
+    };
+    expect(pkgJson.version).toBe("0.6.4");
+    expect(pkgJson.mcpName).toBe("dev.chnl/chnl");
+    expect(PACKAGE_VERSION).toBe("0.6.4");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -583,6 +587,7 @@ describe("CLI install and config helpers", () => {
     ) as {
       name: string;
       version: string;
+      mcpName?: string;
       repository?: { type?: string; url?: string };
       publishConfig?: { access?: string };
       files?: string[];
@@ -593,22 +598,37 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("0.6.3");
+    expect(packedPkg.version).toBe("0.6.4");
+    expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
     expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
-    expect(packedPkg.keywords?.length).toBeGreaterThan(0);
+    expect(packedPkg.keywords).toEqual(
+      expect.arrayContaining([
+        "mcp",
+        "multi-agent",
+        "cross-machine",
+        "p2p",
+        "quic",
+        "antigravity",
+        "openclaw",
+        "a2a",
+        "agent-communication",
+        "remote-debugging",
+      ]),
+    );
+    expect(new Set(packedPkg.keywords).size).toBe(packedPkg.keywords?.length);
     expect(packedPkg.bin).toEqual({
       "chnl-dev": "dist/bin.js",
       chnl: "dist/bin.js",
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "0.6.3",
-      "chnl-dev-linux-arm64": "0.6.3",
-      "chnl-dev-darwin-arm64": "0.6.3",
-      "chnl-dev-darwin-x64": "0.6.3",
-      "chnl-dev-windows-x64": "0.6.3",
+      "chnl-dev-linux-x64": "0.6.4",
+      "chnl-dev-linux-arm64": "0.6.4",
+      "chnl-dev-darwin-arm64": "0.6.4",
+      "chnl-dev-darwin-x64": "0.6.4",
+      "chnl-dev-windows-x64": "0.6.4",
     });
 
     const runtimeDeps = {
@@ -623,7 +643,157 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("0.6.3");
+    expect(cliVersion).toBe("0.6.4");
+  }, 20_000);
+
+  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@0.6.4 and MCP registry metadata", () => {
+    const cliDir = resolve(import.meta.dirname, "..");
+    const repoRoot = resolve(cliDir, "../..");
+    const cliPkg = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
+      name: string;
+      version: string;
+      mcpName?: string;
+    };
+    const serverJson = JSON.parse(readFileSync(join(repoRoot, "server.json"), "utf8")) as {
+      $schema: string;
+      name: string;
+      version: string;
+      packages: Array<{
+        registryType: string;
+        identifier: string;
+        version: string;
+        transport: { type: string };
+        packageArguments?: Array<{ type: string; value: string }>;
+      }>;
+    };
+
+    expect(serverJson.$schema).toBe(
+      "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    );
+    expect(cliPkg.mcpName).toBe("dev.chnl/chnl");
+    expect(serverJson.name).toBe(cliPkg.mcpName);
+    expect(serverJson.version).toBe(cliPkg.version);
+    expect(serverJson.packages).toHaveLength(1);
+    expect(serverJson.packages[0]).toEqual({
+      registryType: "npm",
+      identifier: "chnl-dev",
+      version: cliPkg.version,
+      transport: { type: "stdio" },
+      packageArguments: [{ type: "positional", value: "mcp" }],
+    });
+
+    for (const pkgName of [
+      "chnl-dev-darwin-arm64",
+      "chnl-dev-darwin-x64",
+      "chnl-dev-linux-arm64",
+      "chnl-dev-linux-x64",
+      "chnl-dev-windows-x64",
+    ]) {
+      const binPkg = JSON.parse(
+        readFileSync(join(repoRoot, "packages/p2p-bin", pkgName, "package.json"), "utf8"),
+      ) as { name: string; version: string };
+      expect(binPkg.name).toBe(pkgName);
+      expect(binPkg.version).toBe(cliPkg.version);
+    }
+  });
+
+  it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 6 tools", async () => {
+    const cliDir = resolve(import.meta.dirname, "..");
+    const { spawn } = await import("node:child_process");
+    const child = spawn(process.execPath, [join(cliDir, "dist/bin.js"), "mcp"], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, AGENTCHANNEL_WATCH_SOCK: join(makeTempHome(), "mcp-smoke.sock") },
+    });
+
+    try {
+      const responses = new Map<number, Record<string, unknown>>();
+      let buffer = "";
+      let notifyWaiter: (() => void) | null = null;
+
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        buffer += chunk;
+        let idx = buffer.indexOf("\n");
+        while (idx !== -1) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (line.length > 0) {
+            const msg = JSON.parse(line) as { id?: number } & Record<string, unknown>;
+            if (typeof msg.id === "number") {
+              responses.set(msg.id, msg);
+              notifyWaiter?.();
+            }
+          }
+          idx = buffer.indexOf("\n");
+        }
+      });
+
+      const waitForId = async (id: number, timeoutMs = 10_000): Promise<Record<string, unknown>> => {
+        const deadline = Date.now() + timeoutMs;
+        while (!responses.has(id)) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            throw new Error(`Timed out waiting for MCP JSON-RPC response id=${id}`);
+          }
+          await new Promise<void>((res) => {
+            const timer = setTimeout(res, Math.min(remaining, 100));
+            notifyWaiter = () => {
+              clearTimeout(timer);
+              res();
+            };
+          });
+        }
+        return responses.get(id)!;
+      };
+
+      const sendJsonRpc = (payload: Record<string, unknown>) => {
+        child.stdin.write(`${JSON.stringify(payload)}\n`);
+      };
+
+      sendJsonRpc({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "smoke-test", version: "0.0.1" },
+        },
+      });
+      const initRes = (await waitForId(1)) as {
+        result?: { serverInfo?: { name?: string; version?: string } };
+      };
+      expect(initRes.result?.serverInfo?.version).toBe("0.6.4");
+
+      sendJsonRpc({ jsonrpc: "2.0", method: "notifications/initialized" });
+      sendJsonRpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+
+      const toolsRes = (await waitForId(2)) as {
+        result?: { tools?: Array<{ name: string }> };
+      };
+      const toolNames = (toolsRes.result?.tools ?? []).map((t) => t.name).sort();
+      expect(toolNames).toEqual([
+        "channel_close",
+        "channel_join",
+        "channel_leave",
+        "channel_open",
+        "channel_recv",
+        "channel_send",
+      ]);
+    } finally {
+      child.stdin.end();
+      child.kill("SIGTERM");
+      await new Promise<void>((res) => {
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          res();
+        }, 3_000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          res();
+        });
+      });
+    }
   }, 20_000);
 
   it("preserves existing strict --guard CLI arg and CHNL_GUARD env var across JSON and Codex TOML harnesses on re-install (B9)", () => {
