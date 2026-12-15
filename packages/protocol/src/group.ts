@@ -21,6 +21,7 @@ import {
 } from "./room-wire.js";
 import { formatSas, type SasFingerprint } from "./sas.js";
 import {
+  isReservedAckId,
   isValidIsoTimestamp,
   isValidMessageId,
   MAX_MESSAGE_BYTES,
@@ -107,6 +108,7 @@ function validateGroupMsgEnvelope(raw: unknown): GroupMsgEnvelope {
   if (
     obj.type !== "msg" ||
     !isValidMessageId(obj.id) ||
+    isReservedAckId(obj.id) ||
     typeof obj.text !== "string" ||
     !isValidIsoTimestamp(obj.sent_at)
   ) {
