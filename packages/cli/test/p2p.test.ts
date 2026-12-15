@@ -40,6 +40,7 @@ import {
   validateP2pBinaryFile,
   WATCH_HINT,
 } from "../src/index.js";
+import { PLATFORM_P2P_PACKAGES } from "../src/p2p-binary.js";
 
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
@@ -1046,11 +1047,14 @@ describe("v0.4.0 direct P2P QUIC promotion, modes, backward compat, and binary s
     const decoyRoot = mkdtempSync(join(tmpdir(), "ac-nodepath-"));
     cleanups.push(() => rmSync(decoyRoot, { recursive: true, force: true }));
     chmodSync(decoyRoot, 0o755);
-    const decoyPkg = join(decoyRoot, `chnl-dev-${process.platform}-${process.arch}`);
+    const decoyPkgName =
+      PLATFORM_P2P_PACKAGES[`${process.platform}-${process.arch}`]?.pkg ??
+      `chnl-dev-${process.platform}-${process.arch}`;
+    const decoyPkg = join(decoyRoot, decoyPkgName);
     mkdirSync(join(decoyPkg, "bin"), { recursive: true });
     writeFileSync(
       join(decoyPkg, "package.json"),
-      JSON.stringify({ name: `chnl-dev-${process.platform}-${process.arch}`, version: PACKAGE_VERSION }),
+      JSON.stringify({ name: decoyPkgName, version: PACKAGE_VERSION }),
       "utf8",
     );
     const exeName = process.platform === "win32" ? "chnl-p2p.exe" : "chnl-p2p";
