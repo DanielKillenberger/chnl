@@ -1428,7 +1428,8 @@ export class AgentChannelMcpRuntime {
       guardState.closeAbort.abort();
       guardState.pendingInbound.length = 0;
       guardState.pendingInboundBytes = 0;
-      this.watchHttp?.markClosed(peer.channelId, peer.closeReason);
+      const safeCloseReason = peer.closeReason ? maskIfSecret(peer.closeReason) : undefined;
+      this.watchHttp?.markClosed(peer.channelId, safeCloseReason);
       this.scheduleClosedEviction(peer);
     }
   }
@@ -2184,7 +2185,7 @@ export class AgentChannelMcpRuntime {
             ...(droppedCount > 0 ? { dropped_count: droppedCount } : {}),
             messages: sanitizedMessages,
             ...(rosterEvents.length > 0 ? { events: rosterEvents } : {}),
-            ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
+            ...(peer.closeReason ? { closed_reason: maskIfSecret(peer.closeReason) } : {}),
             ...(watchUrl ? { watch_url: watchUrl } : {}),
             watch_command: WATCH_COMMAND,
             watch_hint: buildWatchHint(watchUrl),
@@ -2488,7 +2489,7 @@ export class AgentChannelMcpRuntime {
           ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_id: peer.peerId, peers: peer.peers } : {}),
           ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
           ...(peer.sasHex ? { fingerprint_hex: peer.sasHex } : {}),
-          ...(peer.closeReason ? { closed_reason: peer.closeReason } : {}),
+          ...(peer.closeReason ? { closed_reason: maskIfSecret(peer.closeReason) } : {}),
         });
 
         const totalTimeoutMs = Math.max(0, Math.round((timeout_seconds ?? 60) * 1000));

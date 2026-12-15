@@ -2241,4 +2241,212 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     expect(inboundPrompts.some((m) => m.includes("from-p1-departed-during-join"))).toBe(false);
     expect(allTexts).toEqual(["from-p2-still-connected"]);
   });
+
+  it("Exploit 20 (B4.1 — Mask secret-bearing closed_reason in channel_join, channel_recv, and Watch UI)", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const rt = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: true,
+    });
+    cleanups.push(() => rt.shutdown());
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cli = new Client({ name: "b41-check", version: "1.0.0" });
+    await Promise.all([rt.start(sT), cli.connect(cT)]);
+    cleanups.push(() => cli.close());
+
+    // Case A: Opener immediately sends encrypted close carrying a canary secret during channel_join
+    const openerA = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      initialMessage: "hi before secret close",
+    });
+    cleanups.push(() => openerA.close());
+    openerA.once("connected", () => {
+      void openerA.close(`closing with ${OPENAI_CANARY}`);
+    });
+
+    const joinA = parseToolJson<{
+      channel_id: string;
+      status: string;
+      closed_reason?: string;
+      watch_url?: string;
+      messages: Array<{ text: string }>;
+    }>(
+      await cli.callTool({
+        name: "channel_join",
+        arguments: { url: openerA.url, initial_wait_ms: 400 },
+      }),
+    );
+    expect(joinA.status).toBe("closed");
+    expect(joinA.closed_reason).toContain("[REDACTED:");
+    expect(joinA.closed_reason).not.toContain(OPENAI_CANARY);
+    expect(JSON.stringify(joinA)).not.toContain(OPENAI_CANARY);
+
+    // Watch HTTP SSE stream must also mask the already-closed channel's close reason
+    if (joinA.watch_url) {
+      const parsedWatch = new URL(joinA.watch_url);
+      const token = parsedWatch.hash.slice(1);
+      const ac = new AbortController();
+      const sseRes = await fetch(`${parsedWatch.origin}/events`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          origin: parsedWatch.origin,
+          "sec-fetch-site": "same-origin",
+        },
+        signal: ac.signal,
+      });
+      const reader = sseRes.body!.getReader();
+      const firstChunk = await reader.read();
+      ac.abort();
+      const sseText = new TextDecoder().decode(firstChunk.value ?? new Uint8Array());
+      expect(sseText).not.toContain(OPENAI_CANARY);
+    }
+
+    // Case B: Peer closes with a canary secret after join; channel_recv must mask closed_reason
+    const openerB = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+    });
+    cleanups.push(() => openerB.close());
+
+    const joinB = parseToolJson<{ channel_id: string; status: string }>(
+      await cli.callTool({
+        name: "channel_join",
+        arguments: { url: openerB.url, initial_wait_ms: 100 },
+      }),
+    );
+    expect(joinB.status).toBe("connected");
+
+    await openerB.close(`goodbye ${OPENAI_CANARY}`);
+    const recvB = parseToolJson<{ status: string; closed_reason?: string }>(
+      await cli.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: joinB.channel_id, timeout_seconds: 3 },
+      }),
+    );
+    expect(recvB.status).toBe("closed");
+    expect(recvB.closed_reason).toContain("[REDACTED:");
+    expect(recvB.closed_reason).not.toContain(OPENAI_CANARY);
+    expect(JSON.stringify(recvB)).not.toContain(OPENAI_CANARY);
+  });
+
+  it("Exploit 21 (B5.1 — Canonical ISO-8601 expires_at validation rejects non-canonical/secret-bearing relay timestamps and canonicalizes valid offsets)", async () => {
+    let returnedExpiresAt = "";
+    let wsUpgrades = 0;
+
+    const hostileServer = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "POST" && url.pathname === "/api/channels") {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              channel_id: "amber-lynx-4k9",
+              expires_at: returnedExpiresAt,
+              max_peers: 2,
+            }),
+          );
+        });
+        return;
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/api/channels/")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "waiting",
+            expires_at: returnedExpiresAt,
+            max_peers: 2,
+            peer_count: 1,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const hostileWss = new WebSocketServer({ noServer: true });
+    const relaySockets: WebSocket[] = [];
+    hostileServer.on("upgrade", (req, socket, head) => {
+      wsUpgrades += 1;
+      hostileWss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("error", () => {});
+        const slot = relaySockets.length;
+        relaySockets.push(ws);
+        ws.on("message", (data, isBinary) => {
+          const other = relaySockets[slot === 0 ? 1 : 0];
+          if (other && other.readyState === WebSocket.OPEN) {
+            other.send(data, { binary: isBinary });
+          }
+        });
+        if (slot === 1 && relaySockets[0]?.readyState === WebSocket.OPEN) {
+          relaySockets[0].send(new Uint8Array([0x00]), { binary: true });
+        }
+      });
+    });
+    await new Promise<void>((r) => hostileServer.listen(0, "127.0.0.1", () => r()));
+    cleanups.push(async () => {
+      for (const ws of hostileWss.clients) ws.terminate();
+      await new Promise<void>((r) => hostileWss.close(() => r()));
+      await new Promise<void>((r) => hostileServer.close(() => r()));
+    });
+    const hostileOrigin = `http://127.0.0.1:${(hostileServer.address() as { port: number }).port}`;
+    const pskB64 = Buffer.alloc(16, 9).toString("base64url");
+    const joinUrl = `${hostileOrigin}/amber-lynx-4k9#${pskB64}`;
+
+    // Verify loose Date.parse()-accepted hostile timestamps are all rejected BEFORE any WebSocket upgrade
+    const hostileTimestamps = [
+      `Tue Dec 15 2026 20:00:00 GMT+0000 (${OPENAI_CANARY})`,
+      `2026-12-15T20:00:00Z (${OPENAI_CANARY})`,
+      "2026-02-31T12:00:00Z",
+      "Dec 15, 2026 20:00:00 UTC",
+    ];
+    for (const badTs of hostileTimestamps) {
+      returnedExpiresAt = badTs;
+      await expect(
+        ChannelPeer.open({ relayUrl: hostileOrigin, mode: "relay", timeoutMs: 2_000 }),
+      ).rejects.toThrow(/invalid channel creation response/i);
+      await expect(
+        ChannelPeer.join({ url: joinUrl, mode: "relay", handshakeTimeoutMs: 2_000 }),
+      ).rejects.toThrow(/invalid channel status response/i);
+    }
+    expect(wsUpgrades).toBe(0);
+
+    // MCP channel_open must also reject and never echo the hostile expires_at secret
+    const rt = new AgentChannelMcpRuntime({
+      relayUrl: hostileOrigin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rt.shutdown());
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cli = new Client({ name: "b51-check", version: "1.0.0" });
+    await Promise.all([rt.start(sT), cli.connect(cT)]);
+    cleanups.push(() => cli.close());
+
+    returnedExpiresAt = `Tue Dec 15 2026 20:00:00 GMT+0000 (${OPENAI_CANARY})`;
+    const mcpOpenErr = await cli.callTool({ name: "channel_open", arguments: {} });
+    expect(mcpOpenErr.isError).toBe(true);
+    expect(JSON.stringify(mcpOpenErr)).not.toContain(OPENAI_CANARY);
+
+    // Valid non-UTC offset ISO-8601 timestamp is accepted and stored as canonical UTC `.toISOString()`
+    const futureDate = new Date(Date.now() + 600_000);
+    const futureUtcMs = Math.floor(futureDate.getTime() / 1000) * 1000;
+    const plus2 = new Date(futureUtcMs + 2 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "+02:00");
+    const expectedCanonicalUtc = new Date(futureUtcMs).toISOString();
+    returnedExpiresAt = plus2;
+
+    const peer = await ChannelPeer.open({ relayUrl: hostileOrigin, mode: "relay", timeoutMs: 2_000 });
+    cleanups.push(() => peer.close());
+    expect(peer.expiresAt).toBe(expectedCanonicalUtc);
+
+    const joiner = await ChannelPeer.join({ url: peer.url, mode: "relay", handshakeTimeoutMs: 2_000 });
+    cleanups.push(() => joiner.close());
+    expect(joiner.expiresAt).toBe(expectedCanonicalUtc);
+  });
 });

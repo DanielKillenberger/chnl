@@ -55,9 +55,7 @@ const MAX_RELAY_ERROR_BYTES = 1024;
 
 const CreateChannelResponseSchema = z.object({
   channel_id: z.string().refine(isValidChannelId, "Invalid channel_id from relay"),
-  expires_at: z
-    .string()
-    .refine((value) => Number.isFinite(Date.parse(value)), "Invalid expires_at from relay"),
+  expires_at: z.string().refine(isValidIsoTimestamp, "Invalid expires_at from relay"),
   max_peers: z.number().int().min(MIN_MAX_PEERS).max(MAX_MAX_PEERS).optional(),
 });
 
@@ -65,7 +63,7 @@ const ChannelStatusResponseSchema = z.object({
   status: z.enum(["waiting", "active", "closed"]),
   expires_at: z
     .string()
-    .refine((value) => Number.isFinite(Date.parse(value)), "Invalid expires_at from relay")
+    .refine(isValidIsoTimestamp, "Invalid expires_at from relay")
     .optional(),
   max_peers: z.number().int().min(MIN_MAX_PEERS).max(MAX_MAX_PEERS).optional(),
   peer_count: z.number().int().min(0).max(MAX_MAX_PEERS).optional(),
@@ -601,6 +599,7 @@ export class ChannelPeer extends EventEmitter {
       );
     }
 
+    const canonicalExpiresAt = new Date(Date.parse(created.expires_at)).toISOString();
     const endpoints = deriveRelayEndpoints(cleanOrigin, created.channel_id);
     const inviteUrl = formatInviteUrl(endpoints.origin, created.channel_id, psk);
 
@@ -631,7 +630,7 @@ export class ChannelPeer extends EventEmitter {
           p2pStun,
           inviteUrl,
           publicUrl: endpoints.publicUrl,
-          expiresAt: created.expires_at,
+          expiresAt: canonicalExpiresAt,
           purpose: trimmedPurpose,
           ws,
           openedSocket,
@@ -649,7 +648,7 @@ export class ChannelPeer extends EventEmitter {
           p2pStun,
           inviteUrl,
           publicUrl: endpoints.publicUrl,
-          expiresAt: created.expires_at,
+          expiresAt: canonicalExpiresAt,
           purpose: trimmedPurpose,
           ws,
           psk,
@@ -686,7 +685,7 @@ export class ChannelPeer extends EventEmitter {
         p2pStun,
         inviteUrl,
         publicUrl: endpoints.publicUrl,
-        expiresAt: created.expires_at,
+        expiresAt: canonicalExpiresAt,
         purpose: trimmedPurpose,
         ws,
         openedSocket,
@@ -796,7 +795,7 @@ export class ChannelPeer extends EventEmitter {
         throw new Error(`Room is full (${meta.peer_count}/${maxPeers} peers connected)`);
       }
       if (meta.expires_at) {
-        expiresAt = meta.expires_at;
+        expiresAt = new Date(Date.parse(meta.expires_at)).toISOString();
       }
       if (meta.sealed_meta) {
         const rawPurpose = unsealMeta(parsed.psk, meta.sealed_meta);
