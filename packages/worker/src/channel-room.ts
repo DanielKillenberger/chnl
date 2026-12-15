@@ -33,9 +33,12 @@ export const MAX_RELAY_FRAME_BYTES = 900 * 1024;
 export { DEFAULT_MAX_PEERS, MAX_GROUP_FRAME_BYTES, MAX_MAX_PEERS, MIN_MAX_PEERS };
 
 // Anti-amplification guardrails for multi-agent rooms (3..16 peers) on Workers Free tier.
-// Budgets are enforced per-sender (covering both inbound and fanned-out egress) so a single
-// abusive peer cannot exhaust a shared room quota and trigger collateral 4029 disconnects on
-// innocent peers or Sender Key rotation traffic, while still strictly capping aggregate room egress.
+// Each room maintains exactly `max_peers` (<= 16) fixed rate-limit slots whose 10s window usage
+// persists across peer departures:
+// - Connected peers hold disjoint slots, so one abusive peer cannot starve or disconnect innocent peers.
+// - Churning senders inherit the freed slot's remaining window usage, strictly bounding aggregate room
+//   egress across all peers and churn to `max_peers * MAX_PEER_EGRESS_*` (<= 4800 frames / 32 MiB)
+//   without ever silently dropping frames from an active encrypted stream.
 export const MAX_ROOM_LIFETIME_JOINS = 128;
 export const ROOM_RATE_WINDOW_MS = 10_000;
 export const MAX_PEER_FRAMES_PER_WINDOW = 200;
@@ -82,15 +85,18 @@ interface SocketAttachment1to1 {
 interface SocketAttachmentRoom {
   peerNum: number;
   isOwner: boolean;
+  rateSlot: number;
   sm?: string;
 }
 
 type SocketAttachment = SocketAttachment1to1 | SocketAttachmentRoom;
 
-interface RoomAggregateRateBucket {
+interface SlotRateBucket {
   resetAt: number;
   frames: number;
   bytes: number;
+  egressFrames: number;
+  egressBytes: number;
 }
 
 function isRoomAttachment(att: SocketAttachment | null): att is SocketAttachmentRoom {
@@ -131,17 +137,7 @@ export class ChannelRoom extends DurableObject<unknown> {
   //   hibernation and vanishes on teardown.
   private meta: ChannelMetaRecord | null | undefined = undefined;
   private sealedMeta: string | null = null;
-  private readonly peerRates = new Map<
-    number,
-    {
-      resetAt: number;
-      frames: number;
-      bytes: number;
-      egressFrames: number;
-      egressBytes: number;
-    }
-  >();
-  private roomEgressRate: RoomAggregateRateBucket = { resetAt: 0, frames: 0, bytes: 0 };
+  private readonly slotRates = new Map<number, SlotRateBucket>();
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -279,8 +275,13 @@ export class ChannelRoom extends DurableObject<unknown> {
     return null;
   }
 
-  private getActiveRoomPeers(): Array<{ ws: WebSocket; peerNum: number; isOwner: boolean }> {
-    const peers: Array<{ ws: WebSocket; peerNum: number; isOwner: boolean }> = [];
+  private getActiveRoomPeers(): Array<{
+    ws: WebSocket;
+    peerNum: number;
+    isOwner: boolean;
+    rateSlot: number;
+  }> {
+    const peers: Array<{ ws: WebSocket; peerNum: number; isOwner: boolean; rateSlot: number }> = [];
     const seen = new Set<number>();
     for (const ws of this.ctx.getWebSockets("room")) {
       const att = ws.deserializeAttachment() as SocketAttachment | null;
@@ -288,10 +289,40 @@ export class ChannelRoom extends DurableObject<unknown> {
         continue;
       }
       seen.add(att.peerNum);
-      peers.push({ ws, peerNum: att.peerNum, isOwner: att.isOwner });
+      peers.push({
+        ws,
+        peerNum: att.peerNum,
+        isOwner: att.isOwner,
+        rateSlot: att.rateSlot ?? (att.peerNum - 1) % MAX_MAX_PEERS,
+      });
     }
     peers.sort((a, b) => a.peerNum - b.peerNum);
     return peers;
+  }
+
+  private pickFreeRateSlot(
+    activePeers: ReadonlyArray<{ rateSlot: number }>,
+    maxPeers: number,
+    now = Date.now(),
+  ): number {
+    const used = new Set<number>(activePeers.map((p) => p.rateSlot));
+    let bestSlot = 0;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let slot = 0; slot < maxPeers; slot++) {
+      if (used.has(slot)) {
+        continue;
+      }
+      const bucket = this.slotRates.get(slot);
+      if (!bucket || now >= bucket.resetAt) {
+        return slot;
+      }
+      const score = bucket.egressBytes + bucket.egressFrames * 1024;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSlot = slot;
+      }
+    }
+    return bestSlot;
   }
 
   private getActiveRoomPeer(peerNum: number): WebSocket | null {
@@ -305,63 +336,37 @@ export class ChannelRoom extends DurableObject<unknown> {
   }
 
   private checkAndChargeRoomRates(
-    peerNum: number,
+    rateSlot: number,
     inboundBytes: number,
     egressFrames: number,
     egressBytes: number,
     now = Date.now(),
-  ): "ok" | "peer_exceeded" | "room_exceeded" {
-    let peerBucket = this.peerRates.get(peerNum);
-    if (!peerBucket || now >= peerBucket.resetAt) {
-      peerBucket = {
+  ): boolean {
+    let slotBucket = this.slotRates.get(rateSlot);
+    if (!slotBucket || now >= slotBucket.resetAt) {
+      slotBucket = {
         resetAt: now + ROOM_RATE_WINDOW_MS,
         frames: 0,
         bytes: 0,
         egressFrames: 0,
         egressBytes: 0,
       };
-      this.peerRates.set(peerNum, peerBucket);
+      this.slotRates.set(rateSlot, slotBucket);
     }
     if (
-      peerBucket.frames + 1 > MAX_PEER_FRAMES_PER_WINDOW ||
-      peerBucket.bytes + inboundBytes > MAX_PEER_INGRESS_BYTES_PER_WINDOW ||
-      peerBucket.egressFrames + egressFrames > MAX_PEER_EGRESS_FRAMES_PER_WINDOW ||
-      peerBucket.egressBytes + egressBytes > MAX_PEER_EGRESS_BYTES_PER_WINDOW
+      slotBucket.frames + 1 > MAX_PEER_FRAMES_PER_WINDOW ||
+      slotBucket.bytes + inboundBytes > MAX_PEER_INGRESS_BYTES_PER_WINDOW ||
+      slotBucket.egressFrames + egressFrames > MAX_PEER_EGRESS_FRAMES_PER_WINDOW ||
+      slotBucket.egressBytes + egressBytes > MAX_PEER_EGRESS_BYTES_PER_WINDOW
     ) {
-      return "peer_exceeded";
+      return false;
     }
 
-    if (now >= this.roomEgressRate.resetAt) {
-      this.roomEgressRate = { resetAt: now + ROOM_RATE_WINDOW_MS, frames: 0, bytes: 0 };
-    }
-    // Reserve 512 frames and 1 MiB inside the aggregate room ceiling for 1:1 pairwise control/rekey
-    // frames (`egressFrames <= 1`) so churning broadcast flooders cannot starve innocent Sender Key
-    // rotations while total aggregate room egress remains strictly bounded by the room ceiling.
-    const isFanout = egressFrames > 1;
-    const roomFrameCeiling = isFanout
-      ? MAX_ROOM_EGRESS_FRAMES_PER_WINDOW - 512
-      : MAX_ROOM_EGRESS_FRAMES_PER_WINDOW;
-    const roomByteCeiling = isFanout
-      ? MAX_ROOM_EGRESS_BYTES_PER_WINDOW - 1024 * 1024
-      : MAX_ROOM_EGRESS_BYTES_PER_WINDOW;
-    if (
-      this.roomEgressRate.frames + egressFrames > roomFrameCeiling ||
-      this.roomEgressRate.bytes + egressBytes > roomByteCeiling
-    ) {
-      // Charge inbound peer frame count/bytes so an innocent sender's connection stays alive
-      // without forwarding excess egress past the room-wide cap.
-      peerBucket.frames += 1;
-      peerBucket.bytes += inboundBytes;
-      return "room_exceeded";
-    }
-
-    peerBucket.frames += 1;
-    peerBucket.bytes += inboundBytes;
-    peerBucket.egressFrames += egressFrames;
-    peerBucket.egressBytes += egressBytes;
-    this.roomEgressRate.frames += egressFrames;
-    this.roomEgressRate.bytes += egressBytes;
-    return "ok";
+    slotBucket.frames += 1;
+    slotBucket.bytes += inboundBytes;
+    slotBucket.egressFrames += egressFrames;
+    slotBucket.egressBytes += egressBytes;
+    return true;
   }
 
   private async handleRoomMessage(
@@ -431,17 +436,15 @@ export class ChannelRoom extends DurableObject<unknown> {
       const targetWs =
         decoded.peerNum === att.peerNum ? null : this.getActiveRoomPeer(decoded.peerNum);
       const outFrame = targetWs ? encodeRoomPeerFrame(att.peerNum, decoded.payload) : null;
-      const rateStatus = this.checkAndChargeRoomRates(
-        att.peerNum,
-        bytes.byteLength,
-        outFrame ? 1 : 0,
-        outFrame ? outFrame.byteLength : 0,
-      );
-      if (rateStatus === "peer_exceeded") {
+      if (
+        !this.checkAndChargeRoomRates(
+          att.rateSlot,
+          bytes.byteLength,
+          outFrame ? 1 : 0,
+          outFrame ? outFrame.byteLength : 0,
+        )
+      ) {
         await this.handleRoomPeerDisconnect(ws, meta, WS_CLOSE_RATE_LIMITED, "rate_limit_exceeded", true);
-        return;
-      }
-      if (rateStatus === "room_exceeded") {
         return;
       }
       if (targetWs && outFrame) {
@@ -462,17 +465,15 @@ export class ChannelRoom extends DurableObject<unknown> {
       }
       const recipients = this.getActiveRoomPeers().filter((p) => p.peerNum !== att.peerNum);
       const outFrame = encodeRoomGroupFrom(att.peerNum, payload);
-      const rateStatus = this.checkAndChargeRoomRates(
-        att.peerNum,
-        bytes.byteLength,
-        recipients.length,
-        outFrame.byteLength * recipients.length,
-      );
-      if (rateStatus === "peer_exceeded") {
+      if (
+        !this.checkAndChargeRoomRates(
+          att.rateSlot,
+          bytes.byteLength,
+          recipients.length,
+          outFrame.byteLength * recipients.length,
+        )
+      ) {
         await this.handleRoomPeerDisconnect(ws, meta, WS_CLOSE_RATE_LIMITED, "rate_limit_exceeded", true);
-        return;
-      }
-      if (rateStatus === "room_exceeded") {
         return;
       }
       for (const peer of recipients) {
@@ -502,17 +503,15 @@ export class ChannelRoom extends DurableObject<unknown> {
         }
       }
       const outFrame = encodeRoomGroupFrom(att.peerNum, decoded.payload);
-      const rateStatus = this.checkAndChargeRoomRates(
-        att.peerNum,
-        bytes.byteLength,
-        targets.length,
-        outFrame.byteLength * targets.length,
-      );
-      if (rateStatus === "peer_exceeded") {
+      if (
+        !this.checkAndChargeRoomRates(
+          att.rateSlot,
+          bytes.byteLength,
+          targets.length,
+          outFrame.byteLength * targets.length,
+        )
+      ) {
         await this.handleRoomPeerDisconnect(ws, meta, WS_CLOSE_RATE_LIMITED, "rate_limit_exceeded", true);
-        return;
-      }
-      if (rateStatus === "room_exceeded") {
         return;
       }
       for (const targetWs of targets) {
@@ -558,7 +557,8 @@ export class ChannelRoom extends DurableObject<unknown> {
     if (closeSocket) {
       safeCloseSocket(ws, code, reason);
     }
-    this.peerRates.delete(leavingPeerNum);
+    // Retain `this.slotRates.get(att.rateSlot)` until its 10s window resets so churning senders
+    // cannot farm fresh quotas past the fixed `max_peers` slot ceiling.
 
     const remaining = this.getActiveRoomPeers().filter((p) => p.peerNum !== leavingPeerNum);
     if (remaining.length === 0) {
@@ -838,12 +838,14 @@ export class ChannelRoom extends DurableObject<unknown> {
       totalJoins: totalJoins + 1,
     });
 
+    const rateSlot = this.pickFreeRateSlot(activePeers, maxPeers);
     const tags = ["room", `peer:${peerNum}`, ...(isOwner ? ["owner"] : [])];
     this.ctx.acceptWebSocket(server, tags);
     const ephemeralSm = this.getEphemeralSealedMeta();
     const attachment: SocketAttachmentRoom = {
       peerNum,
       isOwner,
+      rateSlot,
       ...(isOwner && ephemeralSm ? { sm: ephemeralSm } : {}),
     };
     server.serializeAttachment(attachment);
@@ -877,8 +879,7 @@ export class ChannelRoom extends DurableObject<unknown> {
     const meta = await this.loadMeta();
 
     this.sealedMeta = null;
-    this.peerRates.clear();
-    this.roomEgressRate = { resetAt: 0, frames: 0, bytes: 0 };
+    this.slotRates.clear();
 
     if (meta && meta.status !== "closed") {
       // Retain ONLY the minimal retired-ID status marker so a closed or expired channel ID

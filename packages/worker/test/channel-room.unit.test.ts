@@ -395,16 +395,17 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       expect(servers[0]!.closed).toBeNull();
       expect(decodeRoomGroupFrom(servers[1]!.sent[0] as Uint8Array).fromPeerNum).toBe(1);
 
-      // S6 + S17: Aggregate room egress ceiling persists across peer churn while every churning
-      // sender stays strictly below its own 2 MiB per-peer egress cap (1 x 128 KiB to 12 peers = ~1.5 MiB < 2 MiB).
-      // Once the room broadcast ceiling (31 MiB) is reached, excess broadcasts are suppressed
-      // WITHOUT disconnecting innocent senders, and pairwise rekey frames still succeed!
+      // S6 + S17 + S18: Fixed max_peers rate-limit slots retain 10s window usage across departures:
+      // - Churning senders cannot farm fresh quotas past the room's fixed max_peers * 2 MiB ceiling
+      //   (once the freed slots fill up, subsequent churning senders get 4029 directly).
+      // - Innocent connected peers in their own untouched slots NEVER get 4029 AND NEVER have
+      //   frames silently dropped (preserving strict contiguous encrypted sequence delivery!).
       let deliveredChurnBroadcasts = 0;
-      let suppressedChurnBroadcasts = 0;
+      let rejectedChurnSenders = 0;
       const chunkPayload = new Uint8Array(128 * 1024);
       chunkPayload[0] = 0x20;
       const chunkBroadcast = encodeRoomBroadcast(chunkPayload);
-      for (let round = 0; round < 24; round++) {
+      for (let round = 0; round < 12; round++) {
         const pairBefore = createdPairs.length;
         const joinRes = await room.fetch(
           new Request("https://channel/ws", { headers: { upgrade: "websocket" } }),
@@ -413,29 +414,37 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
         const churnServer = createdPairs[pairBefore]![1];
         servers[0]!.sent.length = 0;
         await room.webSocketMessage(churnServer as unknown as WebSocket, chunkBroadcast.buffer);
-        // Each sender sent only ~1.5 MiB (< 2 MiB per-peer cap), so it MUST NOT be kicked with 4029!
-        expect(churnServer.closed).toBeNull();
-        if (servers[0]!.sent.length > 0) {
-          deliveredChurnBroadcasts += 1;
+        if (churnServer.closed?.code === WS_CLOSE_RATE_LIMITED) {
+          rejectedChurnSenders += 1;
+          // Broadcast was NOT forwarded — only ROOM_TAG_PEER_LEFT was sent to remaining peers!
+          expect(servers[0]!.sent.length).toBe(1);
+          expect(decodeRoomPeerEvent(servers[0]!.sent[0] as Uint8Array).tag).toBe(
+            ROOM_TAG_PEER_LEFT,
+          );
         } else {
-          suppressedChurnBroadcasts += 1;
+          expect(churnServer.closed).toBeNull();
+          expect(servers[0]!.sent.length).toBe(1);
+          deliveredChurnBroadcasts += 1;
+          await room.webSocketMessage(
+            churnServer as unknown as WebSocket,
+            new Uint8Array([ROOM_TAG_LEAVE]).buffer,
+          );
         }
-        await room.webSocketMessage(
-          churnServer as unknown as WebSocket,
-          new Uint8Array([ROOM_TAG_LEAVE]).buffer,
-        );
       }
-      // Room cap stopped broadcast fan-out well before all 24 rounds could deliver (~19-20 max under 31 MiB)
+      // Only the 2 genuinely fresh free slots (from p15/p16) could emit 1.5 MiB each before all
+      // freed slots hit the 2 MiB per-slot ceiling and started rejecting churning senders with 4029!
       expect(deliveredChurnBroadcasts).toBeGreaterThan(0);
-      expect(suppressedChurnBroadcasts).toBeGreaterThan(0);
+      expect(deliveredChurnBroadcasts).toBeLessThanOrEqual(4);
+      expect(rejectedChurnSenders).toBeGreaterThan(0);
 
-      // Innocent p1 sending a large broadcast that would cross the 31 MiB room broadcast cap stays
-      // connected (no 4029!) while excess fan-out is suppressed, AND pairwise rekey frames still deliver!
+      // Innocent p1 (in its own untouched slot 0) delivers BOTH a broadcast AND a pairwise DM
+      // cleanly with ZERO 4029 and ZERO silent frame drops!
       for (const s of servers) s.sent.length = 0;
       await room.webSocketMessage(servers[0] as unknown as WebSocket, chunkBroadcast.buffer);
       expect(servers[0]!.closed).toBeNull();
-      expect(servers[1]!.sent.length).toBe(0);
+      expect(decodeRoomGroupFrom(servers[1]!.sent[0] as Uint8Array).fromPeerNum).toBe(1);
 
+      for (const s of servers) s.sent.length = 0;
       await room.webSocketMessage(
         servers[0] as unknown as WebSocket,
         encodeRoomPeerFrame(2, rekeyPayload).buffer,
