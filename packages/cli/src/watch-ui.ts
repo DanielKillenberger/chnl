@@ -57,6 +57,11 @@ small svg{width:29px;height:27px;stroke:none}
 article:not(.mine) svg{transform:scaleX(-1);filter:hue-rotate(-38deg)}
 .tag{font:600 12px system-ui;padding:2px 8px;border-radius:99px;border:1px solid var(--warn-line);background:var(--warn-bg);color:var(--warn)}
 .tag.ok{border-color:var(--line);background:var(--bg);color:var(--blue)}
+.tag.bad{border-color:color-mix(in srgb,var(--red) 35%,var(--card));background:color-mix(in srgb,var(--red) 7%,var(--card));color:var(--red)}
+.file{white-space:normal}
+.file p{margin:2px 0 4px;font:600 15px monospace;display:flex;align-items:center;gap:8px}
+.file p svg{color:var(--blue);transform:none!important;filter:none!important}
+.file code{font-size:13px}
 pre{background:#08182b;color:#edf8ff;border-radius:12px;padding:8px 14px 14px;margin:10px 0 0;font:14px/1.6 monospace;white-space:pre-wrap}
 summary{color:#abc5df;justify-content:space-between;margin-bottom:6px}
 summary button{font-size:13px;padding:4px 8px;background:#0e243e;border-color:#30567d}
@@ -92,7 +97,7 @@ function icon(path){
  svg.firstChild.setAttribute("d",path);
  return svg
 }
-const lock="M6 10h12v10H6zM8 10V7a4 4 0 1 1 8 0v3M12 14v2",bolt="M14 2 4 14h7l-1 8 10-12h-7Z",pausePath="M8 5v14M16 5v14",shield="M12 2 4 5v6c0 5.5 3.4 10.3 8 11 4.6-.7 8-5.5 8-11V5Z";
+const lock="M6 10h12v10H6zM8 10V7a4 4 0 1 1 8 0v3M12 14v2",bolt="M14 2 4 14h7l-1 8 10-12h-7Z",pausePath="M8 5v14M16 5v14",shield="M12 2 4 5v6c0 5.5 3.4 10.3 8 11 4.6-.7 8-5.5 8-11V5Z",filePath="M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6";
 const scheme=matchMedia("(prefers-color-scheme:dark)"),dark=on=>document.documentElement.classList.toggle("dark",on);
 dark(scheme.matches);
 scheme.onchange=e=>dark(e.matches);
@@ -197,12 +202,26 @@ function renderMessage(ev){
   head.append(make("span","⚠ "+ev.sanitized_hidden_chars+" hidden char"+(ev.sanitized_hidden_chars===1?"":"s")+" stripped","tag"))
  }
  if(ev.redacted===true){
-  head.append(make("span","Redacted","tag ok"))
+  head.append(make("span","Redacted before sending","tag ok"))
  }
+ if(ev.mark==="edited")head.append(make("span","Edited by you","tag ok"));
+ if(ev.mark==="override")head.append(make("span","Sent unredacted (override)","tag"));
  card.append(head);
  appendFormattedText(card,ev.text);
  log.append(card);
  count.textContent=++n+" message"+(n===1?"":"s")
+}
+const files=new Map(),fileStates={Offered:"tag ok",Sending:"tag ok",Saved:"tag ok","Awaiting approval":"tag",Declined:"tag",Expired:"tag",Blocked:"tag bad",Failed:"tag bad"};
+function renderArtifact(ev){
+ let cls=fileStates[ev.state];
+ if(typeof ev.id!=="string"||typeof ev.name!=="string"||typeof cls!=="string")return;
+ let mine=ev.direction==="out",card=files.get(ev.id);
+ if(!card){card=make("article","",mine?"mine file":"file");files.set(ev.id,card);log.append(card)}
+ let from=typeof ev.sender==="string"&&ev.sender?ev.sender:(mine?"Your agent":"Peer agent"),to=typeof ev.recipient==="string"&&ev.recipient?ev.recipient:(mine?"Peer agent":"Your agent");
+ let head=make("small",fmtTime(ev.at)),name=make("b","File · "+from+" → "+to),title=make("p",ev.name);
+ head.prepend(name);head.append(make("span",ev.state,cls));
+ title.prepend(icon(filePath));
+ card.replaceChildren(head,title,make("code",Number(ev.size).toLocaleString("en-US")+" bytes · SHA-256 "+String(ev.sha256_prefix)+"…"))
 }
 function renderNotice(ev){
  if(!ev||typeof ev.text!=="string"||!ev.text)return;
@@ -238,7 +257,7 @@ function applyEvent(ev){
  if(closed||!ev||typeof ev!=="object")return;
  let follow=main.scrollHeight-main.clientHeight-main.scrollTop<26;
  if(ev.type==="snapshot"){
-  n=0;handshakeShown=false;log.replaceChildren();count.textContent="0 messages";
+  n=0;handshakeShown=false;log.replaceChildren();files.clear();count.textContent="0 messages";
   cid.textContent=typeof ev.channel_id==="string"?ev.channel_id:"";
   if(cid.textContent)document.title=cid.textContent+" · Watch · chnl.dev";
   let p=typeof ev.purpose==="string"?ev.purpose:"";
@@ -269,6 +288,8 @@ function applyEvent(ev){
   $("h1").textContent=p;$("figure").hidden=!p
  }else if(ev.type==="notice"){
   renderNotice(ev)
+ }else if(ev.type==="artifact"){
+  renderArtifact(ev)
  }else if(ev.type==="connected"||ev.type==="live"){
   if(typeof ev.purpose==="string"&&ev.purpose){$("h1").textContent=ev.purpose;$("figure").hidden=false}
   if(ev.expires_at){expires=Date.parse(ev.expires_at);tick()}

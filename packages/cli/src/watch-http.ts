@@ -7,7 +7,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Socket } from "node:net";
-import { scanSecrets } from "./dlp.js";
+import { maskIfSecret, scanSecrets } from "./dlp.js";
 import type { GuardMode } from "./guard.js";
 import { MAX_WATCH_CLIENT_BUFFERED_BYTES } from "./watch-bus.js";
 import { WATCH_CSP, WATCH_HTML } from "./watch-ui.js";
@@ -43,7 +43,39 @@ export interface WatchReplayMessage {
   readonly to?: string;
   readonly sanitized_hidden_chars?: number;
   readonly redacted?: boolean;
+  /** The human replaced the text before sending, or overrode a DLP finding once. */
+  readonly mark?: "edited" | "override";
 }
+
+export const WATCH_ARTIFACT_STATES = [
+  "Offered",
+  "Awaiting approval",
+  "Sending",
+  "Saved",
+  "Declined",
+  "Blocked",
+  "Expired",
+  "Failed",
+] as const;
+export type WatchArtifactState = (typeof WATCH_ARTIFACT_STATES)[number];
+
+/** Metadata-only file transfer card: never bytes, base64, paths, source filenames, or URLs. */
+export interface WatchArtifactCard {
+  readonly id: string;
+  readonly direction: "in" | "out";
+  readonly state: WatchArtifactState;
+  readonly name: string;
+  readonly size: number;
+  readonly sha256_prefix: string;
+  readonly sender?: string;
+  readonly recipient?: string;
+  readonly at: string;
+}
+
+const ARTIFACT_CARD_ID_RE = /^[0-9a-f]{16}$/;
+const ARTIFACT_CARD_NAME_RE = /^file-[0-9a-f]{8}\.(?:txt|log|json|csv|md|diff|patch)$/;
+const ARTIFACT_CARD_SHA_RE = /^[0-9a-f]{16}$/;
+const MAX_ARTIFACT_CARD_LABEL_CHARS = 96;
 
 export interface RegisterWatchChannelParams {
   readonly channelId: string;
@@ -70,7 +102,19 @@ export interface WatchHttpServerOptions {
 
 type BufferedWatchEntry =
   | { readonly kind: "message"; readonly message: WatchReplayMessage; readonly bytes: number }
-  | { readonly kind: "notice"; readonly notice: WatchStatusNotice; readonly bytes: number };
+  | { readonly kind: "notice"; readonly notice: WatchStatusNotice; readonly bytes: number }
+  | { readonly kind: "artifact"; card: WatchArtifactCard; readonly bytes: number };
+
+function toReplayEvent(entry: BufferedWatchEntry): Record<string, unknown> {
+  if (entry.kind === "message") {
+    return toMessageEvent(entry.message);
+  }
+  return entry.kind === "notice" ? toNoticeEvent(entry.notice) : toArtifactEvent(entry.card);
+}
+
+function toArtifactEvent(card: WatchArtifactCard): Record<string, unknown> {
+  return { type: "artifact", ...card };
+}
 
 interface WatchSseClient {
   readonly res: ServerResponse;
@@ -127,6 +171,7 @@ function toMessageEvent(msg: WatchReplayMessage): Record<string, unknown> {
       ? { sanitized_hidden_chars: msg.sanitized_hidden_chars }
       : {}),
     ...(msg.redacted ? { redacted: true } : {}),
+    ...(msg.mark ? { mark: msg.mark } : {}),
   };
 }
 
@@ -484,6 +529,52 @@ export class WatchHttpServer {
       bytes: measureNoticeBytes(entry),
     });
     this.broadcast(record, toNoticeEvent(entry));
+  }
+
+  /**
+   * Show or update one file transfer card. Every field is re-validated here so a caller bug can
+   * never put file content, a path, or peer-chosen free text into the viewer.
+   */
+  recordArtifact(channelId: string, card: Omit<WatchArtifactCard, "at"> & { at?: string }): void {
+    const record = this.channelsById.get(channelId);
+    if (
+      !record ||
+      record.status === "closed" ||
+      !ARTIFACT_CARD_ID_RE.test(card.id) ||
+      !ARTIFACT_CARD_NAME_RE.test(card.name) ||
+      !ARTIFACT_CARD_SHA_RE.test(card.sha256_prefix) ||
+      !Number.isInteger(card.size) ||
+      card.size < 1 ||
+      card.size > 65_536 ||
+      !WATCH_ARTIFACT_STATES.includes(card.state) ||
+      (card.direction !== "in" && card.direction !== "out")
+    ) {
+      return;
+    }
+    const label = (value: string | undefined): string | undefined =>
+      value ? maskIfSecret(value).slice(0, MAX_ARTIFACT_CARD_LABEL_CHARS) : undefined;
+    const sender = label(card.sender);
+    const recipient = label(card.recipient);
+    const safe: WatchArtifactCard = {
+      id: card.id,
+      direction: card.direction,
+      state: card.state,
+      name: card.name,
+      size: card.size,
+      sha256_prefix: card.sha256_prefix,
+      ...(sender ? { sender } : {}),
+      ...(recipient ? { recipient } : {}),
+      at: card.at !== undefined && isValidIsoTimestamp(card.at) ? card.at : new Date().toISOString(),
+    };
+    const existing = record.replay.find(
+      (entry) => entry.kind === "artifact" && entry.card.id === safe.id,
+    );
+    if (existing?.kind === "artifact") {
+      existing.card = safe;
+    } else {
+      this.appendReplay(record, { kind: "artifact", card: safe, bytes: 512 });
+    }
+    this.broadcast(record, toArtifactEvent(safe));
   }
 
   markClosed(channelId: string, reason?: string): void {
@@ -968,11 +1059,7 @@ export class WatchHttpServer {
       const client: WatchSseClient = {
         res,
         draining: true,
-        backlogFrames: record.replay.map((entry) =>
-          entry.kind === "message"
-            ? sseFrame(toMessageEvent(entry.message))
-            : sseFrame(toNoticeEvent(entry.notice)),
-        ),
+        backlogFrames: record.replay.map((entry) => sseFrame(toReplayEvent(entry))),
         queuedFrames: [],
         queuedBytes: 0,
         closedFrame: null,
