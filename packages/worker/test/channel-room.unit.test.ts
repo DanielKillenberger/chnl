@@ -488,4 +488,82 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       globalThis.Response = origResponse;
     }
   });
+
+  it("keeps inbound rate accounting per-peer so a departed peer's inbound exhaustion never poisons a replacement joiner (S19)", async () => {
+    const { ctx } = makeMockState();
+    const room = new ChannelRoom(ctx, {});
+
+    const createdPairs: Array<[MockSocket, MockSocket]> = [];
+    const origWsp = (globalThis as Record<string, unknown>).WebSocketPair;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0: MockSocket;
+      1: MockSocket;
+      constructor() {
+        const a = new MockSocket();
+        const b = new MockSocket();
+        this[0] = a;
+        this[1] = b;
+        createdPairs.push([a, b]);
+      }
+    };
+    const origResponse = globalThis.Response;
+    (globalThis as Record<string, unknown>).Response = class MockResponse extends origResponse {
+      webSocket?: unknown;
+      constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+        this.webSocket = init?.webSocket;
+      }
+    };
+
+    try {
+      const initRes = await room.fetch(
+        new Request("https://channel/init", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ttl_seconds: 300, max_peers: 3 }),
+        }),
+      );
+      expect(initRes.status).toBe(201);
+
+      // p1 stays connected in slot 0; p2 joins slot 1, sends 1 small frame, and leaves;
+      // p3 joins slot 2 and exhausts its inbound frame allowance with zero egress (absent target 999).
+      for (let i = 0; i < 3; i++) {
+        expect(
+          (await room.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }))).status,
+        ).toBe(200);
+      }
+      const p1 = createdPairs[0]![1];
+      const p2 = createdPairs[1]![1];
+      const p3 = createdPairs[2]![1];
+
+      await room.webSocketMessage(p2 as unknown as WebSocket, encodeRoomPeerFrame(1, new Uint8Array([1])).buffer);
+      await room.webSocketMessage(p2 as unknown as WebSocket, new Uint8Array([ROOM_TAG_LEAVE]).buffer);
+
+      const zeroEgress = encodeRoomPeerFrame(999, new Uint8Array([1, 2, 3]));
+      for (let i = 0; i < 201; i++) {
+        if (p3.closed) break;
+        await room.webSocketMessage(p3 as unknown as WebSocket, zeroEgress.buffer);
+      }
+      expect(p3.closed?.code).toBe(WS_CLOSE_RATE_LIMITED);
+
+      // Two consecutive legitimate replacement joiners (taking both vacated slots) must succeed cleanly!
+      for (let r = 0; r < 2; r++) {
+        const idx = createdPairs.length;
+        expect(
+          (await room.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }))).status,
+        ).toBe(200);
+        const joiner = createdPairs[idx]![1];
+        p1.sent.length = 0;
+        await room.webSocketMessage(
+          joiner as unknown as WebSocket,
+          encodeRoomPeerFrame(1, new Uint8Array([9, 8, r])).buffer,
+        );
+        expect(joiner.closed).toBeNull();
+        expect(decodeRoomPeerFrame(p1.sent[0] as Uint8Array).payload).toEqual(new Uint8Array([9, 8, r]));
+      }
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = origWsp;
+      globalThis.Response = origResponse;
+    }
+  });
 });

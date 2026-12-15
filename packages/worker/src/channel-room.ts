@@ -91,10 +91,14 @@ interface SocketAttachmentRoom {
 
 type SocketAttachment = SocketAttachment1to1 | SocketAttachmentRoom;
 
-interface SlotRateBucket {
+interface PeerInboundRateBucket {
   resetAt: number;
   frames: number;
   bytes: number;
+}
+
+interface SlotEgressRateBucket {
+  resetAt: number;
   egressFrames: number;
   egressBytes: number;
 }
@@ -137,7 +141,8 @@ export class ChannelRoom extends DurableObject<unknown> {
   //   hibernation and vanishes on teardown.
   private meta: ChannelMetaRecord | null | undefined = undefined;
   private sealedMeta: string | null = null;
-  private readonly slotRates = new Map<number, SlotRateBucket>();
+  private readonly peerInboundRates = new Map<number, PeerInboundRateBucket>();
+  private readonly slotEgressRates = new Map<number, SlotEgressRateBucket>();
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -312,7 +317,7 @@ export class ChannelRoom extends DurableObject<unknown> {
       if (used.has(slot)) {
         continue;
       }
-      const bucket = this.slotRates.get(slot);
+      const bucket = this.slotEgressRates.get(slot);
       if (!bucket || now >= bucket.resetAt) {
         return slot;
       }
@@ -336,34 +341,43 @@ export class ChannelRoom extends DurableObject<unknown> {
   }
 
   private checkAndChargeRoomRates(
+    peerNum: number,
     rateSlot: number,
     inboundBytes: number,
     egressFrames: number,
     egressBytes: number,
     now = Date.now(),
   ): boolean {
-    let slotBucket = this.slotRates.get(rateSlot);
+    let inboundBucket = this.peerInboundRates.get(peerNum);
+    if (!inboundBucket || now >= inboundBucket.resetAt) {
+      inboundBucket = { resetAt: now + ROOM_RATE_WINDOW_MS, frames: 0, bytes: 0 };
+      this.peerInboundRates.set(peerNum, inboundBucket);
+    }
+    if (
+      inboundBucket.frames + 1 > MAX_PEER_FRAMES_PER_WINDOW ||
+      inboundBucket.bytes + inboundBytes > MAX_PEER_INGRESS_BYTES_PER_WINDOW
+    ) {
+      return false;
+    }
+
+    let slotBucket = this.slotEgressRates.get(rateSlot);
     if (!slotBucket || now >= slotBucket.resetAt) {
       slotBucket = {
         resetAt: now + ROOM_RATE_WINDOW_MS,
-        frames: 0,
-        bytes: 0,
         egressFrames: 0,
         egressBytes: 0,
       };
-      this.slotRates.set(rateSlot, slotBucket);
+      this.slotEgressRates.set(rateSlot, slotBucket);
     }
     if (
-      slotBucket.frames + 1 > MAX_PEER_FRAMES_PER_WINDOW ||
-      slotBucket.bytes + inboundBytes > MAX_PEER_INGRESS_BYTES_PER_WINDOW ||
       slotBucket.egressFrames + egressFrames > MAX_PEER_EGRESS_FRAMES_PER_WINDOW ||
       slotBucket.egressBytes + egressBytes > MAX_PEER_EGRESS_BYTES_PER_WINDOW
     ) {
       return false;
     }
 
-    slotBucket.frames += 1;
-    slotBucket.bytes += inboundBytes;
+    inboundBucket.frames += 1;
+    inboundBucket.bytes += inboundBytes;
     slotBucket.egressFrames += egressFrames;
     slotBucket.egressBytes += egressBytes;
     return true;
@@ -438,6 +452,7 @@ export class ChannelRoom extends DurableObject<unknown> {
       const outFrame = targetWs ? encodeRoomPeerFrame(att.peerNum, decoded.payload) : null;
       if (
         !this.checkAndChargeRoomRates(
+          att.peerNum,
           att.rateSlot,
           bytes.byteLength,
           outFrame ? 1 : 0,
@@ -467,6 +482,7 @@ export class ChannelRoom extends DurableObject<unknown> {
       const outFrame = encodeRoomGroupFrom(att.peerNum, payload);
       if (
         !this.checkAndChargeRoomRates(
+          att.peerNum,
           att.rateSlot,
           bytes.byteLength,
           recipients.length,
@@ -505,6 +521,7 @@ export class ChannelRoom extends DurableObject<unknown> {
       const outFrame = encodeRoomGroupFrom(att.peerNum, decoded.payload);
       if (
         !this.checkAndChargeRoomRates(
+          att.peerNum,
           att.rateSlot,
           bytes.byteLength,
           targets.length,
@@ -557,8 +574,9 @@ export class ChannelRoom extends DurableObject<unknown> {
     if (closeSocket) {
       safeCloseSocket(ws, code, reason);
     }
-    // Retain `this.slotRates.get(att.rateSlot)` until its 10s window resets so churning senders
-    // cannot farm fresh quotas past the fixed `max_peers` slot ceiling.
+    this.peerInboundRates.delete(leavingPeerNum);
+    // Retain `this.slotEgressRates.get(att.rateSlot)` until its 10s window resets so churning
+    // senders cannot farm fresh egress quotas past the fixed `max_peers` slot ceiling.
 
     const remaining = this.getActiveRoomPeers().filter((p) => p.peerNum !== leavingPeerNum);
     if (remaining.length === 0) {
@@ -879,7 +897,8 @@ export class ChannelRoom extends DurableObject<unknown> {
     const meta = await this.loadMeta();
 
     this.sealedMeta = null;
-    this.slotRates.clear();
+    this.peerInboundRates.clear();
+    this.slotEgressRates.clear();
 
     if (meta && meta.status !== "closed") {
       // Retain ONLY the minimal retired-ID status marker so a closed or expired channel ID
