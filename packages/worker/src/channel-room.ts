@@ -310,7 +310,7 @@ export class ChannelRoom extends DurableObject<unknown> {
     egressFrames: number,
     egressBytes: number,
     now = Date.now(),
-  ): boolean {
+  ): "ok" | "peer_exceeded" | "room_exceeded" {
     let peerBucket = this.peerRates.get(peerNum);
     if (!peerBucket || now >= peerBucket.resetAt) {
       peerBucket = {
@@ -328,7 +328,7 @@ export class ChannelRoom extends DurableObject<unknown> {
       peerBucket.egressFrames + egressFrames > MAX_PEER_EGRESS_FRAMES_PER_WINDOW ||
       peerBucket.egressBytes + egressBytes > MAX_PEER_EGRESS_BYTES_PER_WINDOW
     ) {
-      return false;
+      return "peer_exceeded";
     }
 
     if (now >= this.roomEgressRate.resetAt) {
@@ -348,7 +348,11 @@ export class ChannelRoom extends DurableObject<unknown> {
       this.roomEgressRate.frames + egressFrames > roomFrameCeiling ||
       this.roomEgressRate.bytes + egressBytes > roomByteCeiling
     ) {
-      return false;
+      // Charge inbound peer frame count/bytes so an innocent sender's connection stays alive
+      // without forwarding excess egress past the room-wide cap.
+      peerBucket.frames += 1;
+      peerBucket.bytes += inboundBytes;
+      return "room_exceeded";
     }
 
     peerBucket.frames += 1;
@@ -357,7 +361,7 @@ export class ChannelRoom extends DurableObject<unknown> {
     peerBucket.egressBytes += egressBytes;
     this.roomEgressRate.frames += egressFrames;
     this.roomEgressRate.bytes += egressBytes;
-    return true;
+    return "ok";
   }
 
   private async handleRoomMessage(
@@ -427,15 +431,17 @@ export class ChannelRoom extends DurableObject<unknown> {
       const targetWs =
         decoded.peerNum === att.peerNum ? null : this.getActiveRoomPeer(decoded.peerNum);
       const outFrame = targetWs ? encodeRoomPeerFrame(att.peerNum, decoded.payload) : null;
-      if (
-        !this.checkAndChargeRoomRates(
-          att.peerNum,
-          bytes.byteLength,
-          outFrame ? 1 : 0,
-          outFrame ? outFrame.byteLength : 0,
-        )
-      ) {
+      const rateStatus = this.checkAndChargeRoomRates(
+        att.peerNum,
+        bytes.byteLength,
+        outFrame ? 1 : 0,
+        outFrame ? outFrame.byteLength : 0,
+      );
+      if (rateStatus === "peer_exceeded") {
         await this.handleRoomPeerDisconnect(ws, meta, WS_CLOSE_RATE_LIMITED, "rate_limit_exceeded", true);
+        return;
+      }
+      if (rateStatus === "room_exceeded") {
         return;
       }
       if (targetWs && outFrame) {
@@ -456,15 +462,17 @@ export class ChannelRoom extends DurableObject<unknown> {
       }
       const recipients = this.getActiveRoomPeers().filter((p) => p.peerNum !== att.peerNum);
       const outFrame = encodeRoomGroupFrom(att.peerNum, payload);
-      if (
-        !this.checkAndChargeRoomRates(
-          att.peerNum,
-          bytes.byteLength,
-          recipients.length,
-          outFrame.byteLength * recipients.length,
-        )
-      ) {
+      const rateStatus = this.checkAndChargeRoomRates(
+        att.peerNum,
+        bytes.byteLength,
+        recipients.length,
+        outFrame.byteLength * recipients.length,
+      );
+      if (rateStatus === "peer_exceeded") {
         await this.handleRoomPeerDisconnect(ws, meta, WS_CLOSE_RATE_LIMITED, "rate_limit_exceeded", true);
+        return;
+      }
+      if (rateStatus === "room_exceeded") {
         return;
       }
       for (const peer of recipients) {
@@ -494,15 +502,17 @@ export class ChannelRoom extends DurableObject<unknown> {
         }
       }
       const outFrame = encodeRoomGroupFrom(att.peerNum, decoded.payload);
-      if (
-        !this.checkAndChargeRoomRates(
-          att.peerNum,
-          bytes.byteLength,
-          targets.length,
-          outFrame.byteLength * targets.length,
-        )
-      ) {
+      const rateStatus = this.checkAndChargeRoomRates(
+        att.peerNum,
+        bytes.byteLength,
+        targets.length,
+        outFrame.byteLength * targets.length,
+      );
+      if (rateStatus === "peer_exceeded") {
         await this.handleRoomPeerDisconnect(ws, meta, WS_CLOSE_RATE_LIMITED, "rate_limit_exceeded", true);
+        return;
+      }
+      if (rateStatus === "room_exceeded") {
         return;
       }
       for (const targetWs of targets) {

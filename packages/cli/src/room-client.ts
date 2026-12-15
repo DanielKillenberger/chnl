@@ -1234,6 +1234,14 @@ export class GroupRoomPeer extends EventEmitter {
       if (payload.byteLength === 1 && payload[0] === FRAME_REKEY_TRIGGER) {
         return;
       }
+      // Ignore stale pre-recovery old-session data/cutover frames (0x10) that were still in flight
+      // on the ordered WebSocket before the remote peer began its recovery handshake.
+      if (
+        payload[0] === FRAME_DATA &&
+        (entry.pairRole === "initiator" || entry.responderStage === "await_hello")
+      ) {
+        return;
+      }
       try {
         if (entry.pairRole === "initiator" && entry.initiatorHs) {
           const { readyFrame, session } = entry.initiatorHs.processServerHello(payload);

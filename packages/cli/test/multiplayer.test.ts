@@ -727,5 +727,50 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     expect((await q1.recv(5)).messages[0]?.text).toBe("broadcast back after QUIC crash");
 
     await q1.close("done");
+
+    // S16: Cutover-window disconnect race — stale old-session FRAME_DATA (e.g. p2p_cutover)
+    // arriving on WS after both sides started recovery MUST be discarded rather than failing recovery!
+    const r1 = await ChannelPeer.open({
+      relayUrl: origin,
+      mode: "p2p",
+      maxPeers: 4,
+      name: "race-1",
+      p2pBinaryPath: p2pBinary,
+      p2pStun: false,
+      p2pTimeoutMs: 4_000,
+    });
+    cleanups.push(() => r1.close());
+    const r2 = await ChannelPeer.join({
+      url: r1.url,
+      mode: "p2p",
+      name: "race-2",
+      p2pBinaryPath: p2pBinary,
+      p2pStun: false,
+      p2pTimeoutMs: 4_000,
+    });
+    cleanups.push(() => r2.close());
+    await Promise.all([waitForTransport(r1, "p2p"), waitForTransport(r2, "p2p")]);
+    await Promise.all([r1.recv(0), r2.recv(0)]);
+
+    // Trigger recovery on r1 AND inject a stale old-session FRAME_DATA (0x10) into r1's
+    // relay handler right as r1 enters recovering state, simulating an in-flight p2p_cutover barrier!
+    const r1Group = (
+      r1 as unknown as {
+        group: {
+          meshHelper: { close: () => void } | null;
+          handlePairRelayPayload: (fromPeerNum: number, payload: Uint8Array) => void;
+        };
+      }
+    ).group;
+    const waitR1Recovering = new Promise<void>((res) => r1.once("transport", () => res()));
+    r1Group.meshHelper!.close();
+    await waitR1Recovering;
+    r1Group.handlePairRelayPayload(2, new Uint8Array([0x10, 0, 0, 0, 0, 0, 0, 0, 1, 9, 9, 9]));
+
+    await Promise.all([waitForTransport(r1, "relay"), waitForTransport(r2, "relay")]);
+    const postRaceDm = await r1.send("survived cutover race", { to: "p2" });
+    expect(postRaceDm.delivered).toBe(true);
+    expect((await r2.recv(5)).messages[0]?.text).toBe("survived cutover race");
+    await r1.close("done");
   }, 25_000);
 });

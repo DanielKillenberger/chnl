@@ -395,34 +395,57 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       expect(servers[0]!.closed).toBeNull();
       expect(decodeRoomGroupFrom(servers[1]!.sent[0] as Uint8Array).fromPeerNum).toBe(1);
 
-      // Aggregate room egress ceiling persists across peer churn (20+ successive senders in one window)
-      let hitAggregateCap = false;
+      // S6 + S17: Aggregate room egress ceiling persists across peer churn while every churning
+      // sender stays strictly below its own 2 MiB per-peer egress cap (1 x 128 KiB to 12 peers = ~1.5 MiB < 2 MiB).
+      // Once the room broadcast ceiling (31 MiB) is reached, excess broadcasts are suppressed
+      // WITHOUT disconnecting innocent senders, and pairwise rekey frames still succeed!
+      let deliveredChurnBroadcasts = 0;
+      let suppressedChurnBroadcasts = 0;
       const chunkPayload = new Uint8Array(128 * 1024);
       chunkPayload[0] = 0x20;
       const chunkBroadcast = encodeRoomBroadcast(chunkPayload);
-      for (let round = 0; round < 25; round++) {
+      for (let round = 0; round < 24; round++) {
         const pairBefore = createdPairs.length;
         const joinRes = await room.fetch(
           new Request("https://channel/ws", { headers: { upgrade: "websocket" } }),
         );
         expect(joinRes.status).toBe(200);
         const churnServer = createdPairs[pairBefore]![1];
-        for (let b = 0; b < 3; b++) {
-          if (churnServer.closed) break;
-          await room.webSocketMessage(churnServer as unknown as WebSocket, chunkBroadcast.buffer);
+        servers[0]!.sent.length = 0;
+        await room.webSocketMessage(churnServer as unknown as WebSocket, chunkBroadcast.buffer);
+        // Each sender sent only ~1.5 MiB (< 2 MiB per-peer cap), so it MUST NOT be kicked with 4029!
+        expect(churnServer.closed).toBeNull();
+        if (servers[0]!.sent.length > 0) {
+          deliveredChurnBroadcasts += 1;
+        } else {
+          suppressedChurnBroadcasts += 1;
         }
-        if (round >= 16 && churnServer.closed?.code === WS_CLOSE_RATE_LIMITED) {
-          hitAggregateCap = true;
-          break;
-        }
-        if (!churnServer.closed) {
-          await room.webSocketMessage(
-            churnServer as unknown as WebSocket,
-            new Uint8Array([ROOM_TAG_LEAVE]).buffer,
-          );
-        }
+        await room.webSocketMessage(
+          churnServer as unknown as WebSocket,
+          new Uint8Array([ROOM_TAG_LEAVE]).buffer,
+        );
       }
-      expect(hitAggregateCap).toBe(true);
+      // Room cap stopped broadcast fan-out well before all 24 rounds could deliver (~19-20 max under 31 MiB)
+      expect(deliveredChurnBroadcasts).toBeGreaterThan(0);
+      expect(suppressedChurnBroadcasts).toBeGreaterThan(0);
+
+      // Innocent p1 sending a large broadcast that would cross the 31 MiB room broadcast cap stays
+      // connected (no 4029!) while excess fan-out is suppressed, AND pairwise rekey frames still deliver!
+      for (const s of servers) s.sent.length = 0;
+      await room.webSocketMessage(servers[0] as unknown as WebSocket, chunkBroadcast.buffer);
+      expect(servers[0]!.closed).toBeNull();
+      expect(servers[1]!.sent.length).toBe(0);
+
+      await room.webSocketMessage(
+        servers[0] as unknown as WebSocket,
+        encodeRoomPeerFrame(2, rekeyPayload).buffer,
+      );
+      expect(servers[0]!.closed).toBeNull();
+      expect(decodeRoomPeerFrame(servers[1]!.sent[0] as Uint8Array)).toEqual({
+        peerNum: 1,
+        peerId: "p1",
+        payload: rekeyPayload,
+      });
 
       // Graceful leave by p13 notifies remaining peers and keeps room active
       for (const s of servers) s.sent.length = 0;
