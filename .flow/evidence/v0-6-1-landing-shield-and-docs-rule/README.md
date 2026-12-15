@@ -14,7 +14,7 @@ The Watch header fits on one desktop row. On phones, Shield sits beside Direct P
 1. Build the workspace, run `pnpm dev:worker` and open the local URL. Test each viewport with light and dark color preferences. Inspect full-page captures and the browser console.
 2. Compare document scroll width to client width, then repeat for the demo, badges, chat and SQL block. All returned `overflowX: false`. No console errors, CSP violations, uncaught exceptions or failed requests appeared.
 3. Copy the install command and SQL. Clipboard readback matched both strings including the SQL semicolon. Close channel hid the chat and showed the closed state. Replay demo restored four messages. Shield: Standard opened /security#local-guard.
-4. Measure response bodies before and after Node gzipSync. Home measured 16,775 / 6,305 bytes, security 15,934 / 5,936 and how-it-works 16,206 / 5,316.
+4. Measure response bodies before and after Node gzipSync. Home measured 16,775 / 6,305 bytes, security 15,980 / 5,937 and how-it-works 16,206 / 5,316.
 
 ## Instruction comparison design
 
