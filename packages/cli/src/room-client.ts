@@ -10,6 +10,7 @@ import {
   encodeRoomMulticast,
   encodeRoomPeerFrame,
   formatPeerId,
+  FRAME_CLIENT_HELLO,
   FRAME_DATA,
   FRAME_GROUP_DATA,
   InitiatorHandshake,
@@ -64,6 +65,8 @@ const SILENT_WELCOME_PEER_GRACE_MS = 1_500;
 const PAIRWISE_FRAME_OVERHEAD_BYTES = 1 + 8 + 16; // FRAME_DATA + u64 seq + Poly1305 tag
 const GROUP_FRAME_OVERHEAD_BYTES = 1 + 4 + 8 + 16; // FRAME_GROUP_DATA + u32 epoch + u64 seq + Poly1305 tag
 const PEER_ID_SYNTAX_RE = /^p[1-9]\d*$/;
+const FRAME_REKEY_TRIGGER = 0x04; // 1-byte WS signal from post-cutover responder asking initiator to re-handshake on relay
+const PAIR_RECOVERY_WAIT_MS = 5_000;
 
 interface BufferedInboundMessage {
   readonly message: ReceivedMessage;
@@ -98,6 +101,10 @@ interface RemotePeerEntry {
   peerCutoverAcked: boolean;
   outboundTransport: "relay" | "p2p";
   activeTransport: "relay" | "p2p";
+  p2pRecoveryStarted: boolean;
+  recovering: boolean;
+  recoveryPromise: Promise<void> | null;
+  resolveRecovery: (() => void) | null;
   readonly pendingP2pInboundFrames: Uint8Array[];
   pendingP2pInboundBytes: number;
 }
@@ -444,9 +451,13 @@ export class GroupRoomPeer extends EventEmitter {
     throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
   }
 
-  private assertEnvelopeFitsGroupFrame(envelope: object, overheadBytes: number): void {
+  private assertEnvelopeFitsGroupFrame(
+    envelope: object,
+    overheadBytes: number,
+    maxJsonBytes: number,
+  ): void {
     const encodedJsonBytes = utf8Encode(JSON.stringify(envelope)).length;
-    if (encodedJsonBytes > MAX_GROUP_ENVELOPE_BYTES || encodedJsonBytes + overheadBytes > MAX_GROUP_FRAME_BYTES) {
+    if (encodedJsonBytes > maxJsonBytes || encodedJsonBytes + overheadBytes > MAX_GROUP_FRAME_BYTES) {
       throw new ProtocolError(
         "MESSAGE_TOO_LARGE",
         `Encoded message exceeds ${MAX_GROUP_FRAME_BYTES} byte group frame limit`,
@@ -454,9 +465,28 @@ export class GroupRoomPeer extends EventEmitter {
     }
   }
 
+  private async awaitPeerRecovery(entry: RemotePeerEntry, timeoutMs = PAIR_RECOVERY_WAIT_MS): Promise<void> {
+    const pending = entry.recoveryPromise;
+    if (!pending) {
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private getBroadcastRecipients(): RemotePeerEntry[] {
     return [...this.remotePeers.values()].filter(
-      (p) => p.stage === "connected" && p.senderKeySent,
+      (p) => p.stage === "connected" && p.senderKeySent && !p.recovering,
     );
   }
 
@@ -480,7 +510,13 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (opts.to !== undefined) {
       const target = this.resolveTargetPeer(opts.to);
-      if (!target.session) {
+      if (target.recoveryPromise) {
+        await this.awaitPeerRecovery(target);
+      }
+      if (this.status === "closed") {
+        throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+      }
+      if (target.stage !== "connected" || !target.session) {
         throw new Error(`No encrypted session with peer ${target.peerId}`);
       }
       const messageId = randomUUID();
@@ -492,8 +528,12 @@ export class GroupRoomPeer extends EventEmitter {
         sent_at: sentAt,
         to: target.peerId,
       };
-      // Preflight encoded JSON + AEAD overhead BEFORE advancing target.session sequence number!
-      this.assertEnvelopeFitsGroupFrame(dmEnvelope, PAIRWISE_FRAME_OVERHEAD_BYTES);
+      // Preflight encoded JSON + AEAD overhead against pairwise wire cap BEFORE advancing sequence!
+      this.assertEnvelopeFitsGroupFrame(
+        dmEnvelope,
+        PAIRWISE_FRAME_OVERHEAD_BYTES,
+        MAX_GROUP_FRAME_BYTES - PAIRWISE_FRAME_OVERHEAD_BYTES,
+      );
       this.hasSentOutbound = true;
       const frame = target.session.encrypt(dmEnvelope);
 
@@ -542,6 +582,18 @@ export class GroupRoomPeer extends EventEmitter {
       };
     }
 
+    // If any connected peers are mid-PQ recovery back to relay, wait briefly so our next broadcast
+    // encrypts under the resynchronized epoch and reaches them cleanly.
+    const recoveringPeers = [...this.remotePeers.values()].filter(
+      (p) => p.stage === "connected" && p.recoveryPromise !== null,
+    );
+    if (recoveringPeers.length > 0) {
+      await Promise.all(recoveringPeers.map((p) => this.awaitPeerRecovery(p)));
+      if (this.status === "closed") {
+        throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+      }
+    }
+
     // Broadcast message: fan out to every connected peer that has received our active Sender Key
     // so distributed `next_seq` stays strictly in lockstep with actual fan-out.
     const broadcastRecipients = this.getBroadcastRecipients();
@@ -572,13 +624,22 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: sentAt,
     };
-    this.assertEnvelopeFitsGroupFrame(broadcastEnvelope, GROUP_FRAME_OVERHEAD_BYTES);
-    // Verify required transports are available before advancing Sender Key sequence.
+    this.assertEnvelopeFitsGroupFrame(
+      broadcastEnvelope,
+      GROUP_FRAME_OVERHEAD_BYTES,
+      Math.min(MAX_GROUP_ENVELOPE_BYTES, MAX_GROUP_FRAME_BYTES - GROUP_FRAME_OVERHEAD_BYTES),
+    );
+    // Verify required transports are available before flushing or advancing Sender Key sequence.
     const needsRelay = broadcastRecipients.some(
       (p) => p.outboundTransport !== "p2p" || !this.meshHelper || this.meshHelper.isClosed(),
     );
     if (needsRelay && this.ws.readyState !== WebSocket.OPEN) {
       throw new Error("Room relay WebSocket is not open; broadcast could not be sent");
+    }
+
+    // Preserve strict FIFO ordering: flush any queued pre-join opening messages BEFORE sending newer broadcasts!
+    if (this.preJoinQueue.length > 0) {
+      this.flushPreJoinQueue();
     }
 
     this.hasSentOutbound = true;
@@ -619,14 +680,11 @@ export class GroupRoomPeer extends EventEmitter {
           ? this.meshHelper.sendBroadcastFrame(p2pTargets, groupFrame)
           : false;
       if (!sentMesh) {
-        // Mesh write failed; fall back affected peers cleanly over ordered DO WS if open.
-        if (this.ws.readyState !== WebSocket.OPEN) {
-          throw new Error("Failed to transmit group broadcast over P2P mesh and relay WebSocket is closed");
-        }
+        // Mesh write failed; trigger authenticated PQ recovery on WS for affected peers and fail this send cleanly.
         for (const peer of p2pPeers) {
-          this.fallbackPairToRelay(peer, true);
-          relayTargets.push(peer.peerNum);
+          this.recoverPairOnRelay(peer);
         }
+        throw new Error("Failed to transmit group broadcast over P2P mesh; initiating relay recovery");
       }
     }
 
@@ -822,6 +880,7 @@ export class GroupRoomPeer extends EventEmitter {
     this.assertEnvelopeFitsGroupFrame(
       { type: "msg", id: item.id, text: item.text, sent_at: item.sent_at },
       GROUP_FRAME_OVERHEAD_BYTES,
+      Math.min(MAX_GROUP_ENVELOPE_BYTES, MAX_GROUP_FRAME_BYTES - GROUP_FRAME_OVERHEAD_BYTES),
     );
     this.preJoinQueue.push(item);
     this.hasSentOutbound = true;
@@ -1001,6 +1060,10 @@ export class GroupRoomPeer extends EventEmitter {
       peerCutoverAcked: false,
       outboundTransport: "relay",
       activeTransport: "relay",
+      p2pRecoveryStarted: false,
+      recovering: false,
+      recoveryPromise: null,
+      resolveRecovery: null,
       pendingP2pInboundFrames: [],
       pendingP2pInboundBytes: 0,
     };
@@ -1033,7 +1096,7 @@ export class GroupRoomPeer extends EventEmitter {
     }
     const nextDist = this.localSenderKey.rotate();
     for (const remaining of this.remotePeers.values()) {
-      if (remaining.stage === "connected" && remaining.session) {
+      if (remaining.stage === "connected" && !remaining.recovering && remaining.session) {
         try {
           const frame = remaining.session.encrypt({
             type: "sender_key",
@@ -1070,6 +1133,10 @@ export class GroupRoomPeer extends EventEmitter {
     entry.stage = "failed";
     entry.authenticated = false;
     entry.senderKeySent = false;
+    entry.recovering = false;
+    entry.resolveRecovery?.();
+    entry.resolveRecovery = null;
+    entry.recoveryPromise = null;
     entry.initiatorHs?.destroy();
     entry.initiatorHs = null;
     entry.responderHs?.destroy();
@@ -1162,20 +1229,72 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
 
+    if (entry.stage === "connected" && entry.recovering) {
+      // Ignore duplicate 1-byte rekey trigger if both sides noticed QUIC drop simultaneously.
+      if (payload.byteLength === 1 && payload[0] === FRAME_REKEY_TRIGGER) {
+        return;
+      }
+      try {
+        if (entry.pairRole === "initiator" && entry.initiatorHs) {
+          const { readyFrame, session } = entry.initiatorHs.processServerHello(payload);
+          entry.initiatorHs = null;
+          entry.session = session;
+          if (this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(encodeRoomPeerFrame(entry.peerNum, readyFrame), { binary: true });
+          }
+          this.onPairRecovered(entry);
+          return;
+        }
+        if (entry.pairRole === "responder" && entry.responderHs) {
+          if (entry.responderStage === "await_hello") {
+            const serverHello = entry.responderHs.processClientHello(payload);
+            entry.responderStage = "await_ready";
+            if (this.ws.readyState === WebSocket.OPEN) {
+              this.ws.send(encodeRoomPeerFrame(entry.peerNum, serverHello), { binary: true });
+            }
+            return;
+          }
+          if (entry.responderStage === "await_ready") {
+            const session = entry.responderHs.processReady(payload);
+            entry.responderHs = null;
+            entry.responderStage = "done";
+            entry.session = session;
+            this.onPairRecovered(entry);
+            return;
+          }
+        }
+      } catch {
+        this.failSinglePeer(entry);
+      }
+      return;
+    }
+
     if (entry.stage === "connected" && entry.session) {
+      const hadP2pCutover =
+        entry.inboundCutoverDone || entry.outboundCutoverSent || entry.activeTransport === "p2p";
+      if (hadP2pCutover && !entry.p2pRecoveryStarted) {
+        // Responder noticed post-cutover QUIC drop first and sent 1-byte rekey trigger.
+        if (
+          entry.pairRole === "initiator" &&
+          payload.byteLength === 1 &&
+          payload[0] === FRAME_REKEY_TRIGGER
+        ) {
+          this.recoverPairOnRelay(entry);
+          return;
+        }
+        // Initiator noticed post-cutover QUIC drop first and sent fresh PQ ClientHello.
+        if (entry.pairRole === "responder" && payload[0] === FRAME_CLIENT_HELLO) {
+          this.recoverPairOnRelay(entry, payload);
+          return;
+        }
+      }
+      if (entry.inboundCutoverDone) {
+        this.failSinglePeer(entry);
+        return;
+      }
       try {
         const frameSeq = entry.session.getRecvExpectedSeq();
         const env = entry.session.decrypt(payload);
-        if (entry.inboundCutoverDone) {
-          // After P2P cutover, only an authenticated `p2p_fallback` control envelope is
-          // valid on the DO WebSocket (to coordinate clean fallback when a QUIC leg drops).
-          if (env.type === "p2p_fallback") {
-            this.fallbackPairToRelay(entry, false);
-            return;
-          }
-          this.failSinglePeer(entry);
-          return;
-        }
         this.handlePairEnvelope(entry, env, "relay", frameSeq);
       } catch {
         this.failSinglePeer(entry);
@@ -1398,11 +1517,6 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
 
-    if (envelope.type === "p2p_fallback") {
-      this.fallbackPairToRelay(entry, false);
-      return;
-    }
-
     if (envelope.type === "leave") {
       this.handleRemotePeerLeft(entry.peerNum);
       return;
@@ -1473,6 +1587,10 @@ export class GroupRoomPeer extends EventEmitter {
     entry.stage = "failed";
     entry.authenticated = false;
     entry.senderKeySent = false;
+    entry.recovering = false;
+    entry.resolveRecovery?.();
+    entry.resolveRecovery = null;
+    entry.recoveryPromise = null;
     entry.initiatorHs?.destroy();
     entry.initiatorHs = null;
     entry.responderHs?.destroy();
@@ -1571,15 +1689,16 @@ export class GroupRoomPeer extends EventEmitter {
           }
           if (this.state !== "closed") {
             for (const peer of this.remotePeers.values()) {
+              if (peer.stage !== "connected") continue;
               if (
-                peer.stage === "connected" &&
-                (peer.outboundTransport === "p2p" ||
-                  peer.activeTransport === "p2p" ||
-                  peer.inboundCutoverDone ||
-                  peer.outboundCutoverSent ||
-                  peer.p2pConnecting)
+                peer.outboundTransport === "p2p" ||
+                peer.activeTransport === "p2p" ||
+                peer.inboundCutoverDone ||
+                peer.outboundCutoverSent
               ) {
-                this.fallbackPairToRelay(peer, true);
+                this.recoverPairOnRelay(peer);
+              } else if (peer.p2pConnecting) {
+                this.handleMeshPeerFailed(peer.peerNum);
               }
             }
           }
@@ -1702,12 +1821,23 @@ export class GroupRoomPeer extends EventEmitter {
     }
   }
 
-  private fallbackPairToRelay(entry: RemotePeerEntry, notifyPeer: boolean): void {
-    const hadP2pState =
-      entry.outboundTransport === "p2p" ||
-      entry.activeTransport === "p2p" ||
-      entry.inboundCutoverDone ||
-      entry.outboundCutoverSent;
+  /**
+   * Authenticates a fresh pairwise X25519 + ML-KEM-768 + PSK session over the DO WebSocket and
+   * rotates our Sender Key when an established QUIC leg drops, cleanly resynchronizing both
+   * pairwise DM and group broadcast sequence numbers even if frames were lost in flight on QUIC.
+   */
+  private recoverPairOnRelay(entry: RemotePeerEntry, incomingClientHello?: Uint8Array): void {
+    if (
+      this.state === "closed" ||
+      entry.stage !== "connected" ||
+      entry.p2pRecoveryStarted ||
+      !this.psk
+    ) {
+      return;
+    }
+
+    entry.p2pRecoveryStarted = true;
+    entry.recovering = true;
     entry.p2pFailed = true;
     entry.p2pConnecting = false;
     entry.localQuicReady = false;
@@ -1722,21 +1852,84 @@ export class GroupRoomPeer extends EventEmitter {
     entry.pendingP2pInboundBytes = 0;
     this.meshHelper?.removePeer(entry.peerNum);
 
-    if (
-      notifyPeer &&
-      hadP2pState &&
-      entry.stage === "connected" &&
-      entry.session &&
-      this.ws.readyState === WebSocket.OPEN
-    ) {
-      try {
-        const fbFrame = entry.session.encrypt({ type: "p2p_fallback" });
-        this.ws.send(encodeRoomPeerFrame(entry.peerNum, fbFrame), { binary: true });
-      } catch {
-        // Best-effort fallback notice; peer's own QUIC disconnect handler will also fall back.
+    entry.initiatorHs?.destroy();
+    entry.initiatorHs = null;
+    entry.responderHs?.destroy();
+    entry.responderHs = null;
+    entry.session?.close();
+    entry.session = null;
+
+    entry.recoveryPromise = new Promise<void>((resolve) => {
+      entry.resolveRecovery = resolve;
+    });
+
+    this.updateAggregateTransport();
+
+    const pairContext = { peerA: this.myPeerId, peerB: entry.peerId };
+    if (entry.pairRole === "initiator") {
+      const hs = new InitiatorHandshake({
+        channelId: this.channelId,
+        psk: this.psk,
+        pairContext,
+      });
+      entry.initiatorHs = hs;
+      const clientHello = hs.createClientHello();
+      if (this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(encodeRoomPeerFrame(entry.peerNum, clientHello), { binary: true });
+        } catch {
+          this.failSinglePeer(entry);
+        }
+      } else {
+        this.failSinglePeer(entry);
       }
+      return;
     }
 
+    const hs = new ResponderHandshake({
+      channelId: this.channelId,
+      psk: this.psk,
+      pairContext,
+    });
+    entry.responderHs = hs;
+    entry.responderStage = "await_hello";
+
+    if (incomingClientHello) {
+      try {
+        const serverHello = hs.processClientHello(incomingClientHello);
+        entry.responderStage = "await_ready";
+        if (this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(encodeRoomPeerFrame(entry.peerNum, serverHello), { binary: true });
+        } else {
+          this.failSinglePeer(entry);
+        }
+      } catch {
+        this.failSinglePeer(entry);
+      }
+      return;
+    }
+
+    if (this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(encodeRoomPeerFrame(entry.peerNum, new Uint8Array([FRAME_REKEY_TRIGGER])), {
+          binary: true,
+        });
+      } catch {
+        this.failSinglePeer(entry);
+      }
+    } else {
+      this.failSinglePeer(entry);
+    }
+  }
+
+  private onPairRecovered(entry: RemotePeerEntry): void {
+    entry.recovering = false;
+    // Rotate & redistribute our Sender Key (epoch + 1, seq = 0) across all live peers including
+    // this newly recovered pair so any broadcasts lost in flight on QUIC cannot cause seq gaps.
+    this.rotateAndRedistributeSenderKey();
+    entry.resolveRecovery?.();
+    entry.resolveRecovery = null;
+    entry.recoveryPromise = null;
     this.updateAggregateTransport();
   }
 
@@ -1750,8 +1943,8 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
     // Peer's P2P leg dropped after cutover while the room WebSocket is still open.
-    // Coordinate clean ordered fallback back to the DO blind relay for ONLY this pair!
-    this.fallbackPairToRelay(entry, true);
+    // Re-establish an authenticated pairwise PQ session on WS and rotate Sender Key to resync!
+    this.recoverPairOnRelay(entry);
   }
 
   private maybeBeginPairCutover(entry: RemotePeerEntry): void {
@@ -2031,6 +2224,10 @@ export class GroupRoomPeer extends EventEmitter {
     this.localSenderKey = null;
 
     for (const entry of this.remotePeers.values()) {
+      entry.recovering = false;
+      entry.resolveRecovery?.();
+      entry.resolveRecovery = null;
+      entry.recoveryPromise = null;
       entry.initiatorHs?.destroy();
       entry.responderHs?.destroy();
       entry.session?.close();

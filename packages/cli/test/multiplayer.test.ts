@@ -595,8 +595,14 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     await p1.recv(0);
     await p3.recv(0);
 
-    // S9: 128 KiB of quotation marks expands >256 KiB when JSON-escaped; must reject BEFORE
+    // S14: A 128,000-quote DM fits within the 256 KiB pairwise frame cap and succeeds,
+    // while a 128 KiB (131,072) quote DM exceeds 256 KiB after JSON escaping and rejects BEFORE
     // advancing pairwise session sequence so the very next ordinary DM still succeeds!
+    const validQuoteDm = '"'.repeat(128_000);
+    const okLargeDm = await p1.send(validQuoteDm, { to: p3.peerId });
+    expect(okLargeDm.delivered).toBe(true);
+    expect((await p3.recv(5)).messages[0]?.text.length).toBe(128_000);
+
     const quoteBomb = '"'.repeat(128 * 1024);
     await expect(p1.send(quoteBomb, { to: p3.peerId })).rejects.toThrow(ProtocolError);
     const nextDm = await p1.send("normal dm right after quote bomb", { to: p3.peerId });
@@ -672,20 +678,53 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     await Promise.all([waitForTransport(q1, "p2p"), waitForTransport(q2, "p2p")]);
     await Promise.all([q1.recv(0), q2.recv(0)]);
 
-    // Simulate sudden post-cutover QUIC mesh helper crash on q1
-    const q1Inner = (q1 as unknown as { group: { meshHelper: { close: () => void } | null } }).group;
+    // Simulate in-flight DM + broadcast lost on dying QUIC leg right before helper crash on q1!
+    const q1Inner = (
+      q1 as unknown as {
+        group: {
+          meshHelper: { close: () => void } | null;
+          localSenderKey: { encryptBroadcast: (env: object) => Uint8Array } | null;
+          remotePeers: Map<number, { session: { encrypt: (env: object) => Uint8Array } | null }>;
+        };
+      }
+    ).group;
     expect(q1Inner.meshHelper).not.toBeNull();
+    // Advance both pairwise session seq and Sender Key broadcast seq without delivering (lost in flight on QUIC)
+    const p2Entry = q1Inner.remotePeers.get(2);
+    expect(p2Entry?.session).not.toBeNull();
+    p2Entry!.session!.encrypt({
+      type: "msg",
+      id: "lost-dm-id",
+      text: "lost in flight dm",
+      sent_at: new Date().toISOString(),
+      to: "p2",
+    });
+    q1Inner.localSenderKey!.encryptBroadcast({
+      type: "msg",
+      id: "lost-bc-id",
+      text: "lost in flight broadcast",
+      sent_at: new Date().toISOString(),
+    });
     q1Inner.meshHelper!.close();
 
-    // Both peers transition cleanly back to relay and exchange BOTH broadcasts AND DMs!
+    // Both peers recover via authenticated PQ re-handshake + Sender Key rotation on DO relay
+    // and deliver BOTH broadcasts AND DMs cleanly in BOTH directions despite the lost QUIC frames!
     await Promise.all([waitForTransport(q1, "relay"), waitForTransport(q2, "relay")]);
-    await q1.send("broadcast after QUIC crash");
-    expect((await q2.recv(5)).messages[0]?.text).toBe("broadcast after QUIC crash");
+    await q1.send("broadcast after QUIC crash with lost frames");
+    expect((await q2.recv(5)).messages[0]?.text).toBe("broadcast after QUIC crash with lost frames");
 
-    const dmBack = await q2.send("dm after QUIC crash", { to: "p1" });
+    const dmFwd = await q1.send("dm fwd after QUIC crash", { to: "p2" });
+    expect(dmFwd.delivered).toBe(true);
+    expect(dmFwd.transport).toBe("relay");
+    expect((await q2.recv(5)).messages[0]?.text).toBe("dm fwd after QUIC crash");
+
+    const dmBack = await q2.send("dm back after QUIC crash", { to: "p1" });
     expect(dmBack.delivered).toBe(true);
     expect(dmBack.transport).toBe("relay");
-    expect((await q1.recv(5)).messages[0]?.text).toBe("dm after QUIC crash");
+    expect((await q1.recv(5)).messages[0]?.text).toBe("dm back after QUIC crash");
+
+    await q2.send("broadcast back after QUIC crash");
+    expect((await q1.recv(5)).messages[0]?.text).toBe("broadcast back after QUIC crash");
 
     await q1.close("done");
   }, 25_000);

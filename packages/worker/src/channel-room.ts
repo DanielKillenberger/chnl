@@ -87,12 +87,10 @@ interface SocketAttachmentRoom {
 
 type SocketAttachment = SocketAttachment1to1 | SocketAttachmentRoom;
 
-interface RateWindowBucket {
+interface RoomAggregateRateBucket {
   resetAt: number;
   frames: number;
   bytes: number;
-  egressFrames: number;
-  egressBytes: number;
 }
 
 function isRoomAttachment(att: SocketAttachment | null): att is SocketAttachmentRoom {
@@ -133,7 +131,17 @@ export class ChannelRoom extends DurableObject<unknown> {
   //   hibernation and vanishes on teardown.
   private meta: ChannelMetaRecord | null | undefined = undefined;
   private sealedMeta: string | null = null;
-  private readonly peerRates = new Map<number, RateWindowBucket>();
+  private readonly peerRates = new Map<
+    number,
+    {
+      resetAt: number;
+      frames: number;
+      bytes: number;
+      egressFrames: number;
+      egressBytes: number;
+    }
+  >();
+  private roomEgressRate: RoomAggregateRateBucket = { resetAt: 0, frames: 0, bytes: 0 };
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -323,10 +331,32 @@ export class ChannelRoom extends DurableObject<unknown> {
       return false;
     }
 
+    if (now >= this.roomEgressRate.resetAt) {
+      this.roomEgressRate = { resetAt: now + ROOM_RATE_WINDOW_MS, frames: 0, bytes: 0 };
+    }
+    // Reserve 512 frames and 1 MiB inside the aggregate room ceiling for 1:1 pairwise control/rekey
+    // frames (`egressFrames <= 1`) so churning broadcast flooders cannot starve innocent Sender Key
+    // rotations while total aggregate room egress remains strictly bounded by the room ceiling.
+    const isFanout = egressFrames > 1;
+    const roomFrameCeiling = isFanout
+      ? MAX_ROOM_EGRESS_FRAMES_PER_WINDOW - 512
+      : MAX_ROOM_EGRESS_FRAMES_PER_WINDOW;
+    const roomByteCeiling = isFanout
+      ? MAX_ROOM_EGRESS_BYTES_PER_WINDOW - 1024 * 1024
+      : MAX_ROOM_EGRESS_BYTES_PER_WINDOW;
+    if (
+      this.roomEgressRate.frames + egressFrames > roomFrameCeiling ||
+      this.roomEgressRate.bytes + egressBytes > roomByteCeiling
+    ) {
+      return false;
+    }
+
     peerBucket.frames += 1;
     peerBucket.bytes += inboundBytes;
     peerBucket.egressFrames += egressFrames;
     peerBucket.egressBytes += egressBytes;
+    this.roomEgressRate.frames += egressFrames;
+    this.roomEgressRate.bytes += egressBytes;
     return true;
   }
 
@@ -838,6 +868,7 @@ export class ChannelRoom extends DurableObject<unknown> {
 
     this.sealedMeta = null;
     this.peerRates.clear();
+    this.roomEgressRate = { resetAt: 0, frames: 0, bytes: 0 };
 
     if (meta && meta.status !== "closed") {
       // Retain ONLY the minimal retired-ID status marker so a closed or expired channel ID

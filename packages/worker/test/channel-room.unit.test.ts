@@ -395,6 +395,35 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       expect(servers[0]!.closed).toBeNull();
       expect(decodeRoomGroupFrom(servers[1]!.sent[0] as Uint8Array).fromPeerNum).toBe(1);
 
+      // Aggregate room egress ceiling persists across peer churn (20+ successive senders in one window)
+      let hitAggregateCap = false;
+      const chunkPayload = new Uint8Array(128 * 1024);
+      chunkPayload[0] = 0x20;
+      const chunkBroadcast = encodeRoomBroadcast(chunkPayload);
+      for (let round = 0; round < 25; round++) {
+        const pairBefore = createdPairs.length;
+        const joinRes = await room.fetch(
+          new Request("https://channel/ws", { headers: { upgrade: "websocket" } }),
+        );
+        expect(joinRes.status).toBe(200);
+        const churnServer = createdPairs[pairBefore]![1];
+        for (let b = 0; b < 3; b++) {
+          if (churnServer.closed) break;
+          await room.webSocketMessage(churnServer as unknown as WebSocket, chunkBroadcast.buffer);
+        }
+        if (round >= 16 && churnServer.closed?.code === WS_CLOSE_RATE_LIMITED) {
+          hitAggregateCap = true;
+          break;
+        }
+        if (!churnServer.closed) {
+          await room.webSocketMessage(
+            churnServer as unknown as WebSocket,
+            new Uint8Array([ROOM_TAG_LEAVE]).buffer,
+          );
+        }
+      }
+      expect(hitAggregateCap).toBe(true);
+
       // Graceful leave by p13 notifies remaining peers and keeps room active
       for (const s of servers) s.sent.length = 0;
       await room.webSocketMessage(

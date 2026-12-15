@@ -96,7 +96,6 @@ export {
   type MsgEnvelope,
   type P2pCutoverAckEnvelope,
   type P2pCutoverEnvelope,
-  type P2pFallbackEnvelope,
   type P2pOfferEnvelope,
   type P2pReadyEnvelope,
   type PeerRole,

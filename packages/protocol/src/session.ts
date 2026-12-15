@@ -84,10 +84,6 @@ export interface P2pCutoverAckEnvelope {
   readonly type: "p2p_cutover_ack";
 }
 
-export interface P2pFallbackEnvelope {
-  readonly type: "p2p_fallback";
-}
-
 export type ChannelEnvelope =
   | MsgEnvelope
   | AckEnvelope
@@ -97,8 +93,7 @@ export type ChannelEnvelope =
   | P2pOfferEnvelope
   | P2pReadyEnvelope
   | P2pCutoverEnvelope
-  | P2pCutoverAckEnvelope
-  | P2pFallbackEnvelope;
+  | P2pCutoverAckEnvelope;
 
 function isValidSocketAddrString(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > 128) {
@@ -284,9 +279,6 @@ function validateEnvelope(raw: unknown): ChannelEnvelope {
   }
   if (obj.type === "p2p_cutover_ack") {
     return { type: "p2p_cutover_ack" };
-  }
-  if (obj.type === "p2p_fallback") {
-    return { type: "p2p_fallback" };
   }
   throw new ProtocolError("INVALID_ENVELOPE", `Unknown envelope type: ${String(obj.type)}`);
 }
