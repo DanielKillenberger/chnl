@@ -756,8 +756,16 @@ describe("multiplayer pairwise PQ binding, Sender Keys, and room wire codecs", (
     expect(isValidMessageId("bad id with spaces")).toBe(false);
     expect(isValidIsoTimestamp("2026-12-15T00:01:01.000Z")).toBe(true);
     expect(isValidIsoTimestamp("2026-12-15T00:01:01+01:00")).toBe(true);
+    expect(isValidIsoTimestamp("2024-02-29T12:00:00Z")).toBe(true);
     expect(isValidIsoTimestamp("not-a-timestamp")).toBe(false);
     expect(isValidIsoTimestamp("2026-12-15T99:99:99.000Z")).toBe(false);
+    // S10: Impossible calendar dates and out-of-range offsets must be rejected (no Date.parse rollover)
+    expect(isValidIsoTimestamp("2026-02-31T12:00:00Z")).toBe(false);
+    expect(isValidIsoTimestamp("2026-02-29T12:00:00Z")).toBe(false);
+    expect(isValidIsoTimestamp("2026-04-31T00:00:00Z")).toBe(false);
+    expect(isValidIsoTimestamp("2026-05-10T24:00:00Z")).toBe(false);
+    expect(isValidIsoTimestamp("2026-05-10T12:00:00+25:00")).toBe(false);
+    expect(isValidIsoTimestamp("2026-05-10T12:00:00+02:60")).toBe(false);
 
     expect(() =>
       sender.encryptBroadcast({

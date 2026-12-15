@@ -74,7 +74,7 @@ void (async () => {
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), send/recv/close. No MCP? No custom scripts: ${NPX} install or ${cli} --send Hi --recv --timeout 30`,
+    `Join via channel_join(${url}). No MCP? No custom scripts: ${NPX} install or ${cli} --send Hi --recv --timeout 30`,
     cli,
     "npm install -g chnl-dev && chnl install",
     url,
@@ -82,29 +82,24 @@ void (async () => {
 
   set(q("code"), `${l.host}/${channelId}#••••`);
 
-  const copyText = async (text: string): Promise<boolean> => {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to selection-based copy fallback
-    }
-    if (ended) return false;
-    const ta = d.body.appendChild(d.createElement("textarea"));
-    ta.value = text;
-    ta.select();
-    let ok = false;
-    try {
-      ok = d.execCommand("copy");
-    } catch {}
-    ta.remove();
-    if (!ok && !ended) prompt("Copy", text);
-    return ok;
-  };
-
   const flash = async (btn: HTMLButtonElement, text: string) => {
     if (ended || btn.disabled || (expiresMs && now() >= expiresMs)) return;
-    if (!(await copyText(text)) || ended) return;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      if (ended) return;
+      const ta = d.body.appendChild(d.createElement("textarea"));
+      ta.value = text;
+      ta.select();
+      try {
+        ok = d.execCommand("copy");
+      } catch {}
+      ta.remove();
+      if (!ok && !ended) prompt("Copy", text);
+    }
+    if (!ok || ended) return;
     restore?.();
     const original = [...btn.childNodes];
     btn.className = "ok";
@@ -126,9 +121,9 @@ void (async () => {
     if (ended || !expiresMs) return;
     const s = Math.ceil((expiresMs - now()) / 1000);
     if (s <= 0) return end("Channel expired");
-    const h = (s / 3600) | 0;
-    const m = ((s % 3600) / 60) | 0;
-    const sec = s % 60;
+    const h = (s / 3600) | 0,
+      m = ((s / 60) | 0) % 60,
+      sec = s % 60;
     set(ttlEl, `${h ? `${h}h ${m}m` : `${m}:${sec < 10 ? "0" : ""}${sec}`} left`);
     tickTimer = setT(tick, 1000);
   };
@@ -173,9 +168,19 @@ void (async () => {
           raw.slice(12),
         );
         const obj = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(pt)) as { p?: unknown };
+        const E = "\\p{Extended_Pictographic}",
+          J = "[\u0600-\u077F\u0900-\u0DFF\u1000-\u109F\u1780-\u17FF]",
+          Z = "[\u200C\u200D]";
         const p = typeof obj.p === "string"
           ? obj.p
-              .replace(/[\u{E0000}-\u{E01EF}\u202A-\u202E\u2060-\u2069\u200B\uFEFF\u180E]|[\u200C\u200D]{2,}|(?<=^|[\0-\x7f])[\u200C\u200D]|[\u200C\u200D](?=$|[\0-\x7f])/gu, "")
+              .replace(/[\u{E0000}-\u{E01EF}\u202A-\u202E\u2060-\u2069\u200B\uFEFF\u180E]/gu, "")
+              .replace(
+                new RegExp(
+                  `${Z}{2,}|((?<=[${E}\uFE0F\u{1F3FB}-\u{1F3FF}])\u200D(?=${E})|(?<=${J})${Z}(?=${J}))|${Z}`,
+                  "gu",
+                ),
+                "$1",
+              )
               .trim()
           : "";
         if (!p) throw 0;

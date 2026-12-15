@@ -868,12 +868,18 @@ export class AgentChannelMcpRuntime {
       }
 
       // decision.action === "hold": park in bounded pending queue for MCP elicitation inside channel_recv / channel_join.
-      if (
-        peer.status === "closed" ||
-        guardState.closeAbort.signal.aborted ||
-        (rawMsg.from?.peer_id !== undefined && guardState.departedPeerIds.has(rawMsg.from.peer_id))
-      ) {
+      const senderPeerId = rawMsg.from?.peer_id ?? null;
+      const departed = this.isDepartedRoomSender(peer, guardState, senderPeerId);
+      if (peer.status === "closed" || guardState.closeAbort.signal.aborted || departed) {
         releaseInFlight();
+        if (departed) {
+          guardState.droppedInboundCount++;
+          this.watchHttp?.recordNotice(peer.channelId, {
+            kind: "blocked",
+            text: "Inbound message discarded (sender left room)",
+          });
+          this.wakeGuardWaiters(guardState);
+        }
         return;
       }
       const pendingBytes = Buffer.byteLength(sanitizedMsg.text, "utf8");
@@ -898,6 +904,24 @@ export class AgentChannelMcpRuntime {
 
   private isChannelClosed(peer: ChannelPeer, guardState: ChannelGuardState): boolean {
     return peer.status === "closed" || guardState.closeAbort.signal.aborted;
+  }
+
+  private isDepartedRoomSender(
+    peer: ChannelPeer,
+    guardState: ChannelGuardState,
+    senderPeerId: string | null,
+  ): boolean {
+    if (senderPeerId === null) {
+      return false;
+    }
+    if (guardState.departedPeerIds.has(senderPeerId)) {
+      return true;
+    }
+    if (peer.maxPeers > 2 && !peer.peers.some((p) => p.peer_id === senderPeerId)) {
+      guardState.departedPeerIds.add(senderPeerId);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -931,7 +955,7 @@ export class AgentChannelMcpRuntime {
           const item = guardState.pendingInbound.shift()!;
           guardState.pendingInboundBytes = Math.max(0, guardState.pendingInboundBytes - item.bytes);
           const senderPeerId = item.message.from?.peer_id ?? null;
-          if (senderPeerId !== null && guardState.departedPeerIds.has(senderPeerId)) {
+          if (this.isDepartedRoomSender(peer, guardState, senderPeerId)) {
             guardState.droppedInboundCount++;
             this.watchHttp?.recordNotice(peer.channelId, {
               kind: "blocked",
@@ -984,7 +1008,7 @@ export class AgentChannelMcpRuntime {
             guardState.pendingInboundBytes = 0;
             return;
           }
-          if (senderPeerId !== null && guardState.departedPeerIds.has(senderPeerId)) {
+          if (this.isDepartedRoomSender(peer, guardState, senderPeerId)) {
             guardState.droppedInboundCount++;
             this.watchHttp?.recordNotice(peer.channelId, {
               kind: "blocked",

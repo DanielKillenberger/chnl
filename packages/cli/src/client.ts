@@ -1292,20 +1292,19 @@ export class ChannelPeer extends EventEmitter {
     openedSocket.detachEarly();
     this.ws.on("message", onMessage);
 
-    this.ws.on("close", (code, reasonBuf) => {
+    this.ws.on("close", (code) => {
       if (this.wsRetired || (this.inboundCutoverDone && this.outboundCutoverSent)) {
         return;
       }
-      const rawReason = reasonBuf.toString();
-      const reasonText = (rawReason ? sanitizeInboundText(rawReason).text.trim() : "") || `ws_close_${code}`;
-      this.finalizeClose(this.closedReason ?? reasonText, false);
+      // Never copy untrusted relay WebSocket close reasons into local error/close state.
+      this.finalizeClose(this.closedReason ?? `ws_close_${code}`, false);
     });
 
-    this.ws.on("error", (err) => {
+    this.ws.on("error", () => {
       if (this.wsRetired || (this.inboundCutoverDone && this.outboundCutoverSent)) {
         return;
       }
-      this.finalizeClose(this.closedReason ?? `ws_error: ${err.message}`, false);
+      this.finalizeClose(this.closedReason ?? "ws_error", false);
     });
 
     // Replay any frames that arrived between WebSocket 'open' and listener attachment.
@@ -1931,7 +1930,7 @@ export class ChannelPeer extends EventEmitter {
 
     if (!this.connectedSettled) {
       this.connectedSettled = true;
-      this.rejectConnected(new Error(`Channel closed before connected: ${reason}`));
+      this.rejectConnected(new Error("Channel closed before connected"));
     }
 
     for (const [, resolve] of this.pendingAcks) {

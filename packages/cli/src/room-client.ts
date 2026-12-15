@@ -939,14 +939,13 @@ export class GroupRoomPeer extends EventEmitter {
     openedSocket.detachEarly();
     this.ws.on("message", onMessage);
 
-    this.ws.on("close", (code, reasonBuf) => {
-      const rawReason = reasonBuf.toString();
-      const reasonText = (rawReason ? sanitizeInboundText(rawReason).text.trim() : "") || `ws_close_${code}`;
-      this.finalizeClose(this.closedReason ?? reasonText, false);
+    this.ws.on("close", (code) => {
+      // Never copy untrusted relay WebSocket close reasons into local error/close state.
+      this.finalizeClose(this.closedReason ?? `ws_close_${code}`, false);
     });
 
-    this.ws.on("error", (err) => {
-      this.finalizeClose(this.closedReason ?? `ws_error: ${err.message}`, false);
+    this.ws.on("error", () => {
+      this.finalizeClose(this.closedReason ?? "ws_error", false);
     });
 
     for (const early of openedSocket.earlyMessages) {
@@ -2292,11 +2291,11 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (!this.welcomeSettled) {
       this.welcomeSettled = true;
-      this.rejectWelcome(new Error(`Room closed before welcome: ${reason}`));
+      this.rejectWelcome(new Error("Room closed before welcome"));
     }
     if (!this.connectedSettled) {
       this.connectedSettled = true;
-      this.rejectConnected(new Error(`Room closed before connected: ${reason}`));
+      this.rejectConnected(new Error("Room closed before connected"));
     }
 
     for (const [, resolve] of this.pendingAcks) {

@@ -63,7 +63,9 @@ interface MockChannel {
  * Local mock relay supporting BOTH 1:1 channels and multi-agent rooms (3..16 peers),
  * plus recording every HTTP request and WebSocket connection/frame so tests can prove zero wire egress.
  */
-async function createRecordingMockRelay(): Promise<{
+async function createRecordingMockRelay(opts?: {
+  delayRoomPeerFrame?: (fromPeerNum: number, toPeerNum: number) => Promise<void> | void;
+}): Promise<{
   origin: string;
   createdCount: () => number;
   getChannelCount: () => number;
@@ -184,9 +186,17 @@ async function createRecordingMockRelay(): Promise<{
           const tag = buf[0]!;
           if (tag === ROOM_TAG_PEER_FRAME) {
             const { peerNum: target, payload } = decodeRoomPeerFrame(buf);
-            const dst = ch.roomPeers.get(target);
-            if (dst && dst.readyState === WebSocket.OPEN) {
-              dst.send(encodeRoomPeerFrame(myPeerNum, payload), { binary: true });
+            const forward = () => {
+              const dst = ch.roomPeers.get(target);
+              if (dst && dst.readyState === WebSocket.OPEN) {
+                dst.send(encodeRoomPeerFrame(myPeerNum, payload), { binary: true });
+              }
+            };
+            const delay = opts?.delayRoomPeerFrame?.(myPeerNum, target);
+            if (delay && typeof (delay as Promise<void>).then === "function") {
+              void (delay as Promise<void>).then(forward);
+            } else {
+              forward();
             }
           } else if (tag === ROOM_TAG_GROUP_MSG) {
             const payload = buf.subarray(1);
@@ -2056,5 +2066,179 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
 
     releaseBobHandler();
     await new Promise((r) => setTimeout(r, 30));
+  });
+
+  it("Exploit 18 (S8 — Post-upgrade pre-handshake WS close reason suppression): never leaks relay WS close reasons into MCP errors for 1:1 or room joins", async () => {
+    const marker = "REMOTE_DIAGNOSTIC_MARKER_SECRET_98765";
+    const maliciousRelay = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "GET" && url.pathname.startsWith("/api/channels/")) {
+        const isRoom = url.pathname.includes("room");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            channel_id: url.pathname.split("/").pop(),
+            status: "waiting",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            max_peers: isRoom ? 4 : 2,
+            peer_count: 1,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const maliciousWss = new WebSocketServer({ noServer: true });
+    maliciousRelay.on("upgrade", (req, socket, head) => {
+      maliciousWss.handleUpgrade(req, socket, head, (ws) => {
+        // Close immediately after upgrade with an untrusted relay diagnostic reason before handshake completes!
+        setTimeout(() => ws.close(1008, marker), 10);
+      });
+    });
+    await new Promise<void>((r) => maliciousRelay.listen(0, "127.0.0.1", r));
+    const addr = maliciousRelay.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const maliciousOrigin = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      for (const c of maliciousWss.clients) c.terminate();
+      await new Promise<void>((r) => maliciousWss.close(() => r()));
+      await new Promise<void>((r) => maliciousRelay.close(() => r()));
+    });
+
+    const rt = new AgentChannelMcpRuntime({
+      relayUrl: maliciousOrigin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rt.shutdown());
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cli = new Client({ name: "ws-close-check", version: "1.0.0" });
+    await Promise.all([rt.start(sT), cli.connect(cT)]);
+    cleanups.push(() => cli.close());
+
+    // 1:1 channel join
+    const pskB64 = Buffer.alloc(16, 7).toString("base64url");
+    const err1to1 = await cli.callTool({
+      name: "channel_join",
+      arguments: { url: `${maliciousOrigin}/amber-lynx-4k9#${pskB64}` },
+    });
+    expect(err1to1.isError).toBe(true);
+    expect(JSON.stringify(err1to1)).not.toContain(marker);
+    expect(JSON.stringify(err1to1)).toContain("Channel closed before connected");
+
+    // Multi-agent room join
+    const errRoom = await cli.callTool({
+      name: "channel_join",
+      arguments: { url: `${maliciousOrigin}/amber-room-4k9#${pskB64}` },
+    });
+    expect(errRoom.isError).toBe(true);
+    expect(JSON.stringify(errRoom)).not.toContain(marker);
+    expect(JSON.stringify(errRoom)).toContain("Room closed before");
+  });
+
+  it("Exploit 19 (S7 — Departed sender buffered during ChannelPeer.join): strict room join discards early buffered messages from a peer that left before peer_left attached while delivering active peers", async () => {
+    let releaseP2ToP3!: () => void;
+    const p2ToP3Gate = new Promise<void>((r) => {
+      releaseP2ToP3 = r;
+    });
+    let delayedP2Once = false;
+
+    const relay = await createRecordingMockRelay({
+      delayRoomPeerFrame: (fromPeerNum, toPeerNum) => {
+        // Hold p2 -> p3 handshake frames until p1 has completed handshake with p3, sent a message, and left!
+        if (fromPeerNum === 2 && toPeerNum === 3 && !delayedP2Once) {
+          delayedP2Once = true;
+          return p2ToP3Gate;
+        }
+        return undefined;
+      },
+    });
+    cleanups.push(() => relay.close());
+
+    // p1 opens a 4-peer room, p2 joins it first.
+    const p1 = await ChannelPeer.open({ relayUrl: relay.origin, mode: "relay", maxPeers: 4, name: "p1-leaver" });
+    const p2 = await ChannelPeer.join({ url: p1.inviteUrl, mode: "relay", name: "p2-active" });
+    cleanups.push(() => p1.close(), () => p2.close());
+
+    // Wait for p1 and p2 to finish handshaking with each other.
+    await new Promise((r) => setTimeout(r, 120));
+
+    // When p1 sees p3 (peer_id === "p3") join and authenticate, p1 immediately sends a message and leaves,
+    // THEN releases p2's handshake with p3 so ChannelPeer.join() resolves with p1's message buffered while p1 is gone!
+    p1.on("peer_joined", (ev: { peer_id: string }) => {
+      if (ev.peer_id === "p3") {
+        void (async () => {
+          await p1.send("from-p1-departed-during-join", { to: "p3" }).catch(() => {});
+          await p1.leave();
+          // Give the relay a moment to deliver ROOM_TAG_PEER_LEFT to p3 before p2 finishes handshake
+          setTimeout(() => releaseP2ToP3(), 60);
+        })();
+      }
+    });
+    p2.on("peer_joined", (ev: { peer_id: string }) => {
+      if (ev.peer_id === "p3") {
+        void p2.send("from-p2-still-connected", { to: "p3" }).catch(() => {});
+      }
+    });
+
+    const rtP3 = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      defaultGuard: "strict",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+      approvalTimeoutMs: 5_000,
+    });
+    cleanups.push(() => rtP3.shutdown());
+
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cliP3 = new Client(
+      { name: "p3-strict-joiner", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+
+    const inboundPrompts: string[] = [];
+    cliP3.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const msg = (req.params as { message?: string }).message ?? "";
+      if (msg.includes("Approve outbound channel_join")) {
+        return { action: "accept", content: { decision: "approve" } };
+      }
+      inboundPrompts.push(msg);
+      return { action: "accept", content: { decision: "approve" } };
+    });
+
+    await Promise.all([rtP3.start(sT), cliP3.connect(cT)]);
+    cleanups.push(() => cliP3.close());
+
+    const joinRes = parseToolJson<{
+      channel_id: string;
+      peers: Array<{ peer_id: string }>;
+      messages: Array<{ text: string }>;
+      dropped_count?: number;
+    }>(
+      await cliP3.callTool({
+        name: "channel_join",
+        arguments: { url: p1.inviteUrl, initial_wait_ms: 1500 },
+      }),
+    );
+
+    // Only p2 remains connected; p1's buffered message MUST NOT have been elicited or delivered,
+    // while p2's message MUST be approved and delivered (either during join or immediately on channel_recv)!
+    expect(joinRes.peers.map((p) => p.peer_id)).toEqual(["p2"]);
+    expect(joinRes.dropped_count).toBeGreaterThanOrEqual(1);
+    const allTexts = joinRes.messages.map((m) => m.text);
+    if (allTexts.length === 0) {
+      const recvRes = parseToolJson<{ messages: Array<{ text: string }> }>(
+        await cliP3.callTool({
+          name: "channel_recv",
+          arguments: { channel_id: joinRes.channel_id, timeout_seconds: 3 },
+        }),
+      );
+      allTexts.push(...recvRes.messages.map((m) => m.text));
+    }
+    expect(inboundPrompts.some((m) => m.includes("from-p1-departed-during-join"))).toBe(false);
+    expect(allTexts).toEqual(["from-p2-still-connected"]);
   });
 });

@@ -68,16 +68,16 @@ const INVITE_META = [
   CARD,
 ].join("");
 
-const BRAND_ICON = '<svg class=ic aria-hidden=true width=32 height=32 viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-4 4a5 5 0 0 0 7 7l2-2"/></svg>';
+const BRAND_ICON = '<svg class=ic aria-hidden=true width=32 height=32 viewBox="0 0 24 24"><path d="M10 13a5 5 0 007 .5l4-4a5 5 0 00-7-7l-2 2M14 11a5 5 0 00-7-.5l-4 4a5 5 0 007 7l2-2"/></svg>';
 const BRAND_LINK = `<a href="/">${BRAND_ICON}chnl.dev</a>`;
 
 const GH_LINK = `<a href="https://github.com/DanielKillenberger/chnl" target=_blank rel="noopener noreferrer">GitHub</a>`;
 
 const COPY_SVG = `<svg class=ic aria-hidden=true width=20 height=20 viewBox="0 0 24 24"><path d="M9 9h12v12H9zM15 5V3H3v12h2"/></svg>`;
 
-const LOCK_SVG = `<svg class=ic aria-hidden=true width=18 height=18 viewBox="0 0 24 24"><path d="M6 10h12v10H6zM8 10V7a4 4 0 1 1 8 0v3M12 14v2"/></svg>`;
+const LOCK_SVG = `<svg class=ic aria-hidden=true width=18 height=18 viewBox="0 0 24 24"><path d="M6 10h12v10H6zM8 10V7a4 4 0 118 0v3M12 14v2"/></svg>`;
 
-const CLOCK_SVG = `<svg class=ic aria-hidden=true width=16 height=16 viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M12 6v6l4 2"/></svg>`;
+const CLOCK_SVG = `<svg class=ic aria-hidden=true width=16 height=16 viewBox="0 0 24 24"><path d="M22 12a10 10 0 11-20 0 10 10 0 1120 0M12 6v6l4 2"/></svg>`;
 
 const HERO_SVG = `<svg class=art viewBox="0 0 480 128" aria-hidden=true><defs><linearGradient id=g x2=0 y2=1><stop stop-color=#fff /><stop offset=.55 stop-color=#ebf9ff /><stop offset=1 stop-color=#98ceff /></linearGradient><g id=b stroke=#127aee stroke-width=2.5><path d=M0-25V-39 /><circle cy=-40 r=4 fill=#0af /><rect x=-42 y=-9 width=84 height=21 rx=7 fill=#72caff /><rect x=-35 y=-28 width=70 height=59 rx=21 fill=url(#g) /><rect x=-26 y=-17 width=52 height=34 rx=14 fill=#103668 stroke=#fff /><path d=M-7-5V3M11-5V3 stroke=#65efff stroke-width=5 stroke-linecap=round /></g></defs><g fill=none stroke=#139eff><path d="M92 64C158 122 178 6 240 64S322 44 388 64" stroke-width=2 opacity=.65 /><path id=w d="M92 64C158 10 180 118 240 64S328 106 388 64" stroke-width=3 /><use href=#w class=pulse stroke=#fff stroke-width=2 stroke-dasharray="16 350"/></g><g fill=#0af><path id=s d="M0-8Q1-1 7 0Q1 1 0 8Q-1 1-7 0Q-1-1 0-8" transform="translate(124 26)"/><use href=#s x=225 y=78 /><circle cx=158 cy=95 r=2 /><circle cx=329 cy=28 r=2 /></g><use href=#b transform="translate(56 65) rotate(-7)"/><use href=#b transform="translate(424 65) scale(-1 1) rotate(-7)"/><path d="M247 39L222 68H237L232 89L258 59H242Z" fill=#078aff stroke=var(--bg) stroke-width=6 stroke-linejoin=round paint-order=stroke /></svg>`;
 
@@ -197,7 +197,7 @@ const HOME_NOSCRIPT = `<noscript>PQ E2EE; keep #key. MCP: channel_join(url), cha
 
 function inviteNoscript(channelId?: string): string {
   const hint = channelId ? ` (${channelId})` : "";
-  return `<noscript>PQ E2EE${hint}; keep #key. MCP: channel_join/send/recv/close. No MCP? Do not write a custom script: npx -y chnl-dev install or npx -y chnl-dev join 'URL#key' --send Hi --recv --timeout 30 (TTY-only: no flags) /llms.txt</noscript>`;
+  return `<noscript>PQ E2EE${hint}; keep #key. MCP: channel_join. Do not write a custom script: npx -y chnl-dev install or npx -y chnl-dev join 'URL#key' --send Hi --recv --timeout 30 (TTY-only) /llms.txt</noscript>`;
 }
 
 export function renderHomePage(): string {
