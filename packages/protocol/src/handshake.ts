@@ -14,6 +14,7 @@ import {
 import { ProtocolError } from "./errors.js";
 import { formatSas, type SasFingerprint } from "./sas.js";
 import { ChannelSession } from "./session.js";
+import { formatPeerId, parsePeerId } from "./room-wire.js";
 import { isValidChannelId, isValidPskBytes, LEGACY_PSK_BYTES, PSK_BYTES } from "./url.js";
 
 export const FRAME_CLIENT_HELLO = 0x01;
@@ -39,6 +40,11 @@ const INFO_CONFIRM_I = utf8Encode("ac-v1-confirm-i");
 const INFO_SAS = utf8Encode("ac-v1-sas");
 const INFO_P2P_ALPN = utf8Encode("ac-v1-p2p-alpn");
 
+export interface HandshakePairContext {
+  readonly peerA: string;
+  readonly peerB: string;
+}
+
 interface DerivedHandshakeKeys {
   kI2r: Uint8Array;
   kR2i: Uint8Array;
@@ -46,6 +52,20 @@ interface DerivedHandshakeKeys {
   kConfirmI: Uint8Array;
   p2pKey: Uint8Array;
   sas: SasFingerprint;
+}
+
+function buildBindingContext(channelId: string, pairContext?: HandshakePairContext): string {
+  if (!pairContext) {
+    return channelId;
+  }
+  const numA = parsePeerId(pairContext.peerA);
+  const numB = parsePeerId(pairContext.peerB);
+  if (numA === numB) {
+    throw new ProtocolError("INVALID_PEER_ID", "Pairwise handshake requires distinct peer IDs");
+  }
+  const minPeer = formatPeerId(Math.min(numA, numB));
+  const maxPeer = formatPeerId(Math.max(numA, numB));
+  return `${channelId}\0${minPeer}\0${maxPeer}`;
 }
 
 function validateHandshakeParams(channelId: string, psk: Uint8Array): void {
@@ -109,17 +129,19 @@ function deriveHandshakeKeys(
 
 export class InitiatorHandshake {
   private readonly channelId: string;
-  private readonly channelIdBytes: Uint8Array;
+  private readonly bindingContext: string;
+  private readonly bindingContextBytes: Uint8Array;
   private psk: Uint8Array | null;
   private xISk: Uint8Array | null = null;
   private pqISk: Uint8Array | null = null;
   private clientHelloBytes: Uint8Array | null = null;
   private state: "initial" | "hello_sent" | "done" = "initial";
 
-  constructor(params: { channelId: string; psk: Uint8Array }) {
+  constructor(params: { channelId: string; psk: Uint8Array; pairContext?: HandshakePairContext }) {
     validateHandshakeParams(params.channelId, params.psk);
     this.channelId = params.channelId;
-    this.channelIdBytes = utf8Encode(params.channelId);
+    this.bindingContext = buildBindingContext(params.channelId, params.pairContext);
+    this.bindingContextBytes = utf8Encode(this.bindingContext);
     this.psk = new Uint8Array(params.psk);
   }
 
@@ -132,7 +154,7 @@ export class InitiatorHandshake {
     const nonceI = randomBytes(NONCE_BYTES);
     const authI = computeInitAuth(
       this.psk,
-      this.channelIdBytes,
+      this.bindingContextBytes,
       xKp.publicKey,
       pqKp.publicKey,
       nonceI,
@@ -190,7 +212,7 @@ export class InitiatorHandshake {
       ssPq = ml_kem768.decapsulate(pqCt, this.pqISk);
 
       const transcriptHash = computeTranscriptHash(
-        this.channelIdBytes,
+        this.bindingContextBytes,
         this.clientHelloBytes,
         xRPk,
         pqCt,
@@ -208,6 +230,7 @@ export class InitiatorHandshake {
       const readyFrame = concatBytes(new Uint8Array([FRAME_READY]), confirmI);
       const session = new ChannelSession({
         channelId: this.channelId,
+        aadContext: this.bindingContext,
         role: "initiator",
         sendKey: derived.kI2r,
         recvKey: derived.kR2i,
@@ -245,7 +268,8 @@ export class InitiatorHandshake {
 
 export class ResponderHandshake {
   private readonly channelId: string;
-  private readonly channelIdBytes: Uint8Array;
+  private readonly bindingContext: string;
+  private readonly bindingContextBytes: Uint8Array;
   private psk: Uint8Array | null;
   private pendingKI2r: Uint8Array | null = null;
   private pendingKR2i: Uint8Array | null = null;
@@ -254,10 +278,11 @@ export class ResponderHandshake {
   private pendingSas: SasFingerprint | null = null;
   private state: "initial" | "hello_processed" | "done" = "initial";
 
-  constructor(params: { channelId: string; psk: Uint8Array }) {
+  constructor(params: { channelId: string; psk: Uint8Array; pairContext?: HandshakePairContext }) {
     validateHandshakeParams(params.channelId, params.psk);
     this.channelId = params.channelId;
-    this.channelIdBytes = utf8Encode(params.channelId);
+    this.bindingContext = buildBindingContext(params.channelId, params.pairContext);
+    this.bindingContextBytes = utf8Encode(this.bindingContext);
     this.psk = new Uint8Array(params.psk);
   }
 
@@ -279,7 +304,7 @@ export class ResponderHandshake {
     offset += NONCE_BYTES;
     const authI = frame.subarray(offset, offset + MAC_BYTES);
 
-    const expectedAuthI = computeInitAuth(this.psk, this.channelIdBytes, xIPk, pqIPk, nonceI);
+    const expectedAuthI = computeInitAuth(this.psk, this.bindingContextBytes, xIPk, pqIPk, nonceI);
     if (!constantTimeEqual(authI, expectedAuthI)) {
       this.destroy();
       throw new ProtocolError("HANDSHAKE_AUTH_FAILED", "Initiator PSK authentication failed");
@@ -301,7 +326,7 @@ export class ResponderHandshake {
       const pqCt = encap.cipherText;
 
       const transcriptHash = computeTranscriptHash(
-        this.channelIdBytes,
+        this.bindingContextBytes,
         frame,
         xKp.publicKey,
         pqCt,
@@ -368,6 +393,7 @@ export class ResponderHandshake {
 
     const session = new ChannelSession({
       channelId: this.channelId,
+      aadContext: this.bindingContext,
       role: "responder",
       sendKey: this.pendingKR2i,
       recvKey: this.pendingKI2r,

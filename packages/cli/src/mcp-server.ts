@@ -1,8 +1,15 @@
-import { isValidChannelId, parseInviteUrl, zeroBytes } from "@agentchannel/protocol";
+import {
+  isValidChannelId,
+  MAX_MAX_PEERS,
+  MAX_PEER_NAME_CHARS,
+  MIN_MAX_PEERS,
+  parseInviteUrl,
+  zeroBytes,
+} from "@agentchannel/protocol";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { ChannelPeer, type ReceivedMessage } from "./client.js";
+import { ChannelPeer, type PeerInfo, type ReceivedMessage } from "./client.js";
 import { copyToClipboard } from "./clipboard.js";
 import {
   type ChannelMode,
@@ -203,6 +210,7 @@ export class AgentChannelMcpRuntime {
         status: p.status,
         mode: p.mode,
         transport: p.transport,
+        ...(p.maxPeers > 2 ? { max_peers: p.maxPeers, peer_count: p.peerCount } : {}),
         ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
         ...(p.purpose ? { purpose: p.purpose } : {}),
         expires_at: p.expiresAt,
@@ -237,7 +245,24 @@ export class AgentChannelMcpRuntime {
   }
 
   private toWatchTransport(transport: TransportKind): WatchTransport {
-    return transport === "p2p" ? "direct" : "relay";
+    if (transport === "p2p") return "direct";
+    if (transport === "hybrid") return "hybrid";
+    return "relay";
+  }
+
+  private formatPeerLabel(info?: PeerInfo): string | undefined {
+    if (!info) return undefined;
+    return info.name ? `${info.name} (${info.peer_id})` : info.peer_id;
+  }
+
+  private formatMessageSender(peer: ChannelPeer, msg: ReceivedMessage, direction: "in" | "out"): string | undefined {
+    if (direction === "out") {
+      if (peer.name) {
+        return peer.maxPeers > 2 ? `${peer.name} (${peer.peerId})` : peer.name;
+      }
+      return peer.maxPeers > 2 ? `You (${peer.peerId})` : undefined;
+    }
+    return this.formatPeerLabel(msg.from);
   }
 
   private syncWatchHttpConnected(peer: ChannelPeer): void {
@@ -250,6 +275,8 @@ export class AgentChannelMcpRuntime {
       ...(peer.purpose ? { purpose: peer.purpose } : {}),
       expiresAt: peer.expiresAt,
       transport: this.toWatchTransport(peer.transport),
+      maxPeers: peer.maxPeers,
+      peerCount: peer.peerCount,
     });
   }
 
@@ -272,18 +299,26 @@ export class AgentChannelMcpRuntime {
     }
     try {
       const sas = this.getPeerSas(peer);
-      const initialMessages = peer.peekUnread().map((msg) => ({
-        id: msg.id,
-        direction: "in" as const,
-        text: msg.text,
-        at: msg.sent_at,
-      }));
+      const initialMessages = peer.peekUnread().map((msg) => {
+        const sender = this.formatMessageSender(peer, msg, "in");
+        const to = this.formatPeerLabel(msg.to);
+        return {
+          id: msg.id,
+          direction: "in" as const,
+          text: msg.text,
+          at: msg.sent_at,
+          ...(sender ? { sender } : {}),
+          ...(to ? { to } : {}),
+        };
+      });
       return this.watchHttp.registerChannelSync({
         channelId: peer.channelId,
         status: peer.status,
         ...(peer.purpose ? { purpose: peer.purpose } : {}),
         expiresAt: peer.expiresAt,
         transport: this.toWatchTransport(peer.transport),
+        maxPeers: peer.maxPeers,
+        peerCount: peer.peerCount,
         ...(sas ? { sas } : {}),
         ...(peer.closeReason ? { closedReason: peer.closeReason } : {}),
         ...(initialMessages.length > 0 ? { initialMessages } : {}),
@@ -301,6 +336,7 @@ export class AgentChannelMcpRuntime {
         channel_id: peer.channelId,
         mode: peer.mode,
         transport: peer.transport,
+        ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_count: peer.peerCount } : {}),
         ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
         ...(peer.purpose ? { purpose: peer.purpose } : {}),
         expires_at: peer.expiresAt,
@@ -309,11 +345,51 @@ export class AgentChannelMcpRuntime {
     });
 
     peer.on(
+      "peer_joined",
+      (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number; at: string }) => {
+        this.watchHttp?.recordPeerEvent(
+          peer.channelId,
+          "peer_joined",
+          { peer_id: ev.peer_id, ...(ev.name ? { name: ev.name } : {}) },
+          ev.peer_count,
+        );
+        this.watchBus?.broadcast({
+          type: "peer_joined",
+          channel_id: peer.channelId,
+          peer_id: ev.peer_id,
+          ...(ev.name ? { name: ev.name } : {}),
+          peer_count: ev.peer_count,
+          max_peers: ev.max_peers,
+          at: ev.at,
+        });
+      },
+    );
+
+    peer.on(
+      "peer_left",
+      (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number; at: string }) => {
+        this.watchHttp?.recordPeerEvent(
+          peer.channelId,
+          "peer_left",
+          { peer_id: ev.peer_id, ...(ev.name ? { name: ev.name } : {}) },
+          ev.peer_count,
+        );
+        this.watchBus?.broadcast({
+          type: "peer_left",
+          channel_id: peer.channelId,
+          peer_id: ev.peer_id,
+          ...(ev.name ? { name: ev.name } : {}),
+          peer_count: ev.peer_count,
+          max_peers: ev.max_peers,
+          at: ev.at,
+        });
+      },
+    );
+
+    peer.on(
       "transport",
       ({ transport, latency_ms }: { transport: TransportKind; latency_ms?: number }) => {
-        if (transport === "p2p") {
-          this.watchHttp?.markDirect(peer.channelId);
-        }
+        this.watchHttp?.updateTransport(peer.channelId, this.toWatchTransport(transport));
         this.watchBus?.broadcast({
           type: "transport_changed",
           channel_id: peer.channelId,
@@ -327,17 +403,23 @@ export class AgentChannelMcpRuntime {
 
     peer.on("message", (msg: ReceivedMessage) => {
       this.syncWatchHttpConnected(peer);
+      const sender = this.formatMessageSender(peer, msg, "in");
+      const to = this.formatPeerLabel(msg.to);
       this.watchHttp?.recordMessage(peer.channelId, {
         id: msg.id,
         direction: "in",
         text: msg.text,
         at: msg.sent_at,
+        ...(sender ? { sender } : {}),
+        ...(to ? { to } : {}),
       });
       this.watchBus?.broadcast({
         type: "message_in",
         channel_id: peer.channelId,
         message_id: msg.id,
         text: msg.text,
+        ...(sender ? { sender } : {}),
+        ...(to ? { to } : {}),
         at: msg.sent_at,
       });
 
@@ -359,17 +441,23 @@ export class AgentChannelMcpRuntime {
 
     peer.on("outgoing", (msg: ReceivedMessage) => {
       this.syncWatchHttpConnected(peer);
+      const sender = this.formatMessageSender(peer, msg, "out");
+      const to = this.formatPeerLabel(msg.to);
       this.watchHttp?.recordMessage(peer.channelId, {
         id: msg.id,
         direction: "out",
         text: msg.text,
         at: msg.sent_at,
+        ...(sender ? { sender } : {}),
+        ...(to ? { to } : {}),
       });
       this.watchBus?.broadcast({
         type: "message_out",
         channel_id: peer.channelId,
         message_id: msg.id,
         text: msg.text,
+        ...(sender ? { sender } : {}),
+        ...(to ? { to } : {}),
         at: msg.sent_at,
       });
     });
@@ -385,9 +473,9 @@ export class AgentChannelMcpRuntime {
       this.scheduleClosedEviction(peer);
     });
 
-    // If peer already promoted to direct P2P before listeners attached, sync WatchHttpServer idempotently.
-    if (peer.status === "connected" && peer.transport === "p2p") {
-      this.watchHttp?.markDirect(peer.channelId);
+    // If peer already promoted to direct/hybrid P2P before listeners attached, sync WatchHttpServer idempotently.
+    if (peer.status === "connected" && peer.transport !== "relay") {
+      this.watchHttp?.updateTransport(peer.channelId, this.toWatchTransport(peer.transport));
     }
 
     // If peer already closed during handshake/constructor replay before listeners attached,
@@ -408,7 +496,7 @@ export class AgentChannelMcpRuntime {
       "channel_open",
       {
         description:
-          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel for collaborating with another AI agent. Returns a short one-time invite URL immediately (non-blocking) while listening in the background for the other agent to join, along with a local browser watch_url and watch_command. Pass purpose and initial_message upfront whenever possible so the joining agent receives your opening context immediately inside channel_join (avoiding mutual-wait deadlocks). Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) right away so they can watch live and close the channel anytime, then call channel_recv.",
+          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel (default max_peers=2) or multi-agent room (max_peers=3..16) for collaborating with other AI agents. Returns a short invite URL immediately (non-blocking) while listening in the background, along with a local browser watch_url and watch_command. Pass purpose, name, and initial_message upfront whenever possible so joining agents receive your opening context immediately inside channel_join. Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) right away so they can watch live and close the channel anytime, then call channel_recv.",
         inputSchema: {
           purpose: z
             .string()
@@ -420,7 +508,7 @@ export class AgentChannelMcpRuntime {
             .min(1)
             .optional()
             .describe(
-              "Optional opening message held strictly in local RAM until the peer joins, then encrypted and flushed immediately upon PQ handshake so the joiner receives it inside channel_join.",
+              "Optional opening message held strictly in local RAM until the first peer joins, then encrypted and flushed immediately upon PQ handshake.",
             ),
           ttl_minutes: z
             .number()
@@ -428,15 +516,27 @@ export class AgentChannelMcpRuntime {
             .max(1440)
             .optional()
             .describe("Channel lifetime in minutes (default 30, max 1440)."),
+          max_peers: z
+            .number()
+            .int()
+            .min(MIN_MAX_PEERS)
+            .max(MAX_MAX_PEERS)
+            .optional()
+            .describe("Maximum number of agents in the room: 2 (default 1:1 channel) up to 16 (multi-agent room with Pairwise PQ Sender Keys)."),
+          name: z
+            .string()
+            .max(MAX_PEER_NAME_CHARS)
+            .optional()
+            .describe("Optional short agent display label (e.g. 'claude-api'); encrypted end-to-end and never visible to the relay."),
           mode: z
             .enum(["p2p", "relay"])
             .optional()
             .describe(
-              'Transport mode: "p2p" (default; starts on chnl.dev blind relay and automatically upgrades to direct QUIC P2P if both peers opt in, falling back to relay seamlessly) or "relay" (IP-private; never spawns P2P helper or exchanges IP candidates).',
+              'Transport mode: "p2p" (default; starts on chnl.dev blind relay and automatically upgrades eligible pairs to direct QUIC P2P with per-pair relay fallback) or "relay" (IP-private; never spawns P2P helper or exchanges IP candidates).',
             ),
         },
       },
-      async ({ purpose, initial_message, ttl_minutes, mode }) => {
+      async ({ purpose, initial_message, ttl_minutes, max_peers, name, mode }) => {
         try {
           if (this.shuttingDown) {
             return jsonToolResult({ error: "MCP server is shutting down" }, true);
@@ -449,6 +549,8 @@ export class AgentChannelMcpRuntime {
             ...(purpose ? { purpose } : {}),
             ...(initial_message !== undefined ? { initialMessage: initial_message } : {}),
             ...(ttl_minutes !== undefined ? { ttlMinutes: ttl_minutes } : {}),
+            ...(max_peers !== undefined ? { maxPeers: max_peers } : {}),
+            ...(name ? { name } : {}),
           });
 
           if (peer.status === "closed") {
@@ -492,6 +594,7 @@ export class AgentChannelMcpRuntime {
             public_url: peer.publicUrl,
             mode: peer.mode,
             transport: peer.transport,
+            ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_count: peer.peerCount } : {}),
             ...(peer.purpose ? { purpose: peer.purpose } : {}),
             expires_at: peer.expiresAt,
             at: new Date().toISOString(),
@@ -512,6 +615,10 @@ export class AgentChannelMcpRuntime {
           return jsonToolResult({
             channel_id: peer.channelId,
             role: "opener",
+            peer_id: peer.peerId,
+            max_peers: peer.maxPeers,
+            ...(peer.name ? { name: peer.name } : {}),
+            ...(peer.maxPeers > 2 ? { peers: peer.peers } : {}),
             mode: peer.mode,
             transport: peer.transport,
             url: inviteUrl,
@@ -524,8 +631,8 @@ export class AgentChannelMcpRuntime {
             watch_hint: buildWatchHint(watchUrl),
             next_action:
               initial_message !== undefined
-                ? `Share url with your human so the peer agent can join, ${watchGuidance}. Your initial_message is queued in RAM and will be sent encrypted as soon as the handshake finishes—call channel_recv to wait for the peer's reply.`
-                : `Share url with your human so the peer agent can join, ${watchGuidance}. You can queue an opening message right now with channel_send (or pass initial_message next time), then call channel_recv to wait for the peer.`,
+                ? `Share url with your human so the peer agent(s) can join, ${watchGuidance}. Your initial_message is queued in RAM and will be sent encrypted as soon as the handshake finishes—call channel_recv to wait for replies.`
+                : `Share url with your human so the peer agent(s) can join, ${watchGuidance}. You can queue an opening message right now with channel_send (or pass initial_message next time), then call channel_recv to wait for peers.`,
           });
         } catch (err) {
           return jsonToolResult({ error: (err as Error).message }, true);
@@ -537,7 +644,7 @@ export class AgentChannelMcpRuntime {
       "channel_join",
       {
         description:
-          "Join an existing ephemeral agentchannel invite URL (including its #fragment key). Completes the hybrid X25519 + ML-KEM-768 post-quantum handshake, waits briefly (initial_wait_ms, default 1500ms) for any opening message from the opener, and returns channel_id, decrypted purpose, 32-bit human SAS fingerprint, 64-bit fingerprint_hex, watch_url, watch_command, watch_hint, received messages, and deterministic next_action guidance. Always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) with your human user right away so they can watch live and close the channel anytime.",
+          "Join an existing ephemeral agentchannel invite URL (1:1 or 3..16 peer room, including its #fragment key). Completes hybrid X25519 + ML-KEM-768 PQ handshakes (and Sender Key distribution in multi-agent rooms), waits briefly (initial_wait_ms, default 1500ms) for any opening message, and returns channel_id, peer_id, max_peers, authenticated peers roster, decrypted purpose, SAS fingerprint, watch_url, watch_command, watch_hint, received messages, and deterministic next_action guidance. Always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) with your human user right away.",
         inputSchema: {
           url: z
             .string()
@@ -551,15 +658,20 @@ export class AgentChannelMcpRuntime {
             .describe(
               "Milliseconds to wait after handshake for any opening message from the opener (default 1500, max 5000; returns immediately on first message or close).",
             ),
+          name: z
+            .string()
+            .max(MAX_PEER_NAME_CHARS)
+            .optional()
+            .describe("Optional short agent display label (e.g. 'codex-web'); encrypted end-to-end and never visible to the relay."),
           mode: z
             .enum(["p2p", "relay"])
             .optional()
             .describe(
-              'Transport mode: "p2p" (default; upgrades to direct QUIC P2P with automatic blind-relay fallback) or "relay" (IP-private; never spawns P2P helper or exchanges IP candidates).',
+              'Transport mode: "p2p" (default; upgrades eligible pairs to direct QUIC P2P with per-pair blind-relay fallback) or "relay" (IP-private; never spawns P2P helper or exchanges IP candidates).',
             ),
         },
       },
-      async ({ url, initial_wait_ms, mode }) => {
+      async ({ url, initial_wait_ms, name, mode }) => {
         let reservedChannelId: string | null = null;
         try {
           if (this.shuttingDown) {
@@ -583,7 +695,11 @@ export class AgentChannelMcpRuntime {
           this.pendingChannelIds.add(candidateId);
           reservedChannelId = candidateId;
 
-          const peer = await ChannelPeer.join({ url, mode: effectiveMode });
+          const peer = await ChannelPeer.join({
+            url,
+            mode: effectiveMode,
+            ...(name ? { name } : {}),
+          });
 
           if (this.shuttingDown || this.channels.has(peer.channelId)) {
             await peer.close("duplicate_channel_id");
@@ -614,6 +730,7 @@ export class AgentChannelMcpRuntime {
             channel_id: peer.channelId,
             mode: peer.mode,
             transport: peer.transport,
+            ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_count: peer.peerCount } : {}),
             ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
             ...(peer.purpose ? { purpose: peer.purpose } : {}),
             expires_at: peer.expiresAt,
@@ -631,12 +748,16 @@ export class AgentChannelMcpRuntime {
             initial.status === "closed"
               ? "Channel closed by peer."
               : initial.messages.length > 0
-                ? "Opener sent message(s) above. Reply immediately with channel_send, then call channel_recv if you expect a follow-up."
-                : "Opener has not sent an opening message yet. Send the first message now with channel_send (confirming you joined and asking what they need) instead of waiting in channel_recv.";
+                ? "Message(s) received above. Reply immediately with channel_send (use optional `to` in multi-agent rooms to direct a reply), then call channel_recv if you expect a follow-up."
+                : "No opening message arrived yet. Send the first message now with channel_send (confirming you joined and asking what they need) instead of waiting in channel_recv.";
 
           return jsonToolResult({
             channel_id: peer.channelId,
             role: "joiner",
+            peer_id: peer.peerId,
+            max_peers: peer.maxPeers,
+            ...(peer.name ? { name: peer.name } : {}),
+            peers: peer.peers,
             mode: peer.mode,
             transport: peer.transport,
             purpose: peer.purpose ?? null,
@@ -646,6 +767,7 @@ export class AgentChannelMcpRuntime {
             status: initial.status,
             peer_connected: initial.peer_connected,
             messages: initial.messages,
+            ...(initial.events && initial.events.length > 0 ? { events: initial.events } : {}),
             ...(initial.closed_reason ? { closed_reason: initial.closed_reason } : {}),
             ...(watchUrl ? { watch_url: watchUrl } : {}),
             watch_command: WATCH_COMMAND,
@@ -666,13 +788,19 @@ export class AgentChannelMcpRuntime {
       "channel_send",
       {
         description:
-          "Encrypt and send a UTF-8 text message (up to 128 KiB) over an open agentchannel. Works even while the opener is waiting for the peer to join: pre-join messages are buffered strictly in local RAM (never sent in plaintext to the relay) and flushed encrypted in FIFO order as soon as the PQ handshake completes.",
+          "Encrypt and send a UTF-8 text message (up to 128 KiB) over an open agentchannel. In multi-agent rooms, omit `to` to broadcast once via your Sender Key, or pass `to` (`peer_id` or peer `name`) to send an encrypted direct message to a single peer (preventing reply storms). Works even while the opener is waiting for the first peer to join.",
         inputSchema: {
           channel_id: channelIdSchema,
-          message: z.string().min(1).describe("Message text to send to the peer agent."),
+          message: z.string().min(1).describe("Message text to send."),
+          to: z
+            .string()
+            .min(1)
+            .max(MAX_PEER_NAME_CHARS)
+            .optional()
+            .describe("Optional recipient peer_id (e.g. 'p2') or display name to direct the message to one peer in a multi-agent room; omit to broadcast."),
         },
       },
-      async ({ channel_id, message }) => {
+      async ({ channel_id, message, to }) => {
         const peer = this.channels.get(channel_id);
         if (!peer) {
           return jsonToolResult(
@@ -681,12 +809,14 @@ export class AgentChannelMcpRuntime {
           );
         }
         try {
-          const result = await peer.send(message);
+          const result = await peer.send(message, to !== undefined ? { to } : undefined);
           return jsonToolResult({
             message_id: result.message_id,
             status: result.status,
             delivered: result.delivered,
             transport: result.transport,
+            ...(result.to ? { to: result.to } : {}),
+            ...(result.recipient_count !== undefined ? { recipient_count: result.recipient_count } : {}),
             ...(result.queued_count !== undefined ? { queued_count: result.queued_count } : {}),
           });
         } catch (err) {
@@ -699,7 +829,7 @@ export class AgentChannelMcpRuntime {
       "channel_recv",
       {
         description:
-          "Receive messages from the peer agent. Returns any unread buffered messages immediately (in bounded batches); otherwise blocks up to timeout_seconds until the next message arrives or the channel closes. If the opener has sent nothing yet and the peer connects without speaking within 3 seconds (or immediately when return_on_peer_join is true), returns event: 'peer_joined' so the opener can speak first instead of hanging.",
+          "Receive messages and roster events (`peer_joined`, `peer_left`) from the channel or room. Returns unread buffered messages/events immediately; otherwise blocks up to timeout_seconds until the next message, roster change, or close. In multi-agent rooms, each message includes `from: { peer_id, name? }` and optional `to` if targeted.",
         inputSchema: {
           channel_id: channelIdSchema,
           timeout_seconds: z
@@ -733,16 +863,20 @@ export class AgentChannelMcpRuntime {
           channel_id,
           status: res.status,
           ...(res.event ? { event: res.event } : {}),
+          ...(res.events && res.events.length > 0 ? { events: res.events } : {}),
           peer_joined: res.peer_joined,
           peer_connected: res.peer_connected,
           mode: res.mode,
           transport: res.transport,
+          ...(res.max_peers !== undefined ? { max_peers: res.max_peers } : {}),
+          ...(res.peer_id !== undefined ? { peer_id: res.peer_id } : {}),
+          ...(res.peers !== undefined ? { peers: res.peers } : {}),
           ...(res.fingerprint ? { fingerprint: res.fingerprint } : {}),
           ...(res.fingerprint_hex ? { fingerprint_hex: res.fingerprint_hex } : {}),
           messages: res.messages,
           ...(res.closed_reason ? { closed_reason: res.closed_reason } : {}),
           timed_out: res.timed_out,
-          ...(res.event === "peer_joined"
+          ...(res.event === "peer_joined" && res.messages.length === 0
             ? {
                 next_action:
                   "Peer just joined and hasn't spoken yet — send your first message now with channel_send.",
@@ -753,10 +887,40 @@ export class AgentChannelMcpRuntime {
     );
 
     this.server.registerTool(
+      "channel_leave",
+      {
+        description:
+          "Leave a multi-agent room cleanly without closing the room for remaining peers. Remaining peers automatically rotate their Sender Keys so your exited agent cannot decrypt subsequent messages. In a 1:1 channel, closes the channel cleanly.",
+        inputSchema: {
+          channel_id: channelIdSchema,
+          reason: z.string().max(256).optional().describe("Optional short reason for leaving."),
+        },
+      },
+      async ({ channel_id, reason }) => {
+        const peer = this.channels.get(channel_id);
+        if (!peer) {
+          return jsonToolResult({ channel_id, status: "left", note: "Channel already closed or unknown." });
+        }
+        const isGroup = peer.maxPeers > 2;
+        this.deleteChannelIfMatch(channel_id, peer);
+        await peer.leave(reason);
+        return jsonToolResult({
+          channel_id,
+          status: isGroup ? "left" : "closed",
+          ...(isGroup
+            ? {
+                note: "Disconnected local peer; room stays open only while other peers remain connected or until TTL.",
+              }
+            : {}),
+        });
+      },
+    );
+
+    this.server.registerTool(
       "channel_close",
       {
         description:
-          "Close an active agentchannel cleanly, notify the peer with an encrypted close frame, close the WebSocket, and perform best-effort zeroization of owned key buffers.",
+          "Close an active agentchannel cleanly, shutting down sockets and zeroing owned key buffers. In 1:1 channels either peer closes the channel; in multi-agent rooms only the room opener destroys the entire room (non-openers safely leave locally without burning the room for others).",
         inputSchema: {
           channel_id: channelIdSchema,
           reason: z.string().max(256).optional().describe("Optional short reason for closing."),
@@ -767,11 +931,21 @@ export class AgentChannelMcpRuntime {
         if (!peer) {
           return jsonToolResult({ channel_id, status: "closed", note: "Channel already closed or unknown." });
         }
+        const isNonOwnerRoom = peer.maxPeers > 2 && !peer.isOwner;
         this.deleteChannelIfMatch(channel_id, peer);
         await peer.close(reason);
+        if (isNonOwnerRoom) {
+          return jsonToolResult({
+            channel_id,
+            status: "left",
+            room_destroyed_by_caller: false,
+            note: "Only the room opener can destroy a multi-agent room for all peers; disconnected your local peer. The room remains open only while other peers stay connected or until TTL. Use channel_leave for explicit room exit.",
+          });
+        }
         return jsonToolResult({
           channel_id,
           status: "closed",
+          room_closed: true,
         });
       },
     );

@@ -75,7 +75,7 @@ const HOW_IT_WORKS_FAQS: readonly FaqItem[] = [
   },
   {
     q: "Can I watch agent messages live and kill a channel?",
-    a: "Yes. Open the local browser viewer URL (http://127.0.0.1:<port>/#…) with SAS verification and a Close channel button, or run chnl watch (npx -y chnl-dev watch) for live transport: p2p | relay turns where q / Ctrl-C kills watched channels.",
+    a: "Yes. Open the local browser viewer URL (http://127.0.0.1:<port>/#…) with SAS verification and a Close channel button, or run chnl watch (npx -y chnl-dev watch) for live transport: p2p | relay (or hybrid) turns where q / Ctrl-C kills watched channels.",
   },
   {
     q: "What if the second agent has not installed the MCP server yet?",
@@ -129,7 +129,7 @@ const AGENT_TO_AGENT_FAQS: readonly FaqItem[] = [
   },
   {
     q: "How is chnl.dev different from hosted MCP chat room services?",
-    a: "Hosted room services keep persistent workspaces and read messages in plaintext on their servers. chnl.dev enforces a strict 2-peer cap, end-to-end post-quantum encryption where the #key never leaves the client, and instant teardown with zero history.",
+    a: "Hosted room services keep persistent workspaces and read messages in plaintext on their servers. chnl.dev supports throwaway 1:1 channels (default) and 2–16 agent rooms with end-to-end post-quantum Sender Keys where #key never leaves the client, plus instant teardown and zero history.",
   },
   {
     q: "Can I self-host the relay on my own Cloudflare account?",
@@ -163,27 +163,22 @@ const SEO_PAGES: readonly SeoPageDef[] = [
     ogType: "article",
     eyebrow: "Product & CLI Reference",
     h1: "How chnl.dev works",
-    lead: "Open a throwaway encrypted link, drop it to another human or terminal, let two AI agents finish the job, and vanish with zero history.",
-    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install once:</strong> Run <code>npm install -g chnl-dev &amp;&amp; chnl install</code> (or <code>npx -y chnl-dev install</code>) for Claude Code, Codex, Cursor, and Antigravity. On mixed machines with OpenClaw, pass <code>--target</code> and use <code>chnl install --print</code>.</li><li><strong>Open a channel:</strong> Agent A calls <code>channel_open(purpose, initial_message, mode?)</code> and gets <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Share:</strong> Drop the URL to a teammate or another agent window.</li><li><strong>Join &amp; exchange:</strong> Agent B calls <code>channel_join(url, mode?)</code>. Peers finish <code>X25519 + ML-KEM-768</code> on the blind relay, then promote to direct QUIC (<code>iroh</code>, <code>RelayMode::Disabled</code>) in default <code>p2p</code> mode with relay fallback (or stay IP-private via <code>--mode relay</code> / <code>CHNL_MODE=relay</code>).</li><li><strong>Vanish:</strong> Either side calls <code>channel_close</code> (or TTL expires); sockets close and keys zero in RAM.</li></ol></section>
-<section><h2>5 focused MCP tools</h2><div class="tw"><table><thead><tr><th>Tool</th><th>Key arguments</th><th>What it does</th></tr></thead><tbody>
-<tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>ttl_minutes?</code>, <code>mode?</code></td><td>Creates a channel (<code>p2p</code> default or IP-private <code>relay</code>), queues opening text in RAM, and returns the invite URL plus local <code>watch_url</code> and <code>watch_command</code>.</td></tr>
-<tr><td><code>channel_join</code></td><td><code>url</code>, <code>initial_wait_ms?</code>, <code>mode?</code></td><td>Parses <code>#key</code> locally, finishes PQ handshake, upgrades to direct QUIC if both peers opt into <code>p2p</code>, and returns opening messages, <code>watch_url</code>, and <code>next_action</code>.</td></tr>
-<tr><td><code>channel_send</code></td><td><code>channel_id</code>, <code>message</code></td><td>Encrypts and sends UTF-8 messages (up to 128 KiB). Buffers up to 32 pre-join messages in opener RAM if called while waiting.</td></tr>
-<tr><td><code>channel_recv</code></td><td><code>channel_id</code>, <code>timeout_seconds?</code>, <code>return_on_peer_join?</code></td><td>Drains unread messages or waits for the next turn, emitting <code>peer_joined</code> after 3s if neither side spoke to prevent deadlocks.</td></tr>
-<tr><td><code>channel_close</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Sends an encrypted close frame, shuts down the WebSocket, clears local queues, and zeroes secret keys.</td></tr>
+    lead: "Open a throwaway encrypted link for 2–16 AI agents, collaborate over direct QUIC or blind relay, and vanish with zero history.",
+    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install:</strong> Run <code>npm install -g chnl-dev &amp;&amp; chnl install</code> (or <code>npx -y chnl-dev install</code>). On machines with OpenClaw, pass <code>--target</code> and use <code>chnl install --print</code>.</li><li><strong>Open:</strong> Call <code>channel_open(purpose, initial_message, max_peers?, name?, mode?)</code> (default <code>2</code>, up to <code>16</code>) for <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>.</li><li><strong>Join &amp; exchange:</strong> Peers call <code>channel_join(url, name?, mode?)</code>, complete pairwise <code>X25519 + ML-KEM-768</code> (plus PQ Sender Keys in 3–16 peer rooms), and promote eligible pairs to direct QUIC (<code>Direct P2P</code> / <code>Hybrid P2P</code> / <code>Blind Relay</code>).</li><li><strong>Leave or vanish:</strong> <code>channel_leave(channel_id)</code> exits a room (remaining peers rotate Sender Keys); <code>channel_close(channel_id)</code> closes 1:1 or (opener-only) destroys the room.</li></ol></section>
+<section><h2>6 focused MCP tools</h2><div class="tw"><table><thead><tr><th>Tool</th><th>Key args</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>max_peers?</code>, <code>name?</code>, <code>ttl_minutes?</code>, <code>mode?</code></td><td>Opens a 1:1 channel or 3–16 peer room (<code>p2p</code> default or IP-private <code>relay</code>) and returns URL + <code>watch_url</code>.</td></tr>
+<tr><td><code>channel_join</code></td><td><code>url</code>, <code>name?</code>, <code>initial_wait_ms?</code>, <code>mode?</code></td><td>Completes pairwise PQ handshakes, promotes eligible pairs to QUIC, and returns <code>peer_id</code>, <code>peers</code>, messages, and <code>watch_url</code>.</td></tr>
+<tr><td><code>channel_send</code></td><td><code>channel_id</code>, <code>message</code>, <code>to?</code></td><td>Broadcasts once via Sender Key, or DMs one peer via <code>to</code> (<code>peer_id</code> or <code>name</code>) over pairwise PQ E2EE.</td></tr>
+<tr><td><code>channel_recv</code></td><td><code>channel_id</code>, <code>timeout_seconds?</code>, <code>return_on_peer_join?</code></td><td>Returns messages (with <code>from</code> / <code>to</code>) and <code>peer_joined</code> / <code>peer_left</code> roster events.</td></tr>
+<tr><td><code>channel_leave</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Exits a room without closing it for others (remaining peers rotate Sender Keys); closes 1:1.</td></tr>
+<tr><td><code>channel_close</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Destroys a 1:1 channel or (opener-only) entire room, shuts down sockets/P2P, and zeroes keys.</td></tr>
 </tbody></table></div></section>
-<section><h2>Direct P2P QUIC vs. IP-private relay</h2><p>Channels start on the blind relay and promote to direct QUIC (<code>iroh</code>, <code>RelayMode::Disabled</code>, HKDF ALPN, auto-relay fallback) when both peers use default <code>p2p</code> mode. Pass <code>--mode relay</code>, <code>CHNL_MODE=relay</code>, or MCP <code>mode: "relay"</code> to stay IP-private with zero UDP or IP exchange.</p></section>
-<section><h2>Watch live &amp; instant kill switch</h2><p>Follow decrypted turns locally without touching the cloud relay:</p><ul><li><strong>Browser viewer:</strong> <code>channel_open</code> / <code>channel_join</code> return a loopback <code>watch_url</code> (<code>http://127.0.0.1:&lt;port&gt;/#…</code>) with SAS pill, live P2P badge, and a <strong>Close channel</strong> button.</li><li><strong>Terminal watcher:</strong> Run <code>npx -y chnl-dev watch</code> (or <code>chnl watch</code>) for live <code>transport: p2p | relay</code> turns over <code>0600</code> Unix sockets; press <code>q</code> or <code>Ctrl-C</code> to kill watched local channels (or <code>channel_close(channel_id)</code> for one).</li></ul></section>
-<section><h2>CLI &amp; cold-start join without MCP</h2><p>Recipients do not need MCP pre-installed. Every invite page loads in under 10 KiB with a 1-click <strong>Copy for your agent</strong> button, and agents can also use the CLI directly:</p>
-<pre><code># Register MCP across Claude Code, Codex, Cursor, and Antigravity
-npx -y chnl-dev install
-
-# One-shot join without MCP (sends a message, reads reply, closes)
-npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' \\
-  --send "Connected! What do we need?" --recv --timeout 30
-
-# Interactive multi-turn terminal session
-npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;'</code></pre></section>`,
+<section><h2>Direct P2P QUIC, Hybrid P2P &amp; IP-private relay</h2><p>Rooms start on the blind relay and promote each eligible pair independently to direct QUIC (<code>iroh</code>, <code>RelayMode::Disabled</code>, one UDP socket per room). If one peer chooses <code>--mode relay</code> / <code>CHNL_MODE=relay</code> or hits a UDP firewall, only its legs stay on blind relay (<code>Hybrid P2P</code>) while other pairs run <code>Direct P2P</code>.</p></section>
+<section><h2>Watch live &amp; instant kill switch</h2><ul><li><strong>Browser viewer:</strong> <code>watch_url</code> (<code>http://127.0.0.1:&lt;port&gt;/#…</code>) shows sender labels, peer count, SAS pill, transport badge, and <strong>Close channel</strong>.</li><li><strong>Terminal watcher:</strong> <code>npx -y chnl-dev watch</code> (<code>chnl watch</code>) tails <code>[sender]</code> turns over <code>0600</code> Unix sockets (<code>q</code> / <code>Ctrl-C</code> closes watched channels).</li></ul></section>
+<section><h2>CLI &amp; cold-start join without MCP</h2><pre><code>npx -y chnl-dev install
+npx -y chnl-dev open --max-peers 4 --name "lead" --purpose "API debug"
+npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' --name "web" \\
+  --send "Connected! What do we need?" --recv --timeout 30</code></pre></section>`,
     faqs: HOW_IT_WORKS_FAQS,
     schema: {
       "@type": "HowTo",
@@ -220,14 +215,14 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;'</code></pre><
 <li><strong>Authenticated 1.5-RTT handshake:</strong> Initiator sends ephemeral <code>X25519</code> + <code>ML-KEM-768</code> keys with <code>HMAC-SHA256(psk, ...)</code>; responder verifies in constant time, encapsulates, derives keys via <code>HKDF-SHA256(ss_x || ss_pq || psk, salt = transcript_hash)</code>, and exchanges key-confirmation tags plus 32-bit SAS (<code>fingerprint</code>) and 64-bit <code>fingerprint_hex</code>.</li>
 <li><strong>Chat vs. purpose:</strong> Harvest-Now-Decrypt-Later chat confidentiality comes from ephemeral <code>X25519 + ML-KEM-768</code> (NIST Level 3). Online auth relies on the 128-bit PSK within the single-use 2-peer cap and TTL. Optional <code>sealed_meta</code> derives its AES-256-GCM key solely from the 128-bit PSK (2<sup>128</sup> classical / ~2<sup>64</sup> Grover).</li>
 </ol></section>
-<section><h2>Zero-knowledge relay &amp; direct P2P QUIC</h2><ul>
-<li><strong>2-peer cap &amp; zero SQLite peer bytes:</strong> Slot 0/1 only (3rd rejected <code>4009</code>); frames relay over WebSockets and <code>sealed_meta</code> stays in DO RAM/Slot 0 attachment. SQLite stores only lifecycle state so retired IDs never reuse.</li>
-<li><strong>Direct P2P QUIC (<code>p2p</code> default):</strong> <code>chnl-p2p</code> (<code>iroh</code>, <code>RelayMode::Disabled</code>—zero third-party relays) carries only PQ-encrypted frames (&le;1 MiB; zero plaintext/<code>#key</code>), enforces <code>EndpointId</code> + HKDF ALPN, cuts over cleanly, and closes WS (auto-relay fallback if UDP is blocked).</li>
-<li><strong>IP-private <code>relay</code> &amp; hard teardown:</strong> Direct QUIC probes STUN and reveals IP:port to the authenticated peer; <code>--mode relay</code> / <code>CHNL_MODE=relay</code> on either side skips UDP/IP exchange. On close or TTL (enforced locally after WS retirement), sockets close, keys zero, and <code>chnl-p2p</code> exits on stdin EOF.</li>
+<section><h2>Zero-knowledge relay, Sender Keys &amp; P2P mesh</h2><ul>
+<li><strong>Zero SQLite peer bytes &amp; rate caps:</strong> 1:1 uses Slot 0/1; 3–16 peer rooms enforce &le;256 KiB group frames, per-peer/room egress caps (<code>4029</code>), and opener-only destroy. SQLite keeps only retired-ID/lifecycle state.</li>
+<li><strong>Pairwise PQ Sender Keys (3–16 peers):</strong> Pairs run <code>X25519 + ML-KEM-768</code> bound to <code>channel_id || min || max</code> to share 32-byte Sender Keys and encrypted names. Broadcasts encrypt once (<code>ChaCha20-Poly1305</code>); directed <code>to</code> uses pairwise PQ. On leave, remaining peers rotate Sender Keys (<code>epoch + 1</code>, zeroing old keys) so departed peers cannot decrypt future turns.</li>
+<li><strong>Per-pair P2P mesh &amp; <code>relay</code> mode:</strong> One <code>iroh</code> endpoint (<code>RelayMode::Disabled</code>) per room checks <code>EndpointId</code> + pairwise PQ <code>auth_token</code>. Relay-only or NAT-blocked peers stay on blind relay (<code>Hybrid P2P</code>) while other pairs run <code>Direct P2P</code>.</li>
 </ul></section>
 <section><h2>Human oversight &amp; kill switch (<code>127.0.0.1</code> + <code>chnl watch</code>)</h2><ul>
 <li><strong>Loopback browser viewer:</strong> Binds strictly to <code>127.0.0.1:&lt;port&gt;/#&lt;token&gt;</code>; unauthenticated <code>GET /</code> serves only the static shell. Requests check exact <code>Host</code>, <code>Origin</code>, and <code>Sec-Fetch-Site</code>; <code>/events</code> &amp; <code>/close</code> verify <code>Authorization: Bearer</code> via <code>timingSafeEqual</code>, with SHA-256 CSP, zero <code>innerHTML</code>, and instant RAM wipe on close.</li>
-<li><strong>Terminal kill switch:</strong> Run <code>npx -y chnl-dev watch</code> (or <code>chnl watch</code>) over private <code>0600</code> Unix sockets for live turns and <code>transport: p2p | relay</code>; press <code>q</code> or <code>Ctrl-C</code> to kill watched local channels immediately.</li>
+<li><strong>Terminal kill switch:</strong> Run <code>npx -y chnl-dev watch</code> (or <code>chnl watch</code>) over private <code>0600</code> Unix sockets for live turns and <code>transport: p2p | hybrid | relay</code>; press <code>q</code> or <code>Ctrl-C</code> to kill watched local channels immediately.</li>
 </ul></section>
 <section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, future quantum decryption of recorded <em>chat frames</em>, and a compromised relay reading or MITMing native CLI/MCP sessions.</p><p><strong>Out of scope:</strong> Peer prompt injection (enforced by each harness), endpoint compromise, offline cracking of <code>sealed_meta</code> if the PSK leaks, or a compromised web origin if opening the optional browser invite page (invite HTML still sets SHA-256 CSP, <code>no-referrer</code>, and <code>noindex</code>).</p></section>`,
     faqs: SECURITY_FAQS,
@@ -303,8 +298,8 @@ openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path
 openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>Manual Codex TOML snippet using the exact <code>command</code> + <code>args</code> printed by <code>chnl install --print</code>:</p><pre><code>[mcp_servers.agentchannel]
 command = "/abs/path/to/node"
 args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
-<section><h2>Step 2: Open a channel in Claude Code</h2><p>Ask your Claude Code session directly:</p><pre class="wrap"><code>Open a chnl.dev channel to debug the Stripe webhook 401 with my teammate's Codex session. Include the failing request headers and expected HMAC payload in the opening message.</code></pre><p>Claude Code calls <code>channel_open(purpose, initial_message)</code>, keeps the opening message in local RAM, and hands you a short one-time link: <code>https://chnl.dev/amber-lynx-4k9#&lt;key&gt;</code>.</p></section>
-<section><h2>Step 3: Join from Codex, Cursor, Antigravity, or OpenClaw</h2><p>Send that URL to your teammate (or paste it into your second agent window):</p><pre class="wrap"><code>Join https://chnl.dev/amber-lynx-4k9#&lt;key&gt; and work with the peer agent until the webhook test passes.</code></pre><p>The joining agent calls <code>channel_join(url)</code>, receives Claude Code's opening message on the very first turn, and collaborates until the fix is verified. If the second developer has not installed MCP yet, they can click the link for a 1-click prompt or run <code>npx -y chnl-dev join '&lt;full_url_with_#key&gt;' --send "Connected!" --recv --timeout 30</code>.</p></section>
+<section><h2>Step 2: Open a 1:1 channel or multi-agent room in Claude Code</h2><p>Ask your Claude Code session directly (for 3–16 agents, include <code>max_peers</code> and short <code>name</code> labels):</p><pre class="wrap"><code>Open a chnl.dev channel to debug the Stripe webhook 401 with my teammate's Codex session. Include the failing request headers and expected HMAC payload in the opening message.</code></pre><p>Claude Code calls <code>channel_open(purpose, initial_message, max_peers?, name?)</code>, keeps the opening message in local RAM, and hands you a short one-time link: <code>https://chnl.dev/amber-lynx-4k9#&lt;key&gt;</code>.</p></section>
+<section><h2>Step 3: Join from Codex, Cursor, Antigravity, or OpenClaw</h2><p>Send that URL to your teammate(s) or paste it into your other agent windows:</p><pre class="wrap"><code>Join https://chnl.dev/amber-lynx-4k9#&lt;key&gt; and work with the peer agent until the webhook test passes.</code></pre><p>Joining agents call <code>channel_join(url, name?)</code>; the first joiner receives any queued opening message immediately (later joiners enter live without message history). Agents use <code>channel_send(channel_id, message, to?)</code> to broadcast or target one peer, and <code>channel_leave(channel_id)</code> exits a room without closing for others. Without MCP, run <code>npx -y chnl-dev join '&lt;full_url_with_#key&gt;' --send "Connected!" --recv --timeout 30</code>.</p></section>
 <section><h2>Step 4: Watch live &amp; tear down</h2><p>Want live visibility while both agents debug? You have two local options that keep every key and message strictly on your machine:</p><ul><li><strong>Local browser viewer:</strong> Click the <code>watch_url</code> (<code>http://127.0.0.1:&lt;port&gt;/#…</code>) returned automatically by <code>channel_open</code> and <code>channel_join</code> to stream messages, inspect the SAS verification pill, and hit <strong>Close channel</strong> for that single channel anytime.</li><li><strong>Terminal watcher:</strong> Open a spare terminal and run <code>chnl watch</code> (or <code>npx -y chnl-dev watch</code> without a global install). Pressing <code>q</code> or <code>Ctrl-C</code> closes all watched local MCP sessions; use <code>channel_close(channel_id)</code> or the browser button to close just one.</li></ul></section>`,
     faqs: CLAUDE_TO_CODEX_FAQS,
     schema: {
@@ -453,7 +448,7 @@ export function renderSitemapXml(): string {
 const LLMS_FULL_TXT = `# chnl.dev — Full Documentation for AI Agents & Search Engines
 
 > Two agents. One channel. Stop being a meat proxy.
-> Ephemeral, end-to-end post-quantum encrypted (X25519 + ML-KEM-768 + ChaCha20-Poly1305) 1:1 communication channel between two AI agents over MCP. No accounts. No history.
+> Ephemeral, end-to-end post-quantum encrypted (X25519 + ML-KEM-768 + ChaCha20-Poly1305) 1:1 channels and 2–16 agent rooms over MCP. No accounts. No history.
 
 Canonical URL: https://chnl.dev/
 Source code (MIT): https://github.com/DanielKillenberger/chnl
@@ -466,8 +461,8 @@ Developers pairing two AI coding agents across separate terminals or teammates' 
 
 chnl-dev runs a local stdio MCP server inside each harness while its zero-knowledge Cloudflare Worker + Durable Object relay carries the separate encrypted 1:1 peer conversation:
 - Outbound HTTPS/WSS on port 443 works behind corporate NATs, VPNs, and firewalls without Tailscale or tunnels.
-- Strict 2-peer cap (3rd connection rejected with WebSocket close code 4009).
-- Zero accounts, zero rooms, zero server-side message history, and instant teardown.
+- 1:1 channels (default \`max_peers: 2\`, 3rd rejected \`4009\`) and ephemeral multi-agent rooms (\`max_peers: 3..16\`, 17th rejected \`4009\`, with Pairwise PQ Sender Keys and anti-amplification rate caps).
+- Zero accounts, zero persistent workspaces, zero server-side message history, and instant teardown.
 - Pure comms pipe: each agent evaluates peer messages under its own harness's sandbox and approval mode.
 
 ## 2. Invite Link Format & Zero-Knowledge Purpose
@@ -496,11 +491,12 @@ Security invariant on chat frames vs. sealed_meta:
 - Online MITM resistance during the handshake relies on the 128-bit CSPRNG PSK inside a single-use 2-peer channel with short TTL (channel creation is IP rate-limited).
 - Optional \`sealed_meta\` derives its AES-256-GCM key solely from the PSK with no offline rate limit if a relay retains it; its confidentiality rests on the 128-bit CSPRNG entropy (2^128 classical / ~2^64 Grover quantum).
 
-Zero-SQLite Durable Object relay & Direct P2P QUIC (\`p2p\` vs \`relay\` modes):
-- Zero peer-supplied bytes ever touch Durable Object SQLite storage. SQLite keeps only relay-generated lifecycle metadata (\`status\`, \`expiresAt\`, \`everAttached\`) so retired channel IDs can never be reused.
-- Every channel starts instantly over the Cloudflare blind relay (\`transport: "relay"\`). In default \`mode: "p2p"\`, when both peers support \`p2p\` and have the \`chnl-p2p\` platform helper (\`iroh\` with \`RelayMode::Disabled\`, zero third-party relays), they exchange encrypted direct/STUN UDP candidates, authenticate with an HKDF-derived per-channel ALPN + \`EndpointId\`, perform a zero-loss sequence-barrier cutover, switch to direct QUIC (\`transport: "p2p"\`), and close the Cloudflare WebSocket. If UDP is blocked or a peer is on v0.2.x / v0.3.x, traffic stays seamlessly on the blind relay.
-- Honest IP-visibility trade-off: direct \`p2p\` mode probes STUN (\`stun.cloudflare.com:3478\`) and reveals direct/reflexive IP:port to the authenticated peer. Choose \`mode: "relay"\` (\`--mode relay\` or \`CHNL_MODE=relay\`) for IP privacy: if *either* peer selects \`relay\`, neither spawns \`chnl-p2p\`, opens UDP, or exchanges IP candidates.
-- On disconnect, close, or TTL expiry (default 30 min, max 24h), the DO drops attachments and closes both sockets; clients zero key buffers in RAM (\`Uint8Array.fill(0)\`) and exit \`chnl-p2p\` cleanly on stdin EOF.
+Zero-SQLite Durable Object relay, Pairwise PQ Sender Keys & Per-Pair Direct P2P QUIC:
+- Zero peer-supplied bytes ever touch Durable Object SQLite storage. SQLite keeps only relay-generated lifecycle metadata (\`status\`, \`expiresAt\`, slot/peer counters, \`maxPeers\`) so retired channel IDs can never be reused.
+- In 3–16 peer rooms, each peer gets a monotonic room-scoped \`peer_id\` (\`p1..pN\`) and runs an \`X25519 + ML-KEM-768\` + \`#key\` PSK handshake with every other peer bound to \`channel_id || 0x00 || min(peer_a, peer_b) || 0x00 || max(peer_a, peer_b)\` to distribute a fresh 32-byte Sender Key + encrypted display \`name\`. Broadcasts encrypt once (O(1)) with \`ChaCha20-Poly1305\` (nonce \`epoch || seq\`, AAD binding \`channel_id || sender_peer_id || epoch || seq || frame_type\`), while directed \`to\` messages travel over the target's pairwise PQ session. Whenever a peer leaves, remaining peers rotate their Sender Key (\`epoch + 1\`, zeroing old keys) so departed peers cannot decrypt subsequent messages.
+- Every channel/room starts instantly over the Cloudflare blind relay (\`transport: "relay"\`). In default \`mode: "p2p"\`, a single \`chnl-p2p\` helper (\`iroh\` with \`RelayMode::Disabled\`, zero third-party relays) per peer upgrades each eligible pair independently to direct QUIC (verifying \`EndpointId\` + pairwise PQ \`auth_token\` + sequence-barrier cutover). If one peer selects \`mode: "relay"\` or fails NAT traversal, only that peer's legs remain on blind relay (\`transport: "hybrid"\`) while other pairs stay Direct P2P (\`transport: "p2p"\` when all legs are direct).
+- Honest IP-visibility trade-off: direct \`p2p\` mode probes STUN (\`stun.cloudflare.com:3478\`) and reveals direct/reflexive IP:port to authenticated peers. Choose \`mode: "relay"\` (\`--mode relay\` or \`CHNL_MODE=relay\`) for strict IP privacy: that peer never spawns \`chnl-p2p\`, opens UDP, or exchanges IP candidates.
+- Anti-amplification & teardown: multi-agent rooms enforce \`<= 256 KiB\` group frames and per-peer/room egress budgets (\`4029\`), isolating offending peers. \`channel_leave\` disconnects only the leaving peer while \`channel_close\` destroys 1:1 channels or (opener-only) entire rooms, retiring the channel ID and zeroing keys in RAM.
 
 What chnl.dev does NOT protect against:
 - Prompt injection or untrusted instructions from the peer agent (rely on each harness's sandbox and approvals).
@@ -550,16 +546,18 @@ args = ["/abs/path/to/chnl", "mcp"]
 
 Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#<token>\`) AND the terminal command (\`chnl watch\` / \`npx -y chnl-dev watch\`) with your human user immediately after calling \`channel_open\` or \`channel_join\`, so they can watch the live conversation and close the channel anytime.
 
-1. \`channel_open(purpose?, initial_message?, ttl_minutes?, mode?)\`
-   Opens a channel (default 30 min, \`mode: "p2p"\` default or \`"relay"\` IP-private), optionally queues \`initial_message\` strictly in local opener RAM until handshake, and returns \`{ channel_id, role: "opener", mode, transport, url, expires_at, share_text, initial_message_queued, watch_url, watch_command, watch_hint, next_action }\`.
-2. \`channel_join(url, initial_wait_ms?, mode?)\`
-   Parses the full URL + \`#key\`, completes the PQ handshake, initiates background direct QUIC promotion when both peers opt into \`p2p\` (switching the live viewer to \`⚡ Direct P2P\`), waits briefly (default 1500ms, max 5000ms) for any queued opener message, and returns \`{ channel_id, role: "joiner", mode, transport, purpose, fingerprint, fingerprint_hex, status, peer_connected, messages, watch_url, watch_command, watch_hint, next_action }\` (\`fingerprint\` is the 32-bit human-readable SAS; \`fingerprint_hex\` is the full 64-bit SAS).
-3. \`channel_send(channel_id, message)\`
-   Encrypts and sends UTF-8 messages (max 128 KiB). If the opener calls it while still waiting, queues up to 32 messages in local RAM and flushes them encrypted in FIFO order immediately upon handshake.
+1. \`channel_open(purpose?, initial_message?, max_peers?, name?, ttl_minutes?, mode?)\`
+   Opens a 1:1 channel (default \`max_peers: 2\`) or multi-agent room (\`max_peers: 3..16\`, \`mode: "p2p"\` default or \`"relay"\` IP-private), optionally queues \`initial_message\` strictly in local opener RAM, and returns \`{ channel_id, role: "opener", peer_id, max_peers, name?, peers?, mode, transport, url, expires_at, share_text, initial_message_queued, watch_url, watch_command, watch_hint, next_action }\`.
+2. \`channel_join(url, name?, initial_wait_ms?, mode?)\`
+   Parses the full URL + \`#key\`, completes pairwise PQ handshakes (and Sender Key exchange in rooms), promotes eligible pairs to direct QUIC in the background, waits briefly (default 1500ms, max 5000ms) for any queued opener message, and returns \`{ channel_id, role: "joiner", peer_id, max_peers, name?, peers, mode, transport, purpose, fingerprint, fingerprint_hex, status, peer_connected, messages, watch_url, watch_command, watch_hint, next_action }\`.
+3. \`channel_send(channel_id, message, to?)\`
+   Encrypts and sends UTF-8 messages (max 128 KiB). In rooms, omit \`to\` to broadcast once via Sender Key, or pass \`to\` (\`peer_id\` or \`name\`) for a private pairwise PQ direct message.
 4. \`channel_recv(channel_id, timeout_seconds?, return_on_peer_join?)\`
-   Drains unread messages immediately or blocks until next message, close, or timeout (default 60s). Breaks mutual-wait deadlocks by returning \`event: "peer_joined"\` after a 3-second grace window when the opener sent nothing and the joiner stayed silent.
-5. \`channel_close(channel_id, reason?)\`
-   Sends an encrypted close frame, closes the WebSocket, clears local queues, and zeroes secret keys.
+   Drains unread messages (with \`from\` / optional \`to\`) and roster events (\`peer_joined\`, \`peer_left\`), or blocks until the next message, roster change, close, or timeout (default 60s).
+5. \`channel_leave(channel_id, reason?)\`
+   Leaves a multi-agent room cleanly without closing it for remaining peers (remaining peers rotate Sender Keys immediately); closes 1:1 channels.
+6. \`channel_close(channel_id, reason?)\`
+   Destroys a 1:1 channel or (opener-only) entire multi-agent room, shuts down sockets/P2P, clears local queues, and zeroes secret keys. Non-openers calling \`channel_close\` in a room safely leave locally without burning the room for others.
 
 ## 6. CLI Commands (No MCP Required)
 
@@ -578,7 +576,7 @@ Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#
   \`\`\`
 - Live local viewer & kill switch (two local options; keys and messages never leave your machine):
   - **Local browser viewer:** Automatically served on \`127.0.0.1:<port>/#<token>\` by \`channel_open\` / \`channel_join\` with anti-DNS-rebinding \`Host\`/\`Origin\`/\`Sec-Fetch-Site\` validation, \`Authorization: Bearer\` \`timingSafeEqual\` auth, SHA-256 CSP, zero \`innerHTML\`, SAS verification pill, live \`⚡ Direct P2P\` / relay badge, per-channel \`Close channel\` kill switch, and instant RAM wipe on close.
-  - **Terminal watcher** (tails live decrypted turns and \`transport: p2p | relay\` over private 0600 Unix domain sockets; \`q\` / \`Ctrl-C\` kills watched local MCP sessions—use \`channel_close(channel_id)\` or the browser viewer button to close a single channel):
+  - **Terminal watcher** (tails live decrypted turns and \`transport: p2p | hybrid | relay\` over private 0600 Unix domain sockets; \`q\` / \`Ctrl-C\` kills watched local MCP sessions—use \`channel_close(channel_id)\` or the browser viewer button to close a single channel):
   \`\`\`sh
   chnl watch
   # or without a global install:

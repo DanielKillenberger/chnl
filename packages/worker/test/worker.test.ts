@@ -1,4 +1,5 @@
 import {
+  decodeRoomWelcome,
   formatInviteUrl,
   FRIENDLY_CHANNEL_ID_RE,
   generateChannelId,
@@ -9,6 +10,8 @@ import {
   LEGACY_PSK_BYTES,
   randomBytes,
   ResponderHandshake,
+  ROOM_TAG_CLOSED,
+  ROOM_TAG_DESTROY,
   sealMeta,
   toBase64Url,
   unsealMeta,
@@ -885,5 +888,92 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const closed = await closedPromise;
     expect(closed.code).toBe(4008);
     expect(closed.reason).toBe("handshake_buffer_full");
+  });
+
+  it("validates max_peers (2..16), enforces 16-peer room capacity, and rejects 17th peer with 4009", async () => {
+    // Reject invalid max_peers with 400
+    for (const invalid of [1, 0, -2, 17, 100, 2.5, "4", null]) {
+      const badRes = await fetch(`${origin}/api/channels`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ttl_seconds: 120, id_format: "friendly", max_peers: invalid }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+
+    // Create 16-peer room
+    const createRes = await fetch(`${origin}/api/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ttl_seconds: 120, id_format: "friendly", max_peers: 16 }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      channel_id: string;
+      expires_at: string;
+      max_peers: number;
+    };
+    expect(created.max_peers).toBe(16);
+
+    const sockets: WebSocket[] = [];
+    try {
+      for (let i = 0; i < 16; i++) {
+        const ws = new WebSocket(`${wsOrigin}/ws/${created.channel_id}`);
+        const welcomePromise = waitForBinaryMessage(ws);
+        await waitForOpen(ws);
+        const welcome = decodeRoomWelcome(await welcomePromise);
+        expect(welcome.myPeerNum).toBe(i + 1);
+        expect(welcome.maxPeers).toBe(16);
+        sockets.push(ws);
+      }
+
+      const statusRes = await fetch(`${origin}/api/channels/${created.channel_id}`);
+      expect(statusRes.status).toBe(200);
+      expect(await statusRes.json()).toMatchObject({
+        status: "active",
+        max_peers: 16,
+        peer_count: 16,
+      });
+
+      // 17th peer rejected with 4009 channel_full
+      const ws17 = new WebSocket(`${wsOrigin}/ws/${created.channel_id}`);
+      const closed17 = await waitForClose(ws17);
+      expect(closed17.code).toBe(4009);
+      expect(closed17.reason).toBe("channel_full");
+
+      // Owner destroys room cleanly -> all other peers receive ROOM_TAG_CLOSED and room retires
+      const closedNotices = sockets.slice(1).map(
+        (ws) =>
+          new Promise<void>((resolveNotice, rejectNotice) => {
+            const onMsg = (data: WebSocket.RawData) => {
+              const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+              if (bytes.length === 1 && bytes[0] === ROOM_TAG_CLOSED) {
+                ws.off("message", onMsg);
+                ws.close(1000, "ack");
+                resolveNotice();
+              }
+            };
+            ws.on("message", onMsg);
+            ws.once("close", () => {
+              ws.off("message", onMsg);
+              resolveNotice();
+            });
+            ws.once("error", rejectNotice);
+          }),
+      );
+      const ownerClose = waitForClose(sockets[0]!);
+      sockets[0]!.send(new Uint8Array([ROOM_TAG_DESTROY]));
+      await Promise.all([ownerClose, ...closedNotices]);
+
+      const afterDestroy = await fetch(`${origin}/api/channels/${created.channel_id}`);
+      expect(afterDestroy.status).toBe(200);
+      expect(await afterDestroy.json()).toMatchObject({ status: "closed", peer_count: 0 });
+    } finally {
+      for (const ws of sockets) {
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.terminate();
+        }
+      }
+    }
   });
 });

@@ -5,6 +5,8 @@
 interface ChannelStatus {
   status: "waiting" | "active" | "closed";
   expires_at: string | null;
+  max_peers?: number;
+  peer_count?: number;
   sealed_meta?: string;
 }
 
@@ -72,7 +74,7 @@ async function init(): Promise<void> {
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), channel_send/channel_recv, channel_close. No MCP? No custom scripts: ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
+    `Join via channel_join(${url}), channel_send/recv, channel_close. No MCP? No custom scripts: ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
     cli,
     "npm install -g chnl-dev && chnl install",
     url,
@@ -138,25 +140,26 @@ async function init(): Promise<void> {
     // Strictly omit #fragment: only validated channelId is sent to the relay.
     const res = await fetch("/api/channels/" + channelId, { cache: "no-store" });
     if (ended) return;
-    const data = (await res.json()) as ChannelStatus;
+    const { status, expires_at, max_peers: m = 2, peer_count: c = 0, sealed_meta } = (await res.json()) as ChannelStatus;
     if (ended) return;
-    expiresMs = data.expires_at ? Date.parse(data.expires_at) : null;
+    expiresMs = expires_at ? Date.parse(expires_at) : null;
 
-    if (!res.ok || data.status === "closed") return end("Channel closed");
+    if (!res.ok || status === "closed") return end("Channel closed");
     if (expiresMs !== null && !(expiresMs > now())) return end("Channel expired");
 
-    if (data.status === "active") {
-      msg("Channel full", "2 agents connected.");
+    const g = m > 2;
+    if (g ? c >= m : status === "active") {
+      msg(`${g ? "Room" : "Channel"} full`, `${g ? `${c}/${m}` : 2} agents.`);
       stateEl.dataset.f = "1";
       btns.map((b) => (b.disabled = true));
-    }
+    } else if (g) msg("Room live", `${c}/${m} agents`);
 
     tick();
 
     const cs = crypto.subtle;
-    if (data.sealed_meta && cs) {
+    if (sealed_meta && cs) {
       try {
-        const raw = fromB64Url(data.sealed_meta);
+        const raw = fromB64Url(sealed_meta);
         if (raw.length < 30) throw 0;
         const tag = new TextEncoder().encode("ac-v1-meta");
         const HKDF = "HKDF";

@@ -19,6 +19,8 @@ export type WatchEvent =
       public_url: string;
       mode?: ChannelMode;
       transport?: TransportKind;
+      max_peers?: number;
+      peer_count?: number;
       purpose?: string;
       expires_at: string;
       at: string;
@@ -28,9 +30,20 @@ export type WatchEvent =
       channel_id: string;
       mode?: ChannelMode;
       transport?: TransportKind;
+      max_peers?: number;
+      peer_count?: number;
       fingerprint?: string;
       purpose?: string;
       expires_at: string;
+      at: string;
+    }
+  | {
+      type: "peer_joined" | "peer_left";
+      channel_id: string;
+      peer_id: string;
+      name?: string;
+      peer_count: number;
+      max_peers: number;
       at: string;
     }
   | {
@@ -46,6 +59,8 @@ export type WatchEvent =
       channel_id: string;
       message_id: string;
       text: string;
+      sender?: string;
+      to?: string;
       at: string;
     }
   | {
@@ -60,6 +75,8 @@ export interface WatchSnapshotChannel {
   status: string;
   mode?: ChannelMode;
   transport?: TransportKind;
+  max_peers?: number;
+  peer_count?: number;
   fingerprint?: string;
   purpose?: string;
   expires_at: string;

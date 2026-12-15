@@ -1,6 +1,6 @@
 use chnl_p2p::{
-    run_session, run_session_with_queue_limit, OutboundControl, MAX_FRAME_BYTES, TAG_CONTROL,
-    TAG_DATA,
+    run_session, run_session_with_queue_limit, OutboundControl, MAX_FRAME_BYTES,
+    TAG_BROADCAST_DATA, TAG_CONTROL, TAG_DATA, TAG_PEER_DATA,
 };
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr};
@@ -576,4 +576,256 @@ async fn saturated_outbound_queue_exceeding_cap_exits_promptly_while_peer_stays_
         .expect("initiator hung after responder exited");
     drop(init_out_r);
     drop(resp_out_r);
+}
+
+async fn send_peer_data<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, peer_id: u16, payload: &[u8]) {
+    let total = (1 + 2 + payload.len()) as u32;
+    writer.write_all(&total.to_be_bytes()).await.unwrap();
+    writer.write_all(&[TAG_PEER_DATA]).await.unwrap();
+    writer.write_all(&peer_id.to_be_bytes()).await.unwrap();
+    writer.write_all(payload).await.unwrap();
+    writer.flush().await.unwrap();
+}
+
+async fn send_broadcast_data<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    peer_ids: &[u16],
+    payload: &[u8],
+) {
+    let total = (1 + 1 + peer_ids.len() * 2 + payload.len()) as u32;
+    writer.write_all(&total.to_be_bytes()).await.unwrap();
+    writer.write_all(&[TAG_BROADCAST_DATA, peer_ids.len() as u8]).await.unwrap();
+    for id in peer_ids {
+        writer.write_all(&id.to_be_bytes()).await.unwrap();
+    }
+    writer.write_all(payload).await.unwrap();
+    writer.flush().await.unwrap();
+}
+
+async fn recv_peer_data<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> (u16, Vec<u8>) {
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf).await.unwrap();
+    let total = u32::from_be_bytes(len_buf) as usize;
+    let mut tag = [0u8; 1];
+    reader.read_exact(&mut tag).await.unwrap();
+    assert_eq!(tag[0], TAG_PEER_DATA);
+    let mut id_buf = [0u8; 2];
+    reader.read_exact(&mut id_buf).await.unwrap();
+    let peer_id = u16::from_be_bytes(id_buf);
+    let mut payload = vec![0u8; total - 3];
+    reader.read_exact(&mut payload).await.unwrap();
+    (peer_id, payload)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mesh_three_peers_single_endpoint_broadcast_unicast_and_isolated_auth_failure() {
+    let alpn = "chnl-p2p-v1/mesh-room-test-alpn";
+    let tok_12 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let tok_13 = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+    let tok_23 = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA";
+    let tok_bad = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA";
+
+    let mut handles = Vec::new();
+    let mut ins = Vec::new();
+    let mut outs = Vec::new();
+    let mut ids = Vec::new();
+    let mut addrs = Vec::new();
+
+    for _ in 0..3 {
+        let (in_w, in_r) = tokio::io::duplex(256 * 1024);
+        let (out_w, out_r) = tokio::io::duplex(256 * 1024);
+        let task = tokio::spawn(run_session(in_r, out_w));
+        handles.push(task);
+        ins.push(in_w);
+        outs.push(out_r);
+    }
+
+    for i in 0..3 {
+        send_ctrl(
+            &mut ins[i],
+            json!({ "type": "init_mesh", "alpn": alpn, "stun": false, "timeout_ms": 4000, "max_peers": 8 }),
+        )
+        .await;
+        match recv_ctrl(&mut outs[i]).await {
+            OutboundControl::Ready { endpoint_id, addrs: a } => {
+                ids.push(endpoint_id);
+                addrs.push(a);
+            }
+            other => panic!("expected Ready for peer {i}, got {other:?}"),
+        }
+    }
+
+    send_ctrl(
+        &mut ins[1],
+        json!({ "type": "add_peer", "peer_id": 1, "role": "responder", "peer_endpoint_id": ids[0], "peer_addrs": addrs[0], "auth_token": tok_12, "timeout_ms": 4000 }),
+    ).await;
+    send_ctrl(
+        &mut ins[2],
+        json!({ "type": "add_peer", "peer_id": 1, "role": "responder", "peer_endpoint_id": ids[0], "peer_addrs": addrs[0], "auth_token": tok_13, "timeout_ms": 4000 }),
+    ).await;
+    send_ctrl(
+        &mut ins[2],
+        json!({ "type": "add_peer", "peer_id": 2, "role": "responder", "peer_endpoint_id": ids[1], "peer_addrs": addrs[1], "auth_token": tok_23, "timeout_ms": 4000 }),
+    ).await;
+    send_ctrl(
+        &mut ins[0],
+        json!({ "type": "add_peer", "peer_id": 2, "role": "initiator", "peer_endpoint_id": ids[1], "peer_addrs": addrs[1], "auth_token": tok_12, "timeout_ms": 4000 }),
+    ).await;
+    send_ctrl(
+        &mut ins[0],
+        json!({ "type": "add_peer", "peer_id": 3, "role": "initiator", "peer_endpoint_id": ids[2], "peer_addrs": addrs[2], "auth_token": tok_13, "timeout_ms": 4000 }),
+    ).await;
+    send_ctrl(
+        &mut ins[1],
+        json!({ "type": "add_peer", "peer_id": 3, "role": "initiator", "peer_endpoint_id": ids[2], "peer_addrs": addrs[2], "auth_token": tok_23, "timeout_ms": 4000 }),
+    ).await;
+
+    for i in 0..3 {
+        let mut connected = Vec::new();
+        for _ in 0..2 {
+            match tokio::time::timeout(Duration::from_secs(5), recv_ctrl(&mut outs[i]))
+                .await
+                .expect("mesh peer connect timed out")
+            {
+                OutboundControl::PeerConnected { peer_id, .. } => connected.push(peer_id),
+                other => panic!("peer {i} expected PeerConnected, got {other:?}"),
+            }
+        }
+        connected.sort();
+        let expected: Vec<u16> = match i {
+            0 => vec![2, 3],
+            1 => vec![1, 3],
+            _ => vec![1, 2],
+        };
+        assert_eq!(connected, expected);
+    }
+
+    let bc = b"opaque-sender-key-broadcast-frame";
+    send_broadcast_data(&mut ins[0], &[2, 3], bc).await;
+    assert_eq!(recv_peer_data(&mut outs[1]).await, (1, bc.to_vec()));
+    assert_eq!(recv_peer_data(&mut outs[2]).await, (1, bc.to_vec()));
+
+    let dm = b"opaque-pairwise-dm-frame";
+    send_peer_data(&mut ins[1], 3, dm).await;
+    assert_eq!(recv_peer_data(&mut outs[2]).await, (2, dm.to_vec()));
+
+    send_ctrl(
+        &mut ins[0],
+        json!({ "type": "add_peer", "peer_id": 4, "role": "initiator", "peer_endpoint_id": ids[2], "peer_addrs": ["127.0.0.1:1"], "auth_token": tok_bad, "timeout_ms": 300 }),
+    ).await;
+    match tokio::time::timeout(Duration::from_secs(3), recv_ctrl(&mut outs[0]))
+        .await
+        .expect("expected PeerFailed")
+    {
+        OutboundControl::PeerFailed { peer_id, .. } => assert_eq!(peer_id, 4),
+        other => panic!("expected PeerFailed for peer 4, got {other:?}"),
+    }
+
+    let after_fail = b"still-alive-after-peer4-fail";
+    send_peer_data(&mut ins[0], 2, after_fail).await;
+    assert_eq!(recv_peer_data(&mut outs[1]).await, (1, after_fail.to_vec()));
+
+    for i in 0..3 {
+        send_ctrl(&mut ins[i], json!({ "type": "close" })).await;
+    }
+    drop(ins);
+    for task in handles {
+        let res = tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("mesh task hung on close")
+            .expect("mesh task panicked");
+        assert!(res.is_ok(), "mesh task failed: {res:?}");
+    }
+    drop(outs);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mesh_initiator_rejects_reflected_liveness_probe() {
+    use iroh::{endpoint::presets, Endpoint, RelayMode};
+
+    let alpn = "ac-mesh-reflect-test";
+    let (mut init_in, init_in_r) = tokio::io::duplex(256 * 1024);
+    let (init_out_w, mut init_out) = tokio::io::duplex(256 * 1024);
+    let init_handle = tokio::spawn(run_session(init_in_r, init_out_w));
+
+    send_ctrl(
+        &mut init_in,
+        json!({ "type": "init_mesh", "alpn": alpn, "stun": false, "timeout_ms": 4000, "max_peers": 8 }),
+    )
+    .await;
+    match recv_ctrl(&mut init_out).await {
+        OutboundControl::Ready { .. } => {}
+        other => panic!("expected Ready, got {other:?}"),
+    }
+
+    // Bind a raw echoing responder endpoint that blindly reflects the initiator's liveness bytes.
+    let echo_ep = Endpoint::builder(presets::Minimal)
+        .alpns(vec![alpn.as_bytes().to_vec()])
+        .relay_mode(RelayMode::Disabled)
+        .clear_address_lookup()
+        .bind()
+        .await
+        .expect("bind echo endpoint");
+    let echo_id = echo_ep.id().to_string();
+    let echo_addrs: Vec<String> = echo_ep
+        .addr()
+        .ip_addrs()
+        .map(|a| a.to_string())
+        .collect();
+
+    let echo_task = tokio::spawn(async move {
+        if let Some(incoming) = echo_ep.accept().await {
+            if let Ok(conn) = incoming.await {
+                if let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    let mut buf = [0u8; 40];
+                    if recv.read_exact(&mut buf).await.is_ok() {
+                        let _ = send.write_all(&buf).await;
+                        let _ = send.finish();
+                    }
+                    // Keep connection open briefly so initiator reads the reflected bytes
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+        echo_ep.close().await;
+    });
+
+    let tok = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA";
+    send_ctrl(
+        &mut init_in,
+        json!({
+            "type": "add_peer",
+            "peer_id": 2,
+            "role": "initiator",
+            "peer_endpoint_id": echo_id,
+            "peer_addrs": echo_addrs,
+            "auth_token": tok,
+            "timeout_ms": 3000
+        }),
+    )
+    .await;
+
+    match tokio::time::timeout(Duration::from_secs(4), recv_ctrl(&mut init_out))
+        .await
+        .expect("expected PeerFailed on reflected probe")
+    {
+        OutboundControl::PeerFailed { peer_id, message } => {
+            assert_eq!(peer_id, 2);
+            assert!(
+                message.contains("auth_token mismatch"),
+                "expected auth_token mismatch, got {message}"
+            );
+        }
+        other => panic!("expected PeerFailed, got {other:?}"),
+    }
+
+    send_ctrl(&mut init_in, json!({ "type": "close" })).await;
+    drop(init_in);
+    let res = tokio::time::timeout(Duration::from_secs(3), init_handle)
+        .await
+        .expect("init task hung")
+        .expect("init task panicked");
+    assert!(res.is_ok(), "init task failed: {res:?}");
+    let _ = echo_task.await;
+    drop(init_out);
 }

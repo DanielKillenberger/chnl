@@ -14,26 +14,20 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 
-const LIVENESS_MAGIC: &[u8; 8] = b"CHNLP2P1";
-const PUNCH_ALPN: &[u8] = b"chnl-p2p-punch";
-const STUN_TIMEOUT: Duration = Duration::from_millis(600);
-const MAX_CANDIDATE_ADDRS: usize = 16;
-const MIN_TIMEOUT_MS: u64 = 200;
-const MAX_TIMEOUT_MS: u64 = 30_000;
-/// Hard cap on queued outbound IPC frames awaiting QUIC send (32 MiB, aligned with
-/// `ChannelPeer`'s 32 MiB cutover buffer so a full 4 MiB plaintext burst under worst-case 6x JSON
-/// escaping (~24 MiB ciphertext) never overflows during temporary backpressure).
-/// Keeping the stdin reader continuously draining up to this byte budget ensures write-side EOF
-/// and `Close` are always observed immediately across Unix pipes, half-closed sockets, and Windows
-/// pipes without OS-specific polling, while failing fast if a stalled peer causes overflow.
 pub const MAX_QUEUED_IPC_BYTES: usize = 32 * 1024 * 1024;
 const IPC_FRAME_OVERHEAD_BYTES: usize = 64;
 const EOF_DRAIN_GRACE: Duration = Duration::from_millis(100);
 const CLOSE_DRAIN_GRACE: Duration = Duration::from_millis(150);
-const SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(150);
+pub(crate) const LIVENESS_MAGIC: &[u8; 8] = b"CHNLP2P1";
+pub(crate) const PUNCH_ALPN: &[u8] = b"chnl-p2p-punch";
+pub(crate) const STUN_TIMEOUT: Duration = Duration::from_millis(600);
+pub(crate) const MAX_CANDIDATE_ADDRS: usize = 16;
+pub(crate) const MIN_TIMEOUT_MS: u64 = 200;
+pub(crate) const MAX_TIMEOUT_MS: u64 = 30_000;
+pub(crate) const SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug)]
-enum CancelReason {
+pub(crate) enum CancelReason {
     StdinEof,
     Error(String),
 }
@@ -43,10 +37,12 @@ fn frame_queue_cost(frame: &IpcFrame) -> usize {
         IpcFrame::Control(InboundControl::Close) => 0,
         IpcFrame::Control(_) => IPC_FRAME_OVERHEAD_BYTES,
         IpcFrame::Data(bytes) => bytes.len() + IPC_FRAME_OVERHEAD_BYTES,
+        IpcFrame::PeerData { payload, .. } => payload.len() + IPC_FRAME_OVERHEAD_BYTES,
+        IpcFrame::BroadcastData { payload, .. } => payload.len() + IPC_FRAME_OVERHEAD_BYTES,
     }
 }
 
-async fn wait_cancel(cancel_rx: &mut watch::Receiver<Option<CancelReason>>) -> CancelReason {
+pub(crate) async fn wait_cancel(cancel_rx: &mut watch::Receiver<Option<CancelReason>>) -> CancelReason {
     if let Some(reason) = cancel_rx.borrow().clone() {
         return reason;
     }
@@ -57,7 +53,7 @@ async fn wait_cancel(cancel_rx: &mut watch::Receiver<Option<CancelReason>>) -> C
         .unwrap_or(CancelReason::StdinEof)
 }
 
-async fn recv_ipc(
+pub(crate) async fn recv_ipc(
     ipc_rx: &mut mpsc::UnboundedReceiver<Result<IpcFrame, String>>,
     queued_bytes: &AtomicUsize,
 ) -> Option<Result<IpcFrame, String>> {
@@ -71,7 +67,7 @@ async fn recv_ipc(
     Some(item)
 }
 
-async fn write_ctrl_or_cancel<W: AsyncWrite + Unpin>(
+pub(crate) async fn write_ctrl_or_cancel<W: AsyncWrite + Unpin>(
     writer: &mut W,
     cancel_rx: &mut watch::Receiver<Option<CancelReason>>,
     msg: OutboundControl,
@@ -176,6 +172,24 @@ where
     let init = match recv_ipc(ipc_rx, queued_bytes).await {
         None => return Ok(()),
         Some(Err(err)) => return Err(err),
+        Some(Ok(IpcFrame::Control(InboundControl::InitMesh {
+            alpn,
+            stun,
+            timeout_ms,
+            max_peers,
+        }))) => {
+            return crate::mesh::run_mesh_session(
+                alpn,
+                stun,
+                timeout_ms,
+                max_peers,
+                ipc_rx,
+                queued_bytes,
+                cancel_rx,
+                writer,
+            )
+            .await;
+        }
         Some(Ok(IpcFrame::Control(InboundControl::Init {
             role,
             alpn,
@@ -394,7 +408,7 @@ where
     }
 }
 
-async fn bind_direct_endpoint(
+pub(crate) async fn bind_direct_endpoint(
     alpn: &[u8],
     stun_result: Option<(u16, SocketAddr)>,
 ) -> Result<Endpoint, String> {
@@ -438,7 +452,7 @@ async fn bind_direct_endpoint(
         .map_err(|e| format!("failed to bind iroh endpoint: {e}"))
 }
 
-fn collect_direct_addrs(endpoint: &Endpoint, reflexive: Option<SocketAddr>) -> Vec<SocketAddr> {
+pub(crate) fn collect_direct_addrs(endpoint: &Endpoint, reflexive: Option<SocketAddr>) -> Vec<SocketAddr> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -638,7 +652,7 @@ enum RelayExit {
     QuicClosed(String),
 }
 
-async fn read_quic_frame(recv: &mut RecvStream) -> Result<Option<Vec<u8>>, String> {
+pub(crate) async fn read_quic_frame(recv: &mut RecvStream) -> Result<Option<Vec<u8>>, String> {
     let mut len_buf = [0u8; 4];
     match recv.read_exact(&mut len_buf).await {
         Ok(()) => {}
@@ -658,7 +672,7 @@ async fn read_quic_frame(recv: &mut RecvStream) -> Result<Option<Vec<u8>>, Strin
     Ok(Some(payload))
 }
 
-async fn write_quic_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
+pub(crate) async fn write_quic_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
     if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
         return Err(format!("frame_too_large: {} bytes", payload.len()));
     }
@@ -780,9 +794,9 @@ where
                             }
                         }
                     }
-                    Some(Ok(IpcFrame::Control(_))) => {
+                    Some(Ok(IpcFrame::Control(_) | IpcFrame::PeerData { .. } | IpcFrame::BroadcastData { .. })) => {
                         quic_to_stdout.abort();
-                        return (Err("unexpected control frame during active p2p stream".to_string()), None);
+                        return (Err("unexpected frame during active 1:1 p2p stream".to_string()), None);
                     }
                     Some(Err(err)) => {
                         quic_to_stdout.abort();

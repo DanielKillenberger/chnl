@@ -3,11 +3,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const TAG_CONTROL: u8 = 0x01;
 pub const TAG_DATA: u8 = 0x02;
+pub const TAG_PEER_DATA: u8 = 0x03;
+pub const TAG_BROADCAST_DATA: u8 = 0x04;
 
 /// Maximum opaque encrypted frame size carried across IPC and QUIC (1 MiB).
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 /// Maximum JSON control message size (16 KiB).
 pub const MAX_CONTROL_BYTES: usize = 16_384;
+/// Maximum number of peers in a room (including self).
+pub const MAX_MESH_PEERS: u8 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,11 +31,32 @@ pub enum InboundControl {
         #[serde(default = "default_timeout_ms")]
         timeout_ms: u64,
     },
+    InitMesh {
+        alpn: String,
+        #[serde(default = "default_stun")]
+        stun: bool,
+        #[serde(default = "default_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(default = "default_max_peers")]
+        max_peers: u8,
+    },
     Connect {
         peer_endpoint_id: String,
         peer_addrs: Vec<String>,
         #[serde(default = "default_timeout_ms")]
         timeout_ms: u64,
+    },
+    AddPeer {
+        peer_id: u16,
+        role: Role,
+        peer_endpoint_id: String,
+        peer_addrs: Vec<String>,
+        auth_token: String,
+        #[serde(default = "default_timeout_ms")]
+        timeout_ms: u64,
+    },
+    RemovePeer {
+        peer_id: u16,
     },
     Close,
 }
@@ -42,6 +67,10 @@ fn default_stun() -> bool {
 
 fn default_timeout_ms() -> u64 {
     4_000
+}
+
+fn default_max_peers() -> u8 {
+    MAX_MESH_PEERS
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +84,19 @@ pub enum OutboundControl {
         #[serde(skip_serializing_if = "Option::is_none")]
         remote_addr: Option<String>,
     },
+    PeerConnected {
+        peer_id: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        remote_addr: Option<String>,
+    },
+    PeerFailed {
+        peer_id: u16,
+        message: String,
+    },
+    PeerDisconnected {
+        peer_id: u16,
+        reason: String,
+    },
     Closed {
         reason: String,
     },
@@ -67,6 +109,8 @@ pub enum OutboundControl {
 pub enum IpcFrame {
     Control(InboundControl),
     Data(Vec<u8>),
+    PeerData { peer_id: u16, payload: Vec<u8> },
+    BroadcastData { peer_ids: Vec<u16>, payload: Vec<u8> },
 }
 
 /// Reads a single `[u32_be(len)][u8(tag)][payload]` frame.
@@ -82,7 +126,8 @@ pub async fn read_ipc_frame<R: AsyncRead + Unpin>(
     }
 
     let total_len = u32::from_be_bytes(len_buf) as usize;
-    if total_len < 1 || total_len > 1 + MAX_FRAME_BYTES {
+    let max_total = 1 + 1 + ((MAX_MESH_PEERS as usize) * 2) + MAX_FRAME_BYTES;
+    if total_len < 1 || total_len > max_total {
         return Err(format!("ipc frame length out of bounds: {total_len}"));
     }
 
@@ -118,6 +163,65 @@ pub async fn read_ipc_frame<R: AsyncRead + Unpin>(
                 .map_err(|e| format!("ipc read data payload failed: {e}"))?;
             Ok(Some(IpcFrame::Data(payload)))
         }
+        TAG_PEER_DATA => {
+            if payload_len < 3 || payload_len - 2 > MAX_FRAME_BYTES {
+                return Err(format!("ipc peer_data length out of bounds: {payload_len}"));
+            }
+            let mut peer_buf = [0u8; 2];
+            reader
+                .read_exact(&mut peer_buf)
+                .await
+                .map_err(|e| format!("ipc read peer_id failed: {e}"))?;
+            let peer_id = u16::from_be_bytes(peer_buf);
+            if peer_id == 0 {
+                return Err("ipc peer_data peer_id must be >= 1".to_string());
+            }
+            let mut payload = vec![0u8; payload_len - 2];
+            reader
+                .read_exact(&mut payload)
+                .await
+                .map_err(|e| format!("ipc read peer_data payload failed: {e}"))?;
+            Ok(Some(IpcFrame::PeerData { peer_id, payload }))
+        }
+        TAG_BROADCAST_DATA => {
+            if payload_len < 4 {
+                return Err(format!("ipc broadcast_data too short: {payload_len}"));
+            }
+            let mut count_buf = [0u8; 1];
+            reader
+                .read_exact(&mut count_buf)
+                .await
+                .map_err(|e| format!("ipc read broadcast count failed: {e}"))?;
+            let count = count_buf[0] as usize;
+            if count == 0 || count >= MAX_MESH_PEERS as usize {
+                return Err(format!("ipc broadcast count out of bounds: {count}"));
+            }
+            let header_len = 1 + count * 2;
+            if payload_len <= header_len || payload_len - header_len > MAX_FRAME_BYTES {
+                return Err(format!(
+                    "ipc broadcast payload length out of bounds: {payload_len}"
+                ));
+            }
+            let mut ids_buf = vec![0u8; count * 2];
+            reader
+                .read_exact(&mut ids_buf)
+                .await
+                .map_err(|e| format!("ipc read broadcast peer_ids failed: {e}"))?;
+            let mut peer_ids = Vec::with_capacity(count);
+            for chunk in ids_buf.chunks_exact(2) {
+                let id = u16::from_be_bytes([chunk[0], chunk[1]]);
+                if id == 0 {
+                    return Err("ipc broadcast peer_id must be >= 1".to_string());
+                }
+                peer_ids.push(id);
+            }
+            let mut payload = vec![0u8; payload_len - header_len];
+            reader
+                .read_exact(&mut payload)
+                .await
+                .map_err(|e| format!("ipc read broadcast payload failed: {e}"))?;
+            Ok(Some(IpcFrame::BroadcastData { peer_ids, payload }))
+        }
         other => Err(format!("unknown ipc tag: 0x{other:02x}")),
     }
 }
@@ -138,6 +242,38 @@ pub async fn write_ipc_data<W: AsyncWrite + Unpin>(
         return Err(format!("outbound data frame size invalid: {}", data.len()));
     }
     write_raw_ipc(writer, TAG_DATA, data).await
+}
+
+pub async fn write_ipc_peer_data<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    peer_id: u16,
+    data: &[u8],
+) -> Result<(), String> {
+    if peer_id == 0 {
+        return Err("outbound peer_id must be >= 1".to_string());
+    }
+    if data.is_empty() || data.len() > MAX_FRAME_BYTES {
+        return Err(format!("outbound peer_data size invalid: {}", data.len()));
+    }
+    let total_len = u32::try_from(1 + 2 + data.len())
+        .map_err(|_| "ipc frame length overflow".to_string())?;
+    let mut header = [0u8; 7];
+    header[..4].copy_from_slice(&total_len.to_be_bytes());
+    header[4] = TAG_PEER_DATA;
+    header[5..7].copy_from_slice(&peer_id.to_be_bytes());
+    writer
+        .write_all(&header)
+        .await
+        .map_err(|e| format!("ipc write peer_data header failed: {e}"))?;
+    writer
+        .write_all(data)
+        .await
+        .map_err(|e| format!("ipc write peer_data payload failed: {e}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("ipc flush failed: {e}"))?;
+    Ok(())
 }
 
 async fn write_raw_ipc<W: AsyncWrite + Unpin>(

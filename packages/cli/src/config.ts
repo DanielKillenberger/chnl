@@ -3,10 +3,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const DEFAULT_RELAY_URL = "https://chnl.dev";
-export const PACKAGE_VERSION = "0.4.0";
+export const PACKAGE_VERSION = "0.5.0";
 
 export type ChannelMode = "p2p" | "relay";
-export type TransportKind = "p2p" | "relay";
+export type TransportKind = "p2p" | "hybrid" | "relay";
 
 export const DEFAULT_CHANNEL_MODE: ChannelMode = "p2p";
 

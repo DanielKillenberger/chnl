@@ -11,7 +11,9 @@ export type ProtocolErrorCode =
   | "MESSAGE_TOO_LARGE"
   | "REPLAY_OR_OUT_OF_ORDER"
   | "DECRYPT_FAILED"
-  | "INVALID_ENVELOPE";
+  | "INVALID_ENVELOPE"
+  | "INVALID_PEER_ID"
+  | "EPOCH_MISMATCH";
 
 export class ProtocolError extends Error {
   readonly code: ProtocolErrorCode;

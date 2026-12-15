@@ -10,10 +10,13 @@ export {
   MAX_WS_PAYLOAD_BYTES,
   type JoinChannelOptions,
   type OpenChannelOptions,
+  type PeerInfo,
   type PeerState,
   type ReceivedMessage,
   type RecvOptions,
   type RecvResult,
+  type RoomRosterEvent,
+  type SendOptions,
   type SendResult,
 } from "./client.js";
 export { formatWatchLine, runCli } from "./cli.js";
@@ -43,13 +46,18 @@ export {
 } from "./p2p-binary.js";
 export {
   DEFAULT_P2P_TIMEOUT_MS,
+  P2P_IPC_TAG_BROADCAST_DATA,
   P2P_IPC_TAG_CONTROL,
   P2P_IPC_TAG_DATA,
+  P2P_IPC_TAG_PEER_DATA,
   P2P_MAX_CONTROL_BYTES,
   P2P_MAX_FRAME_BYTES,
   P2pHelperProcess,
+  P2pMeshHelperProcess,
   type ReadyP2pHelper,
+  type ReadyP2pMeshHelper,
   type SpawnP2pHelperOptions,
+  type SpawnP2pMeshHelperOptions,
 } from "./p2p-transport.js";
 export {
   detectHarnesses,
