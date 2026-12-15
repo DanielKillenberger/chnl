@@ -874,7 +874,8 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
       }),
     );
 
-    // Human approves initial_message on B's channel_join via elicitation
+    // Human approves channel_join connection AND initial_message on B's channel_join via elicitation
+    responsesB.push({ action: "accept", content: { decision: "approve" } });
     responsesB.push({ action: "accept", content: { decision: "approve" } });
     const joinB = parseToolJson<{
       channel_id: string;
@@ -891,7 +892,8 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     expect(joinB.guard).toBe("strict");
     expect(joinB.messages.map((m) => m.text)).toEqual(["Opening context from A"]);
     expect(joinB.source).toBe(INBOUND_PROVENANCE_SOURCE);
-    expect(promptsB[0]).toContain("Opening context from A");
+    expect(promptsB[0]).toContain("channel_join");
+    expect(promptsB[1]).toContain("Opening context from A");
 
     // A sends a second message -> human chooses "drop" on B's elicitation -> B gets dropped_count: 1 and NO text
     await clientA.callTool({

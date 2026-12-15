@@ -7,7 +7,9 @@ import {
   generatePsk,
   InitiatorHandshake,
   isValidChannelId,
+  isValidIsoTimestamp,
   isValidMaxPeers,
+  isValidMessageId,
   MAX_MAX_PEERS,
   MAX_MESSAGE_BYTES,
   MAX_SEALED_META_CHARS,
@@ -28,6 +30,7 @@ import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import { z } from "zod";
 import { type ChannelMode, resolveChannelMode, type TransportKind } from "./config.js";
+import { scanSecrets } from "./dlp.js";
 import { sanitizeInboundText } from "./hygiene.js";
 import { resolveP2pBinary } from "./p2p-binary.js";
 import { DEFAULT_P2P_TIMEOUT_MS, P2pHelperProcess } from "./p2p-transport.js";
@@ -242,15 +245,13 @@ function waitForSocketOpen(
       safeTerminateSocket(ws);
       reject(err);
     };
-    const onClose = (code: number, reason: Buffer) => {
+    const onClose = (code: number) => {
       if (settled) return;
       settled = true;
       cleanup();
       detachEarly();
       safeTerminateSocket(ws);
-      reject(
-        new Error(`Relay closed connection before open (${code}: ${reason.toString()})`),
-      );
+      reject(new Error(`Relay closed connection before open (code ${code})`));
     };
     const cleanup = () => {
       clearTimeout(timer);
@@ -566,7 +567,11 @@ export class ChannelPeer extends EventEmitter {
         );
       } catch (err) {
         zeroBytes(psk);
-        throw new Error(`Failed to reach relay at ${cleanOrigin}: ${(err as Error).message}`);
+        const msg = err instanceof Error ? err.message : "";
+        if (/Timed out|byte limit/i.test(msg)) {
+          throw new Error(msg);
+        }
+        throw new Error("Failed to reach relay");
       }
       if (createRes.status !== 409) {
         break;
@@ -575,20 +580,16 @@ export class ChannelPeer extends EventEmitter {
 
     if (!createRes || !createRes.ok) {
       zeroBytes(psk);
-      throw new Error(
-        `Relay refused channel creation (${createRes?.status ?? "unknown"}): ${createRes?.text ?? ""}`,
-      );
+      throw new Error(`Relay refused channel creation (HTTP ${createRes?.status ?? "unknown"})`);
     }
 
     let created: z.infer<typeof CreateChannelResponseSchema>;
     try {
       const parsedJson = JSON.parse(createRes.text) as unknown;
       created = CreateChannelResponseSchema.parse(parsedJson);
-    } catch (err) {
+    } catch {
       zeroBytes(psk);
-      throw new Error(
-        `Relay returned invalid channel creation response: ${(err as Error).message}`,
-      );
+      throw new Error("Relay returned invalid channel creation response");
     }
 
     const endpoints = deriveRelayEndpoints(cleanOrigin, created.channel_id);
@@ -744,17 +745,15 @@ export class ChannelPeer extends EventEmitter {
       }
       if (!statusRes.ok) {
         zeroBytes(parsed.psk);
-        throw new Error(`Relay status check failed (${statusRes.status}): ${statusRes.text}`);
+        throw new Error(`Relay status check failed (HTTP ${statusRes.status})`);
       }
 
       let meta: z.infer<typeof ChannelStatusResponseSchema>;
       try {
         meta = ChannelStatusResponseSchema.parse(JSON.parse(statusRes.text) as unknown);
-      } catch (err) {
+      } catch {
         zeroBytes(parsed.psk);
-        throw new Error(
-          `Relay returned invalid channel status response: ${(err as Error).message}`,
-        );
+        throw new Error("Relay returned invalid channel status response");
       }
 
       if (meta.status === "closed") {
@@ -1043,7 +1042,7 @@ export class ChannelPeer extends EventEmitter {
     }
 
     if (this.state !== "connected" || !this.session) {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+      throw new Error("Channel is closed");
     }
 
     this.hasSentOutbound = true;
@@ -1400,6 +1399,14 @@ export class ChannelPeer extends EventEmitter {
     frameSeq: bigint,
   ): void {
     if (envelope.type === "msg") {
+      if (
+        !isValidMessageId(envelope.id) ||
+        !isValidIsoTimestamp(envelope.sent_at) ||
+        scanSecrets(envelope.id).detected
+      ) {
+        this.finalizeClose("protocol_error: invalid message metadata", true);
+        return;
+      }
       const msgBytes = utf8Encode(envelope.text).length;
       const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (

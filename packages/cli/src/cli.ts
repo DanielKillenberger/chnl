@@ -101,6 +101,16 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
   const flags: Record<string, string | boolean> = {};
   const positional: string[] = [];
 
+  const setGuardFlag = (val: string) => {
+    if (Object.prototype.hasOwnProperty.call(flags, "guard")) {
+      throw new Error("Duplicate --guard flag is not allowed");
+    }
+    if (val.trim() === "") {
+      throw new Error('Invalid --guard value "". Expected "standard" or "strict".');
+    }
+    flags.guard = val;
+  };
+
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
@@ -110,7 +120,13 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        const key = arg.slice(2, eq);
+        const val = arg.slice(eq + 1);
+        if (key === "guard") {
+          setGuardFlag(val);
+        } else {
+          flags[key] = val;
+        }
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
@@ -120,7 +136,11 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
               `Missing value for --${key} (use --${key}=<value> if the value matches a CLI option)`,
             );
           }
-          flags[key] = next;
+          if (key === "guard") {
+            setGuardFlag(next);
+          } else {
+            flags[key] = next;
+          }
           i++;
         } else if (
           next !== undefined &&

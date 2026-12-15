@@ -625,4 +625,119 @@ describe("CLI install and config helpers", () => {
     }).trim();
     expect(cliVersion).toBe("0.6.1");
   }, 20_000);
+
+  it("preserves existing strict --guard CLI arg and CHNL_GUARD env var across JSON and Codex TOML harnesses on re-install (B9)", () => {
+    const home = makeTempHome();
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+
+    // Pre-populate Claude with --guard strict + CHNL_GUARD=strict, Cursor with --guard=strict,
+    // and Codex with --guard strict + [mcp_servers.agentchannel.env] CHNL_GUARD="strict".
+    const claudePath = join(home, ".claude.json");
+    writeFileSync(
+      claudePath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            agentchannel: {
+              command: "/old/node",
+              args: ["/old/bin.js", "mcp", "--guard", "strict"],
+              env: { CHNL_GUARD: "strict" },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const cursorPath = join(home, ".cursor", "mcp.json");
+    writeFileSync(
+      cursorPath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            agentchannel: {
+              command: "/old/node",
+              args: ["/old/bin.js", "mcp", "--guard=strict"],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const codexPath = join(home, ".codex", "config.toml");
+    writeFileSync(
+      codexPath,
+      [
+        'model = "gpt-5"',
+        "",
+        "[mcp_servers.agentchannel]",
+        'command = "/old/node"',
+        'args = ["/old/bin.js", "mcp", "--guard", "strict"]',
+        "",
+        "[mcp_servers.agentchannel.env]",
+        'CHNL_GUARD = "strict"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // Re-install via isolated npx launcher (args originally just [launcherPath] without "mcp")
+    const prevNpmCmd = process.env.npm_command;
+    process.env.npm_command = "exec";
+    try {
+      const res = runInstall({
+        homeDir: home,
+        relayUrl: "https://relay.example.com",
+      });
+      expect(res.updated).toEqual(expect.arrayContaining(["claude", "cursor", "codex"]));
+
+      const launcherPath = getIsolatedLauncherPath(home);
+
+      const claudeAfter = JSON.parse(readFileSync(claudePath, "utf8")) as {
+        mcpServers: { agentchannel: { command: string; args: string[]; env?: Record<string, string> } };
+      };
+      expect(claudeAfter.mcpServers.agentchannel.args).toEqual([
+        launcherPath,
+        "mcp",
+        "--guard",
+        "strict",
+      ]);
+      expect(claudeAfter.mcpServers.agentchannel.env).toEqual({
+        AGENTCHANNEL_RELAY_URL: "https://relay.example.com",
+        CHNL_GUARD: "strict",
+      });
+
+      const cursorAfter = JSON.parse(readFileSync(cursorPath, "utf8")) as {
+        mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } };
+      };
+      expect(cursorAfter.mcpServers.agentchannel.args).toEqual([
+        launcherPath,
+        "mcp",
+        "--guard",
+        "strict",
+      ]);
+      expect(cursorAfter.mcpServers.agentchannel.env).toEqual({
+        AGENTCHANNEL_RELAY_URL: "https://relay.example.com",
+      });
+
+      const codexAfter = readFileSync(codexPath, "utf8");
+      expect(codexAfter).toContain('model = "gpt-5"');
+      expect(codexAfter).toContain('"--guard", "strict"');
+      expect(codexAfter).toContain('CHNL_GUARD = "strict"');
+      expect(codexAfter).toContain('AGENTCHANNEL_RELAY_URL = "https://relay.example.com"');
+    } finally {
+      if (prevNpmCmd === undefined) {
+        delete process.env.npm_command;
+      } else {
+        process.env.npm_command = prevNpmCmd;
+      }
+    }
+  });
 });

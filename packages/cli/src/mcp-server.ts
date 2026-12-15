@@ -1,5 +1,8 @@
 import {
+  DEFAULT_MAX_PEERS,
   isValidChannelId,
+  isValidIsoTimestamp,
+  isValidMessageId,
   MAX_MAX_PEERS,
   MAX_MESSAGE_BYTES,
   MAX_PEER_NAME_CHARS,
@@ -42,7 +45,11 @@ import {
   type GuardEvaluator,
   type GuardMode,
 } from "./guard.js";
-import { INBOUND_PROVENANCE_NOTE, INBOUND_PROVENANCE_SOURCE } from "./hygiene.js";
+import {
+  INBOUND_PROVENANCE_NOTE,
+  INBOUND_PROVENANCE_SOURCE,
+  sanitizeInboundText,
+} from "./hygiene.js";
 import { WatchBusServer, type WatchSnapshotChannel } from "./watch-bus.js";
 import {
   WatchHttpServer,
@@ -108,6 +115,9 @@ interface ChannelGuardState {
   inFlightInboundBytes: number;
   activeElicitInboundCount: number;
   activeElicitInboundBytes: number;
+  activeElicitPeerId: string | null;
+  activeElicitAbort: AbortController | null;
+  readonly departedPeerIds: Set<string>;
   readonly inboundWaiters: Set<() => void>;
   readonly pendingRosterEvents: RoomRosterEvent[];
   ingestChain: Promise<void>;
@@ -152,6 +162,29 @@ function maskIfSecret(text: string): string {
   return scan.detected ? scan.redacted_preview : text;
 }
 
+function formatSafeMcpError(errOrMessage: unknown, maxChars = 200): string {
+  const raw =
+    errOrMessage instanceof Error
+      ? errOrMessage.message
+      : typeof errOrMessage === "string"
+        ? errOrMessage
+        : "Unexpected error";
+  const cleaned = sanitizeInboundText(raw)
+    .text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .trim();
+  const masked = maskIfSecret(cleaned);
+  if (masked.length === 0) {
+    return "Unexpected error";
+  }
+  return masked.length <= maxChars ? masked : `${masked.slice(0, maxChars)}…`;
+}
+
+function describeTransportForApproval(mode: ChannelMode): string {
+  return mode === "p2p"
+    ? "p2p (direct QUIC P2P may expose peer IP addresses; blind relay fallback)"
+    : "relay (IP-private; blind relay only)";
+}
+
 function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { error: string } {
   const target = rawTo.trim();
   if (!target) {
@@ -163,7 +196,7 @@ function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { err
   if (PEER_ID_SYNTAX_RE.test(target)) {
     const byId = peers.find((p) => p.peer_id === target);
     if (!byId) {
-      return { error: `Unknown or disconnected recipient "${target}"` };
+      return { error: "Unknown or disconnected recipient" };
     }
     return byId;
   }
@@ -173,10 +206,10 @@ function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { err
   }
   if (byName.length > 1) {
     return {
-      error: `Multiple peers share the name "${target}" (${byName.map((p) => p.peer_id).join(", ")}). Specify the target peer_id instead.`,
+      error: `Multiple peers share that display name (${byName.map((p) => p.peer_id).join(", ")}). Specify the target peer_id instead.`,
     };
   }
-  return { error: `Unknown or disconnected recipient "${target}"` };
+  return { error: "Unknown or disconnected recipient" };
 }
 
 export class AgentChannelMcpRuntime {
@@ -337,10 +370,14 @@ export class AgentChannelMcpRuntime {
   private buildElicitSignal(
     channelAbort?: AbortController,
     requestSignal?: AbortSignal,
+    itemAbort?: AbortController,
   ): AbortSignal {
     const signals: AbortSignal[] = [this.shutdownAbort.signal];
     if (channelAbort) {
       signals.push(channelAbort.signal);
+    }
+    if (itemAbort) {
+      signals.push(itemAbort.signal);
     }
     if (requestSignal) {
       signals.push(requestSignal);
@@ -351,19 +388,27 @@ export class AgentChannelMcpRuntime {
   private async elicitDecision<T extends string>(params: {
     readonly message: string;
     readonly choices: readonly T[];
-    readonly defaultChoice: T;
     readonly description: string;
     readonly channelAbort?: AbortController;
+    readonly itemAbort?: AbortController;
     readonly requestSignal?: AbortSignal;
   }): Promise<ElicitOutcome<T>> {
     if (!this.supportsFormElicitation()) {
       return { accepted: false, reason: "elicitation_unsupported" };
     }
-    const signal = this.buildElicitSignal(params.channelAbort, params.requestSignal);
+    const signal = this.buildElicitSignal(
+      params.channelAbort,
+      params.requestSignal,
+      params.itemAbort,
+    );
     if (signal.aborted) {
       return {
         accepted: false,
-        reason: params.channelAbort?.signal.aborted ? "channel_closed" : "cancel",
+        reason: params.channelAbort?.signal.aborted
+          ? "channel_closed"
+          : params.itemAbort?.signal.aborted
+            ? "sender_left"
+            : "cancel",
       };
     }
     try {
@@ -379,7 +424,6 @@ export class AgentChannelMcpRuntime {
                 title: "Decision",
                 description: params.description,
                 enum: [...params.choices],
-                default: params.defaultChoice,
               },
             },
             required: ["decision"],
@@ -408,6 +452,9 @@ export class AgentChannelMcpRuntime {
       if (params.channelAbort?.signal.aborted) {
         return { accepted: false, reason: "channel_closed" };
       }
+      if (params.itemAbort?.signal.aborted) {
+        return { accepted: false, reason: "sender_left" };
+      }
       if (
         (err instanceof McpError && err.code === ErrorCode.RequestTimeout) ||
         (err instanceof Error && /timed?\s*out/i.test(err.message))
@@ -425,6 +472,7 @@ export class AgentChannelMcpRuntime {
     readonly channelId: string;
     readonly fieldLabel: string;
     readonly recipient?: string;
+    readonly contextLines?: readonly string[];
     readonly findings: readonly DlpFinding[];
     readonly redactedPreview: string;
     readonly channelAbort?: AbortController;
@@ -438,6 +486,7 @@ export class AgentChannelMcpRuntime {
       `[chnl.dev Shield] Secret detected in outbound ${params.fieldLabel}`,
       `Channel: ${params.channelId}`,
       `Recipient: ${safeRecipient}`,
+      ...(params.contextLines && params.contextLines.length > 0 ? params.contextLines : []),
       "Findings (raw secrets are never shown here):",
       findingLines,
       "",
@@ -450,7 +499,6 @@ export class AgentChannelMcpRuntime {
     return this.elicitDecision({
       message: prompt,
       choices: ["redact_and_send", "cancel", "allow_once"] as const,
-      defaultChoice: "redact_and_send",
       description:
         "redact_and_send sends the redacted text; cancel blocks transmission; allow_once sends the original text once.",
       ...(params.channelAbort ? { channelAbort: params.channelAbort } : {}),
@@ -483,7 +531,6 @@ export class AgentChannelMcpRuntime {
     return this.elicitDecision({
       message: lines.join("\n"),
       choices: ["approve", "cancel"] as const,
-      defaultChoice: "cancel",
       description: "approve transmits this outbound payload; cancel blocks without sending.",
       ...(params.channelAbort ? { channelAbort: params.channelAbort } : {}),
       ...(params.requestSignal ? { requestSignal: params.requestSignal } : {}),
@@ -496,6 +543,7 @@ export class AgentChannelMcpRuntime {
     readonly to?: string;
     readonly message: SanitizedReceivedMessage;
     readonly channelAbort?: AbortController;
+    readonly itemAbort?: AbortController;
     readonly requestSignal?: AbortSignal;
   }): Promise<ElicitOutcome<"approve" | "drop">> {
     const fromLabel = maskIfSecret(params.sender ?? "Peer agent");
@@ -526,9 +574,9 @@ export class AgentChannelMcpRuntime {
     return this.elicitDecision({
       message: lines.join("\n"),
       choices: ["approve", "drop"] as const,
-      defaultChoice: "drop",
       description: "approve delivers this peer message to the agent; drop discards it permanently.",
       ...(params.channelAbort ? { channelAbort: params.channelAbort } : {}),
+      ...(params.itemAbort ? { itemAbort: params.itemAbort } : {}),
       ...(params.requestSignal ? { requestSignal: params.requestSignal } : {}),
     });
   }
@@ -555,6 +603,9 @@ export class AgentChannelMcpRuntime {
       inFlightInboundBytes: 0,
       activeElicitInboundCount: 0,
       activeElicitInboundBytes: 0,
+      activeElicitPeerId: null,
+      activeElicitAbort: null,
+      departedPeerIds: new Set<string>(),
       inboundWaiters: new Set<() => void>(),
       pendingRosterEvents: [],
       ingestChain: Promise.resolve(),
@@ -576,6 +627,10 @@ export class AgentChannelMcpRuntime {
     }
     this.channelGuards.delete(channelId);
     guardState.closeAbort.abort();
+    guardState.activeElicitAbort?.abort();
+    guardState.activeElicitAbort = null;
+    guardState.activeElicitPeerId = null;
+    guardState.departedPeerIds.clear();
     guardState.approvedInbound.length = 0;
     guardState.approvedBytes = 0;
     guardState.pendingInbound.length = 0;
@@ -682,12 +737,15 @@ export class AgentChannelMcpRuntime {
     // message intact for the agent once approved (do not set `redacted: true`).
     const telemetryScan = scanSecrets(msg.text);
     const telemetryText = telemetryScan.detected ? telemetryScan.redacted_preview : msg.text;
+    const safeMsgId =
+      isValidMessageId(msg.id) && !scanSecrets(msg.id).detected ? msg.id : "[redacted-id]";
+    const safeSentAt = isValidIsoTimestamp(msg.sent_at) ? msg.sent_at : new Date().toISOString();
 
     this.watchHttp?.recordMessage(peer.channelId, {
-      id: msg.id,
+      id: safeMsgId,
       direction: "in",
       text: telemetryText,
-      at: msg.sent_at,
+      at: safeSentAt,
       ...(sender ? { sender } : {}),
       ...(to ? { to } : {}),
       ...(msg.sanitized_hidden_chars && msg.sanitized_hidden_chars > 0
@@ -697,11 +755,11 @@ export class AgentChannelMcpRuntime {
     this.watchBus?.broadcast({
       type: "message_in",
       channel_id: peer.channelId,
-      message_id: msg.id,
+      message_id: safeMsgId,
       text: telemetryText,
       ...(sender ? { sender } : {}),
       ...(to ? { to } : {}),
-      at: msg.sent_at,
+      at: safeSentAt,
     });
 
     if (this.server.isConnected()) {
@@ -810,7 +868,11 @@ export class AgentChannelMcpRuntime {
       }
 
       // decision.action === "hold": park in bounded pending queue for MCP elicitation inside channel_recv / channel_join.
-      if (peer.status === "closed" || guardState.closeAbort.signal.aborted) {
+      if (
+        peer.status === "closed" ||
+        guardState.closeAbort.signal.aborted ||
+        (rawMsg.from?.peer_id !== undefined && guardState.departedPeerIds.has(rawMsg.from.peer_id))
+      ) {
         releaseInFlight();
         return;
       }
@@ -868,8 +930,22 @@ export class AgentChannelMcpRuntime {
           }
           const item = guardState.pendingInbound.shift()!;
           guardState.pendingInboundBytes = Math.max(0, guardState.pendingInboundBytes - item.bytes);
+          const senderPeerId = item.message.from?.peer_id ?? null;
+          if (senderPeerId !== null && guardState.departedPeerIds.has(senderPeerId)) {
+            guardState.droppedInboundCount++;
+            this.watchHttp?.recordNotice(peer.channelId, {
+              kind: "blocked",
+              text: "Inbound message discarded (sender left room)",
+            });
+            this.wakeGuardWaiters(guardState);
+            continue;
+          }
+
           guardState.activeElicitInboundCount++;
           guardState.activeElicitInboundBytes += item.bytes;
+          const itemAbort = new AbortController();
+          guardState.activeElicitPeerId = senderPeerId;
+          guardState.activeElicitAbort = itemAbort;
 
           let outcome: ElicitOutcome<"approve" | "drop">;
           try {
@@ -879,6 +955,7 @@ export class AgentChannelMcpRuntime {
               ...(item.to ? { to: item.to } : {}),
               message: item.message,
               channelAbort: guardState.closeAbort,
+              itemAbort,
               ...(requestSignal ? { requestSignal } : {}),
             });
           } finally {
@@ -890,6 +967,10 @@ export class AgentChannelMcpRuntime {
               0,
               guardState.activeElicitInboundBytes - item.bytes,
             );
+            if (guardState.activeElicitAbort === itemAbort) {
+              guardState.activeElicitAbort = null;
+              guardState.activeElicitPeerId = null;
+            }
           }
 
           if (
@@ -902,6 +983,15 @@ export class AgentChannelMcpRuntime {
             guardState.pendingInbound.length = 0;
             guardState.pendingInboundBytes = 0;
             return;
+          }
+          if (senderPeerId !== null && guardState.departedPeerIds.has(senderPeerId)) {
+            guardState.droppedInboundCount++;
+            this.watchHttp?.recordNotice(peer.channelId, {
+              kind: "blocked",
+              text: "Inbound message discarded (sender left room)",
+            });
+            this.wakeGuardWaiters(guardState);
+            continue;
           }
 
           if (outcome.accepted && outcome.decision === "approve") {
@@ -1169,6 +1259,32 @@ export class AgentChannelMcpRuntime {
     peer.on(
       "peer_left",
       (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number; at: string }) => {
+        // Invalidate pending unapproved inbound messages and abort any in-flight strict approval
+        // belonging to the departed sender, while preserving unrelated peers' messages.
+        guardState.departedPeerIds.add(ev.peer_id);
+        if (guardState.pendingInbound.length > 0) {
+          let removedBytes = 0;
+          let removedCount = 0;
+          let writeIdx = 0;
+          for (let i = 0; i < guardState.pendingInbound.length; i++) {
+            const entry = guardState.pendingInbound[i]!;
+            if (entry.message.from?.peer_id === ev.peer_id) {
+              removedBytes += entry.bytes;
+              removedCount++;
+            } else {
+              guardState.pendingInbound[writeIdx++] = entry;
+            }
+          }
+          if (removedCount > 0) {
+            guardState.pendingInbound.length = writeIdx;
+            guardState.pendingInboundBytes = Math.max(0, guardState.pendingInboundBytes - removedBytes);
+            guardState.droppedInboundCount += removedCount;
+          }
+        }
+        if (guardState.activeElicitPeerId === ev.peer_id && guardState.activeElicitAbort) {
+          guardState.activeElicitAbort.abort();
+        }
+
         const safeName = ev.name ? maskIfSecret(ev.name) : undefined;
         this.watchHttp?.recordPeerEvent(
           peer.channelId,
@@ -1348,10 +1464,11 @@ export class AgentChannelMcpRuntime {
             ),
           ttl_minutes: z
             .number()
+            .int()
             .min(1)
             .max(1440)
             .optional()
-            .describe("Channel lifetime in minutes (default 30, max 1440)."),
+            .describe("Channel lifetime in integer minutes (default 30, max 1440)."),
           max_peers: z
             .number()
             .int()
@@ -1454,37 +1571,33 @@ export class AgentChannelMcpRuntime {
 
           const trimmedPurpose = purpose?.trim() || undefined;
           const trimmedName = name?.trim() || undefined;
-
-          // Strict mode: require human elicitation approval for custom purpose and/or name before opening.
-          if (effectiveGuard === "strict" && (trimmedPurpose !== undefined || trimmedName !== undefined)) {
-            const metaLines: string[] = [];
-            if (trimmedPurpose !== undefined) metaLines.push(`Purpose: ${trimmedPurpose}`);
-            if (trimmedName !== undefined) metaLines.push(`Name: ${trimmedName}`);
-            const metaField =
-              trimmedPurpose !== undefined && trimmedName !== undefined
-                ? "purpose,name"
-                : trimmedPurpose !== undefined
-                  ? "purpose"
-                  : "name";
-            const outcome = await this.elicitStrictOutbound({
-              channelId: "(new channel)",
-              fieldLabel: "channel_open metadata",
-              text: metaLines.join("\n"),
-              requestSignal: extra?.signal,
-            });
-            if (!outcome.accepted || outcome.decision !== "approve") {
-              return jsonToolResult({
-                blocked: true,
-                reason: "approval_denied",
-                field: metaField,
-                decision: outcome.accepted ? outcome.decision : outcome.reason,
-              });
-            }
-          }
+          const effectiveMaxPeers = max_peers ?? DEFAULT_MAX_PEERS;
+          const effectiveTtlMinutes = ttl_minutes ?? 30;
+          const openConnectionDetails: string[] = [
+            `Relay origin: ${maskIfSecret(this.relayUrl)}`,
+            `Max peers: ${effectiveMaxPeers}`,
+            `TTL: ${effectiveTtlMinutes} minutes`,
+            `Transport mode: ${describeTransportForApproval(effectiveMode)}`,
+            ...(trimmedPurpose !== undefined ? [`Purpose: ${trimmedPurpose}`] : []),
+            ...(trimmedName !== undefined ? [`Name: ${trimmedName}`] : []),
+          ];
+          const openDeniedField =
+            trimmedPurpose !== undefined && trimmedName !== undefined
+              ? "purpose,name"
+              : trimmedPurpose !== undefined
+                ? "purpose"
+                : trimmedName !== undefined
+                  ? "name"
+                  : initial_message !== undefined
+                    ? "initial_message"
+                    : "connection";
 
           // Evaluate initial_message through the unified outbound guard + elicitation pipeline BEFORE ChannelPeer.open().
+          // In strict mode, ALWAYS collect ONE consolidated human approval covering connection parameters,
+          // optional purpose/name metadata, and optional initial_message (zero duplicate back-to-back prompts).
           let initialMessageToQueue = initial_message;
           let initialMessageRedacted = false;
+          let strictOpenApproved = false;
           if (initial_message !== undefined) {
             const elicitationSupported = this.supportsFormElicitation();
             const initDecision = await this.guardEvaluator.evaluate({
@@ -1523,7 +1636,8 @@ export class AgentChannelMcpRuntime {
               if (initDecision.findings.length > 0) {
                 const outcome = await this.elicitOutboundSecret({
                   channelId: "(new channel)",
-                  fieldLabel: "initial_message",
+                  fieldLabel: effectiveGuard === "strict" ? "channel_open & initial_message" : "initial_message",
+                  ...(effectiveGuard === "strict" ? { contextLines: openConnectionDetails } : {}),
                   findings: initDecision.findings,
                   redactedPreview: safeRedacted,
                   requestSignal: extra?.signal,
@@ -1531,8 +1645,10 @@ export class AgentChannelMcpRuntime {
                 if (outcome.accepted && outcome.decision === "redact_and_send") {
                   initialMessageToQueue = safeRedacted;
                   initialMessageRedacted = true;
+                  strictOpenApproved = true;
                 } else if (outcome.accepted && outcome.decision === "allow_once") {
                   initialMessageToQueue = initDecision.text;
+                  strictOpenApproved = true;
                 } else {
                   return jsonToolResult({
                     blocked: true,
@@ -1544,23 +1660,57 @@ export class AgentChannelMcpRuntime {
                   });
                 }
               } else {
+                const combinedLines = [
+                  ...openConnectionDetails,
+                  "",
+                  "Initial message:",
+                  truncateForPrompt(initDecision.text),
+                ];
                 const outcome = await this.elicitStrictOutbound({
                   channelId: "(new channel)",
-                  fieldLabel: "initial_message",
+                  fieldLabel: "channel_open",
                   recipient: "broadcast",
-                  text: initDecision.text,
+                  text: combinedLines.join("\n"),
                   requestSignal: extra?.signal,
                 });
                 if (!outcome.accepted || outcome.decision !== "approve") {
                   return jsonToolResult({
                     blocked: true,
                     reason: "approval_denied",
-                    field: "initial_message",
+                    field: openDeniedField,
                     decision: outcome.accepted ? outcome.decision : outcome.reason,
                   });
                 }
                 initialMessageToQueue = initDecision.text;
+                strictOpenApproved = true;
               }
+            }
+          }
+
+          if (effectiveGuard === "strict" && !strictOpenApproved) {
+            const lines =
+              initialMessageToQueue !== undefined
+                ? [
+                    ...openConnectionDetails,
+                    "",
+                    "Initial message:",
+                    truncateForPrompt(initialMessageToQueue),
+                  ]
+                : openConnectionDetails;
+            const outcome = await this.elicitStrictOutbound({
+              channelId: "(new channel)",
+              fieldLabel: "channel_open",
+              text: lines.join("\n"),
+              autoRedacted: initialMessageRedacted,
+              requestSignal: extra?.signal,
+            });
+            if (!outcome.accepted || outcome.decision !== "approve") {
+              return jsonToolResult({
+                blocked: true,
+                reason: "approval_denied",
+                field: openDeniedField,
+                decision: outcome.accepted ? outcome.decision : outcome.reason,
+              });
             }
           }
 
@@ -1587,7 +1737,7 @@ export class AgentChannelMcpRuntime {
             return jsonToolResult(
               {
                 error: peer.closeReason
-                  ? `Channel closed during open: ${peer.closeReason}`
+                  ? `Channel closed during open: ${formatSafeMcpError(peer.closeReason)}`
                   : "Channel closed during open",
               },
               true,
@@ -1682,7 +1832,7 @@ export class AgentChannelMcpRuntime {
                   : `Share url with your human so the peer agent(s) can join, ${watchGuidance}. You can queue an opening message right now with channel_send (or pass initial_message next time), then call channel_recv to wait for peers.`,
           });
         } catch (err) {
-          return jsonToolResult({ error: (err as Error).message }, true);
+          return jsonToolResult({ error: formatSafeMcpError(err) }, true);
         }
       },
     );
@@ -1797,41 +1947,43 @@ export class AgentChannelMcpRuntime {
 
           const trimmedName = name?.trim() || undefined;
           const isExternalOrigin = inviteOrigin !== this.relayUrl;
-          if (effectiveGuard === "strict" && (isExternalOrigin || trimmedName !== undefined)) {
-            const metaLines: string[] = [];
-            if (isExternalOrigin) {
-              const rawConfiguredScan = scanSecrets(this.rawRelayUrl);
-              const safeConfiguredRelay = rawConfiguredScan.detected
-                ? rawConfiguredScan.redacted_preview
-                : maskIfSecret(this.relayUrl);
-              const safeInviteOrigin = maskIfSecret(inviteOrigin);
-              metaLines.push(`Relay origin: ${safeInviteOrigin} (configured relay: ${safeConfiguredRelay})`);
-            }
-            if (trimmedName !== undefined) {
-              metaLines.push(`Name: ${trimmedName}`);
-            }
-            const metaField =
+          // In strict mode, ALWAYS require ONE consolidated human approval before connecting
+          // to any relay origin (default or external), showing origin, public channel_id (NEVER #fragment),
+          // transport mode (noting P2P IP exposure), and any custom name.
+          if (effectiveGuard === "strict") {
+            const rawConfiguredScan = scanSecrets(this.rawRelayUrl);
+            const safeConfiguredRelay = rawConfiguredScan.detected
+              ? rawConfiguredScan.redacted_preview
+              : maskIfSecret(this.relayUrl);
+            const safeInviteOrigin = maskIfSecret(inviteOrigin);
+            const joinLines: string[] = [
+              isExternalOrigin
+                ? `Relay origin: ${safeInviteOrigin} (external; configured relay: ${safeConfiguredRelay})`
+                : `Relay origin: ${safeInviteOrigin}`,
+              `Channel ID: ${candidateId}`,
+              "Max peers: negotiated from channel metadata (2..16)",
+              `Transport mode: ${describeTransportForApproval(effectiveMode)}`,
+              ...(trimmedName !== undefined ? [`Name: ${trimmedName}`] : []),
+            ];
+            const joinDeniedField =
               isExternalOrigin && trimmedName !== undefined
                 ? "url,name"
                 : isExternalOrigin
                   ? "url"
-                  : "name";
+                  : trimmedName !== undefined
+                    ? "name"
+                    : "connection";
             const outcome = await this.elicitStrictOutbound({
               channelId: candidateId,
-              fieldLabel:
-                isExternalOrigin && trimmedName !== undefined
-                  ? "channel_join relay origin & name"
-                  : isExternalOrigin
-                    ? "channel_join relay origin"
-                    : "channel_join name",
-              text: metaLines.join("\n"),
+              fieldLabel: "channel_join",
+              text: joinLines.join("\n"),
               requestSignal: extra?.signal,
             });
             if (!outcome.accepted || outcome.decision !== "approve") {
               return jsonToolResult({
                 blocked: true,
                 reason: "approval_denied",
-                field: metaField,
+                field: joinDeniedField,
                 decision: outcome.accepted ? outcome.decision : outcome.reason,
               });
             }
@@ -2015,7 +2167,7 @@ export class AgentChannelMcpRuntime {
             next_action: nextAction,
           });
         } catch (err) {
-          return jsonToolResult({ error: (err as Error).message }, true);
+          return jsonToolResult({ error: formatSafeMcpError(err) }, true);
         } finally {
           if (reservedChannelId !== null) {
             this.pendingChannelIds.delete(reservedChannelId);
@@ -2256,7 +2408,7 @@ export class AgentChannelMcpRuntime {
             ...(publicFindings.length > 0 ? { findings: publicFindings } : {}),
           });
         } catch (err) {
-          return jsonToolResult({ error: (err as Error).message }, true);
+          return jsonToolResult({ error: formatSafeMcpError(err) }, true);
         }
       },
     );

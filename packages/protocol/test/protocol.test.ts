@@ -28,7 +28,9 @@ import {
   InitiatorHandshake,
   isAllZero,
   isValidChannelId,
+  isValidIsoTimestamp,
   isValidMaxPeers,
+  isValidMessageId,
   isValidPeerId,
   LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
@@ -744,6 +746,33 @@ describe("multiplayer pairwise PQ binding, Sender Keys, and room wire codecs", (
         id: "huge",
         text: "x".repeat(MAX_GROUP_ENVELOPE_BYTES),
         sent_at: "2026-12-15T00:01:01.000Z",
+      }),
+    ).toThrow(ProtocolError);
+
+    // B5: Strict validation on message id & canonical ISO-8601 sent_at
+    expect(isValidMessageId("550e8400-e29b-41d4-a716-446655440000")).toBe(true);
+    expect(isValidMessageId(P2P_CAP_ACK_ID)).toBe(true);
+    expect(isValidMessageId("a".repeat(65))).toBe(false);
+    expect(isValidMessageId("bad id with spaces")).toBe(false);
+    expect(isValidIsoTimestamp("2026-12-15T00:01:01.000Z")).toBe(true);
+    expect(isValidIsoTimestamp("2026-12-15T00:01:01+01:00")).toBe(true);
+    expect(isValidIsoTimestamp("not-a-timestamp")).toBe(false);
+    expect(isValidIsoTimestamp("2026-12-15T99:99:99.000Z")).toBe(false);
+
+    expect(() =>
+      sender.encryptBroadcast({
+        type: "msg",
+        id: "a".repeat(65),
+        text: "bad id",
+        sent_at: "2026-12-15T00:01:01.000Z",
+      }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      sender.encryptBroadcast({
+        type: "msg",
+        id: "ok-id",
+        text: "bad ts",
+        sent_at: "sk-proj-fake-timestamp",
       }),
     ).toThrow(ProtocolError);
 

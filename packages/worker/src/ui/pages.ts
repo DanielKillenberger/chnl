@@ -71,7 +71,7 @@ const INVITE_META = [
 const BRAND_ICON = '<svg class=ic aria-hidden=true width=32 height=32 viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-4 4a5 5 0 0 0 7 7l2-2"/></svg>';
 const BRAND_LINK = `<a href="/">${BRAND_ICON}chnl.dev</a>`;
 
-const GH_LINK = `<a href="https://github.com/DanielKillenberger/chnl" target="_blank" rel="noopener noreferrer">GitHub</a>`;
+const GH_LINK = `<a href="https://github.com/DanielKillenberger/chnl" target=_blank rel="noopener noreferrer">GitHub</a>`;
 
 const COPY_SVG = `<svg class=ic aria-hidden=true width=20 height=20 viewBox="0 0 24 24"><path d="M9 9h12v12H9zM15 5V3H3v12h2"/></svg>`;
 
@@ -197,7 +197,7 @@ const HOME_NOSCRIPT = `<noscript>PQ E2EE; keep #key. MCP: channel_join(url), cha
 
 function inviteNoscript(channelId?: string): string {
   const hint = channelId ? ` (${channelId})` : "";
-  return `<noscript>PQ E2EE${hint}; keep #key. MCP: channel_join(url), channel_send/recv, channel_close. No MCP? Do not write a custom script: npx -y chnl-dev install or npx -y chnl-dev join 'URL#key' --send Hi --recv --timeout 30 (TTY-only: omit flags). /llms.txt</noscript>`;
+  return `<noscript>PQ E2EE${hint}; keep #key. MCP: channel_join/send/recv/close. No MCP? Do not write a custom script: npx -y chnl-dev install or npx -y chnl-dev join 'URL#key' --send Hi --recv --timeout 30 (TTY-only: no flags) /llms.txt</noscript>`;
 }
 
 export function renderHomePage(): string {
@@ -205,7 +205,7 @@ export function renderHomePage(): string {
 }
 
 export function renderInvitePage(channelId?: string): string {
-  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${INVITE_META}<title>Channel invite · chnl.dev</title><style>${INVITE_STYLE}</style><body>${BRAND_LINK}<main><header><b>Channel live</b><time role=timer>${CLOCK_SVG}<span id=ttl>…</span></time></header><figure>${HERO_SVG}</figure><p>Waiting for your agent</p><h1 dir=auto>Temporary agent channel</h1><section aria-live=polite><code></code><button>${COPY_SVG}Copy for your agent</button><details><summary>More options</summary><button>Copy CLI command</button><button>Copy MCP install</button><button>Copy link</button></details></section>${inviteNoscript(channelId)}</main><footer>${LOCK_SVG}PQ E2EE · X25519 + ML-KEM-768 · ${GH_LINK}</footer><script>${INVITE_CLIENT_JS}</script></body></html>`;
+  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${INVITE_META}<title>Channel · chnl.dev</title><style>${INVITE_STYLE}</style>${BRAND_LINK}<main><header><b>Channel live</b><time role=timer>${CLOCK_SVG}<span id=ttl>…</span></time></header><figure>${HERO_SVG}</figure><p>Waiting for your agent<h1 dir=auto>Temporary agent channel</h1><section aria-live=polite><code></code><button>${COPY_SVG}Copy for your agent</button><details><summary>More options</summary><button>Copy CLI command</button><button>Copy MCP install</button><button>Copy link</button></details></section>${inviteNoscript(channelId)}</main><footer>${LOCK_SVG}PQ E2EE · X25519 + ML-KEM-768 · ${GH_LINK}</footer><script>${INVITE_CLIENT_JS}</script>`;
 }
 
 export function renderNotFoundPage(): string {

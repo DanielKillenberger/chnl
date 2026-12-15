@@ -14,6 +14,8 @@ import {
   FRAME_DATA,
   FRAME_GROUP_DATA,
   InitiatorHandshake,
+  isValidIsoTimestamp,
+  isValidMessageId,
   LocalSenderKey,
   MAX_GROUP_ENVELOPE_BYTES,
   MAX_GROUP_FRAME_BYTES,
@@ -55,6 +57,7 @@ import {
   type SendResult,
 } from "./client.js";
 import { type ChannelMode, type TransportKind } from "./config.js";
+import { scanSecrets } from "./dlp.js";
 import { sanitizeInboundText } from "./hygiene.js";
 import {
   DEFAULT_P2P_TIMEOUT_MS,
@@ -388,7 +391,7 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
     if (this.state === "closed") {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel closed");
+      throw new Error("Channel is closed");
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -410,7 +413,7 @@ export class GroupRoomPeer extends EventEmitter {
       return;
     }
     if (this.state === "closed") {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel closed");
+      throw new Error("Channel is closed");
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -440,7 +443,7 @@ export class GroupRoomPeer extends EventEmitter {
     if (PEER_ID_SYNTAX_RE.test(trimmed)) {
       const byId = authenticated.find((p) => p.peerId === trimmed);
       if (!byId) {
-        throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
+        throw new Error("Unknown or disconnected recipient");
       }
       return byId;
     }
@@ -451,10 +454,10 @@ export class GroupRoomPeer extends EventEmitter {
     if (byName.length > 1) {
       const ids = byName.map((p) => p.peerId).join(", ");
       throw new Error(
-        `Multiple peers share the name "${trimmed}" (${ids}). Specify the target peer_id instead.`,
+        `Multiple peers share that display name (${ids}). Specify the target peer_id instead.`,
       );
     }
-    throw new Error(`Unknown or disconnected recipient "${trimmed}"`);
+    throw new Error("Unknown or disconnected recipient");
   }
 
   private assertEnvelopeFitsGroupFrame(
@@ -512,7 +515,7 @@ export class GroupRoomPeer extends EventEmitter {
     const redacted = opts.redacted === true;
 
     if (this.state === "closed") {
-      throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+      throw new Error("Channel is closed");
     }
 
     if (opts.to !== undefined) {
@@ -521,7 +524,7 @@ export class GroupRoomPeer extends EventEmitter {
         await this.awaitPeerRecovery(target);
       }
       if (this.status === "closed") {
-        throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+        throw new Error("Channel is closed");
       }
       if (target.stage !== "connected" || !target.session) {
         throw new Error(`No encrypted session with peer ${target.peerId}`);
@@ -598,7 +601,7 @@ export class GroupRoomPeer extends EventEmitter {
     if (recoveringPeers.length > 0) {
       await Promise.all(recoveringPeers.map((p) => this.awaitPeerRecovery(p)));
       if (this.status === "closed") {
-        throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
+        throw new Error("Channel is closed");
       }
     }
 
@@ -1418,6 +1421,13 @@ export class GroupRoomPeer extends EventEmitter {
       if (!entry.authenticated) {
         return;
       }
+      if (
+        !isValidMessageId(envelope.id) ||
+        !isValidIsoTimestamp(envelope.sent_at) ||
+        scanSecrets(envelope.id).detected
+      ) {
+        return;
+      }
       const msgBytes = utf8Encode(envelope.text).length;
       const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
@@ -1578,6 +1588,13 @@ export class GroupRoomPeer extends EventEmitter {
     }
     try {
       const env = entry.remoteSenderKey.decryptBroadcast(payload, fromPeerNum);
+      if (
+        !isValidMessageId(env.id) ||
+        !isValidIsoTimestamp(env.sent_at) ||
+        scanSecrets(env.id).detected
+      ) {
+        return;
+      }
       const msgBytes = utf8Encode(env.text).length;
       const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (

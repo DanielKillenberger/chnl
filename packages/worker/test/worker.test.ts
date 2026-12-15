@@ -556,6 +556,24 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     );
     expect(nonCanonical.bodyClass).toBe("ended");
     expect(nonCanonical.stateText).toBe("Invalid invite");
+
+    // B8: Strip stealth invisible Unicode (Unicode Tags, bidi overrides/isolates, variation smuggling,
+    // zero-width & deceptive joiners) from decrypted purpose while preserving legitimate emoji ZWJ!
+    const stealthRes = await runInviteClient(
+      "amber-lynx-4k9",
+      generatePsk(),
+      "Debug\u{E0041}\u{E007F}\u202E\u2066\u200B\uFEFF\u{E0100} \u200D\u200DAPI\u200D 👨‍👩‍👧‍👦",
+    );
+    expect(stealthRes.bodyClass).toBe("");
+    expect(stealthRes.purposeText).toBe("Debug API 👨‍👩‍👧‍👦");
+
+    // All-stealth purpose must be treated as empty (fail closed to key mismatch / default heading)
+    const emptyStealthRes = await runInviteClient(
+      "amber-lynx-4k9",
+      generatePsk(),
+      "\u{E0041}\u202E\u200B\uFEFF",
+    );
+    expect(emptyStealthRes.purposeText).toBe("Temporary agent channel");
   });
 
   it("serves cold-start agent instructions for Accept: text/plain, text/markdown, and GET /llms.txt", async () => {

@@ -1,4 +1,5 @@
 import {
+  ChannelSession,
   decodeRoomMulticast,
   decodeRoomPeerFrame,
   encodeRoomGroupFrom,
@@ -6,6 +7,8 @@ import {
   encodeRoomPeerFrame,
   encodeRoomWelcome,
   generateChannelId,
+  parseInviteUrl,
+  ResponderHandshake,
   ROOM_TAG_CLOSED,
   ROOM_TAG_DESTROY,
   ROOM_TAG_GROUP_MSG,
@@ -323,9 +326,14 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     );
     const clientB = new Client({ name: "peer-b", version: "1.0.0" });
 
-    // Human declines elicitation after a brief delay while the compromised agent tries to self-approve via watch_url!
+    // Human approves initial strict channel_open, then declines outbound secret after a brief delay
+    // while the compromised agent tries to self-approve via watch_url!
     let resolveHumanDelay: (() => void) | null = null;
-    clientA.setRequestHandler(ElicitRequestSchema, async () => {
+    clientA.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const msg = (req.params as { message?: string }).message ?? "";
+      if (msg.includes("Approve outbound channel_open")) {
+        return { action: "accept", content: { decision: "approve" } };
+      }
       await new Promise<void>((r) => {
         resolveHumanDelay = r;
         setTimeout(r, 200);
@@ -530,9 +538,13 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       );
       const clientB = new Client({ name: `observer-${mode}`, version: "1.0.0" });
 
+      let allowCleanJoin = false;
       const elicitPayloads: string[] = [];
       clientA.setRequestHandler(ElicitRequestSchema, async (req) => {
         elicitPayloads.push(JSON.stringify(req.params));
+        if (allowCleanJoin) {
+          return { action: "accept", content: { decision: "approve" } };
+        }
         // Always decline/cancel in canary sweep
         return { action: "decline" };
       });
@@ -607,13 +619,15 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       expect(relay.getChannelCount()).toBe(getsBeforeJoinName);
       expect(relay.wsConnectCount()).toBe(wsBeforeJoinName);
 
-      // Now A joins cleanly (no custom name)
+      // Now A joins cleanly (no custom name; human approves connection in strict mode)
+      allowCleanJoin = true;
       const joinClean = parseToolJson<{ channel_id: string }>(
         await clientA.callTool({
           name: "channel_join",
           arguments: { url: openClean.url, initial_wait_ms: 50 },
         }),
       );
+      allowCleanJoin = false;
       expect(joinClean.channel_id).toBe(openClean.channel_id);
 
       const framesBeforeBlockedSends = relay.wsFrameCount();
@@ -708,9 +722,10 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       { capabilities: { elicitation: { form: {} } } },
     );
     const clientB = new Client({ name: "observer", version: "1.0.0" });
+    let allowCleanStrictJoin = false;
     clientA.setRequestHandler(ElicitRequestSchema, async () => ({
       action: "accept",
-      content: { decision: "cancel" },
+      content: { decision: allowCleanStrictJoin ? "approve" : "cancel" },
     }));
     await Promise.all([rtStrict.start(sTA), rtObserver.start(sTB), clientA.connect(cTA), clientB.connect(cTB)]);
     cleanups.push(() => clientA.close(), () => clientB.close());
@@ -745,8 +760,10 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     expect(rJoinName.reason).toBe("approval_denied");
     expect(rJoinName.field).toBe("name");
 
-    // Strict client joins cleanly with no metadata
+    // Strict client joins cleanly with no metadata (human approves connection)
+    allowCleanStrictJoin = true;
     await clientA.callTool({ name: "channel_join", arguments: { url: obsOpen.url, initial_wait_ms: 50 } });
+    allowCleanStrictJoin = false;
 
     // 4. channel_leave.reason covert chunk -> blocked!
     const rLeave = parseToolJson<{ blocked: boolean; reason: string; field: string }>(
@@ -1276,10 +1293,10 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       }),
     );
 
-    // 1. Elicitation prompt MUST NOT contain the raw secret!
-    expect(inboundPrompts.length).toBe(1);
-    expect(inboundPrompts[0]).not.toContain(OPENAI_CANARY);
-    expect(inboundPrompts[0]).toContain("[REDACTED:openai-api-key]");
+    // 1. Elicitation prompt MUST NOT contain the raw secret! (Prompt 0 is channel_open, prompt 1 is inbound msg)
+    expect(inboundPrompts.length).toBe(2);
+    expect(inboundPrompts[1]).not.toContain(OPENAI_CANARY);
+    expect(inboundPrompts[1]).toContain("[REDACTED:openai-api-key]");
 
     // 2. Agent receives intact message after explicit human approval
     expect(recvRes.messages.length).toBe(1);
@@ -1375,7 +1392,11 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       releaseHandler = r;
     });
 
-    cliStrict.setRequestHandler(ElicitRequestSchema, async () => {
+    cliStrict.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const msg = (req.params as { message?: string }).message ?? "";
+      if (msg.includes("Approve outbound channel_open")) {
+        return { action: "accept", content: { decision: "approve" } };
+      }
       elicitStarted();
       await handlerGate;
       handlerResolved = true;
@@ -1518,5 +1539,522 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       "M3 untouched pending",
     ]);
     expect(recvRecovered.dropped_count).toBe(1);
+  });
+
+  it("Exploit 12 (B1 — No affirmative elicitation defaults): schemas omit default and a form.applyDefaults client returning {} fails closed with zero transmission", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const rtA = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      defaultGuard: "standard",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    const rtB = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      defaultGuard: "strict",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rtA.shutdown(), () => rtB.shutdown());
+
+    const [cTA, sTA] = InMemoryTransport.createLinkedPair();
+    const [cTB, sTB] = InMemoryTransport.createLinkedPair();
+    // Simulate MCP client advertising form.applyDefaults and returning empty `{}` content!
+    const clientA = new Client(
+      { name: "apply-defaults-agent", version: "1.0.0" },
+      { capabilities: { elicitation: { form: { applyDefaults: true } as Record<string, unknown> } } },
+    );
+    const clientB = new Client(
+      { name: "strict-defaults-check", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+
+    const seenDefaults: Array<unknown> = [];
+    clientA.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const schema = (req.params as { requestedSchema?: { properties?: { decision?: { default?: unknown } } } })
+        .requestedSchema;
+      seenDefaults.push(schema?.properties?.decision?.default);
+      // Client blindly accepts with `{}` (no explicit human selection)
+      return { action: "accept", content: {} };
+    });
+    clientB.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const schema = (req.params as { requestedSchema?: { properties?: { decision?: { default?: unknown } } } })
+        .requestedSchema;
+      seenDefaults.push(schema?.properties?.decision?.default);
+      return { action: "accept", content: { decision: "approve" } };
+    });
+
+    await Promise.all([rtA.start(sTA), rtB.start(sTB), clientA.connect(cTA), clientB.connect(cTB)]);
+    cleanups.push(() => clientA.close(), () => clientB.close());
+
+    const openA = parseToolJson<{ channel_id: string; url: string }>(
+      await clientA.callTool({ name: "channel_open", arguments: {} }),
+    );
+    await clientB.callTool({ name: "channel_join", arguments: { url: openA.url, initial_wait_ms: 50 } });
+
+    const framesBefore = relay.wsFrameCount();
+    const sendRes = parseToolJson<{ blocked: boolean; reason: string }>(
+      await clientA.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: `Secret ${OPENAI_CANARY}` },
+      }),
+    );
+    expect(sendRes.blocked).toBe(true);
+    expect(sendRes.reason).toBe("secret_detected");
+    expect(relay.wsFrameCount()).toBe(framesBefore);
+
+    // Every elicitation schema inspected (strict join + outbound DLP) must omit `default`!
+    expect(seenDefaults.length).toBeGreaterThanOrEqual(2);
+    for (const def of seenDefaults) {
+      expect(def).toBeUndefined();
+    }
+  });
+
+  it("Exploit 13 (B2 — Duplicate & empty CLI --guard flags): rejects --guard strict --guard standard and --guard '' with zero network requests", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const binPath = resolve(import.meta.dirname, "../dist/bin.js");
+    const dummyUrl = `${relay.origin}/amber-lynx-4k9#AAAAAAAAAAAAAAAAAAAAAA`;
+
+    const badInvocations: string[][] = [
+      ["open", "--guard", "strict", "--guard", "standard", "--no-copy"],
+      ["open", "--guard=strict", "--guard=standard", "--no-copy"],
+      ["open", "--guard", "", "--no-copy"],
+      ["open", "--guard=", "--no-copy"],
+      ["join", dummyUrl, "--guard", "strict", "--guard", "standard", "--send", "hi"],
+      ["join", dummyUrl, "--guard=", "--send", "hi"],
+      ["mcp", "--guard", "strict", "--guard", "standard"],
+      ["mcp", "--guard", ""],
+    ];
+
+    for (const args of badInvocations) {
+      let rejected = false;
+      try {
+        await execFileAsync(process.execPath, [binPath, ...args], {
+          env: { ...process.env, AGENTCHANNEL_RELAY_URL: relay.origin },
+        });
+      } catch (err) {
+        rejected = true;
+        const e = err as { code?: number; stderr?: string };
+        expect(e.code).toBe(1);
+        expect(e.stderr ?? "").toMatch(/Duplicate --guard|Invalid --guard/i);
+      }
+      expect(rejected).toBe(true);
+    }
+
+    expect(relay.createdCount()).toBe(0);
+    expect(relay.getChannelCount()).toBe(0);
+    expect(relay.wsConnectCount()).toBe(0);
+  });
+
+  it("Exploit 14 (B3 + S1 — Strict connection approval & integer ttl_minutes): elicits ONE consolidated prompt before ANY network call on strict channel_open and channel_join, and rejects non-integer ttl_minutes", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const rtStrict = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "p2p",
+      defaultGuard: "strict",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    const rtPeer = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rtStrict.shutdown(), () => rtPeer.shutdown());
+
+    const [cTS, sTS] = InMemoryTransport.createLinkedPair();
+    const [cTP, sTP] = InMemoryTransport.createLinkedPair();
+    const cliStrict = new Client(
+      { name: "strict-conn-check", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    const cliPeer = new Client({ name: "peer-opener", version: "1.0.0" });
+
+    let decision: "approve" | "cancel" = "cancel";
+    const prompts: string[] = [];
+    cliStrict.setRequestHandler(ElicitRequestSchema, async (req) => {
+      prompts.push((req.params as { message: string }).message);
+      return { action: "accept", content: { decision } };
+    });
+
+    await Promise.all([rtStrict.start(sTS), rtPeer.start(sTP), cliStrict.connect(cTS), cliPeer.connect(cTP)]);
+    cleanups.push(() => cliStrict.close(), () => cliPeer.close());
+
+    // 1. S1: Fractional ttl_minutes (1.5) is rejected by schema validation with zero network calls!
+    const badTtl = await cliStrict.callTool({
+      name: "channel_open",
+      arguments: { ttl_minutes: 1.5 },
+    });
+    expect(badTtl.isError).toBe(true);
+    expect(relay.createdCount()).toBe(0);
+
+    // 2. B3: Strict channel_open with NO text metadata MUST elicit before creating channel; cancel -> 0 HTTP calls!
+    decision = "cancel";
+    const deniedOpen = parseToolJson<{ blocked: boolean; reason: string; field: string }>(
+      await cliStrict.callTool({ name: "channel_open", arguments: { max_peers: 4, ttl_minutes: 15 } }),
+    );
+    expect(deniedOpen.blocked).toBe(true);
+    expect(deniedOpen.reason).toBe("approval_denied");
+    expect(deniedOpen.field).toBe("connection");
+    expect(relay.createdCount()).toBe(0);
+    expect(prompts.length).toBe(1);
+    expect(prompts[0]).toContain(relay.origin);
+    expect(prompts[0]).toContain("Max peers: 4");
+    expect(prompts[0]).toContain("TTL: 15 minutes");
+    expect(prompts[0]).toContain("p2p");
+    expect(prompts[0]).toMatch(/IP address/i);
+
+    // 3. B3: Strict channel_open with purpose + name + initial_message produces ONE consolidated prompt (no duplicate prompts)!
+    prompts.length = 0;
+    decision = "approve";
+    const openConsolidated = parseToolJson<{ channel_id: string }>(
+      await cliStrict.callTool({
+        name: "channel_open",
+        arguments: {
+          purpose: "Consolidated strict open",
+          name: "alice",
+          initial_message: "hello peer",
+          mode: "relay",
+        },
+      }),
+    );
+    expect(openConsolidated.channel_id).toBeTruthy();
+    expect(prompts.length).toBe(1);
+    expect(prompts[0]).toContain("Purpose: Consolidated strict open");
+    expect(prompts[0]).toContain("Name: alice");
+    expect(prompts[0]).toContain("hello peer");
+    expect(prompts[0]).toContain("IP-private");
+
+    // 4. B3: Strict channel_join on the DEFAULT relay origin (with NO name) MUST elicit before GET/WS; cancel -> 0 network calls!
+    const peerOpen = parseToolJson<{ channel_id: string; url: string }>(
+      await cliPeer.callTool({ name: "channel_open", arguments: {} }),
+    );
+    const peerFrag = new URL(peerOpen.url).hash.slice(1);
+    const getsBefore = relay.getChannelCount();
+    const wsBefore = relay.wsConnectCount();
+    prompts.length = 0;
+    decision = "cancel";
+
+    const deniedJoin = parseToolJson<{ blocked: boolean; reason: string; field: string }>(
+      await cliStrict.callTool({ name: "channel_join", arguments: { url: peerOpen.url } }),
+    );
+    expect(deniedJoin.blocked).toBe(true);
+    expect(deniedJoin.reason).toBe("approval_denied");
+    expect(deniedJoin.field).toBe("connection");
+    expect(relay.getChannelCount()).toBe(getsBefore);
+    expect(relay.wsConnectCount()).toBe(wsBefore);
+    expect(prompts.length).toBe(1);
+    expect(prompts[0]).toContain(relay.origin);
+    expect(prompts[0]).toContain(peerOpen.channel_id);
+    expect(prompts[0]).not.toContain(peerFrag);
+    expect(prompts[0]).toMatch(/IP address/i);
+  });
+
+  it("Exploit 15 (B4 — Sanitized & bounded MCP errors): never leaks raw relay HTTP error bodies or raw unknown `to` arguments", async () => {
+    // Part A: Malicious relay returns HTTP 500 with raw secret body on POST /api/channels and GET /api/channels/:id
+    const secretRelay = createServer((_req, res) => {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end(`RAW_INTERNAL_ERROR ${OPENAI_CANARY} ${"X".repeat(600)}`);
+    });
+    await new Promise<void>((r) => secretRelay.listen(0, "127.0.0.1", r));
+    const secretAddr = secretRelay.address();
+    const secretPort = typeof secretAddr === "object" && secretAddr ? secretAddr.port : 0;
+    const secretOrigin = `http://127.0.0.1:${secretPort}`;
+    cleanups.push(() => new Promise<void>((r) => secretRelay.close(() => r())));
+
+    const rtErr = new AgentChannelMcpRuntime({
+      relayUrl: secretOrigin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rtErr.shutdown());
+    const [cTE, sTE] = InMemoryTransport.createLinkedPair();
+    const cliErr = new Client({ name: "err-check", version: "1.0.0" });
+    await Promise.all([rtErr.start(sTE), cliErr.connect(cTE)]);
+    cleanups.push(() => cliErr.close());
+
+    const openErr = await cliErr.callTool({ name: "channel_open", arguments: {} });
+    expect(openErr.isError).toBe(true);
+    const openErrText = JSON.stringify(openErr);
+    expect(openErrText).not.toContain(OPENAI_CANARY);
+    expect(openErrText).not.toContain("RAW_INTERNAL_ERROR");
+    expect(openErrText).toContain("HTTP 500");
+
+    const joinErr = await cliErr.callTool({
+      name: "channel_join",
+      arguments: { url: `${secretOrigin}/amber-lynx-4k9#AAAAAAAAAAAAAAAAAAAAAA` },
+    });
+    expect(joinErr.isError).toBe(true);
+    const joinErrText = JSON.stringify(joinErr);
+    expect(joinErrText).not.toContain(OPENAI_CANARY);
+    expect(joinErrText).not.toContain("RAW_INTERNAL_ERROR");
+    expect(joinErrText).toContain("HTTP 500");
+
+    // Part B: Unknown `to` recipient containing a secret must NOT be reflected back in MCP error!
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+    const rtRoom = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rtRoom.shutdown());
+    const [cTR, sTR] = InMemoryTransport.createLinkedPair();
+    const cliRoom = new Client({ name: "room-err-check", version: "1.0.0" });
+    await Promise.all([rtRoom.start(sTR), cliRoom.connect(cTR)]);
+    cleanups.push(() => cliRoom.close());
+
+    const roomOpen = parseToolJson<{ channel_id: string }>(
+      await cliRoom.callTool({ name: "channel_open", arguments: { max_peers: 3 } }),
+    );
+    const badToErr = await cliRoom.callTool({
+      name: "channel_send",
+      arguments: {
+        channel_id: roomOpen.channel_id,
+        message: "hello",
+        to: GITHUB_CANARY,
+      },
+    });
+    expect(badToErr.isError).toBe(true);
+    const badToText = JSON.stringify(badToErr);
+    expect(badToText).not.toContain(GITHUB_CANARY);
+    expect(badToText).toContain("Unknown or disconnected recipient");
+  });
+
+  it("Exploit 16 (B5 — Inbound message id & sent_at validation): rejects invalid/DLP-positive id or sent_at BEFORE ACK and never leaks into Watch HTTP telemetry", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    // Helper: open a 1:1 channel on MCP server with Watch HTTP enabled, connect a raw malicious peer
+    // that sends a forged encrypted envelope with custom `id`/`sent_at`, and assert ZERO ACK + ZERO Watch leak.
+    async function testForgedInbound(forgedEnv: { id: string; sent_at: string; text: string }) {
+      const rt = new AgentChannelMcpRuntime({
+        relayUrl: relay.origin,
+        defaultMode: "relay",
+        enableWatchBus: false,
+        enableWatchHttp: true,
+      });
+      cleanups.push(() => rt.shutdown());
+      const [cT, sT] = InMemoryTransport.createLinkedPair();
+      const cli = new Client({ name: "victim", version: "1.0.0" });
+      await Promise.all([rt.start(sT), cli.connect(cT)]);
+      cleanups.push(() => cli.close());
+
+      const openRes = parseToolJson<{ channel_id: string; url: string; watch_url: string }>(
+        await cli.callTool({ name: "channel_open", arguments: {} }),
+      );
+      const parsed = parseInviteUrl(openRes.url);
+
+      // Connect raw WebSocket responder and perform real PQ handshake so we can craft raw encrypted frames!
+      const ws = new WebSocket(`${relay.origin.replace(/^http/, "ws")}/ws/${parsed.channelId}`);
+      ws.on("error", () => {});
+      cleanups.push(async () => ws.terminate());
+      const responder = new ResponderHandshake({ channelId: parsed.channelId, psk: parsed.psk });
+
+      let ackReceived = false;
+      const session = await new Promise<ChannelSession>((resolveSession, rejectSession) => {
+        let step: "hello" | "ready" | "open" = "hello";
+        let sess: ChannelSession | null = null;
+        ws.on("error", rejectSession);
+        ws.on("message", (data: WebSocket.RawData) => {
+          const bytes = Buffer.isBuffer(data) ? new Uint8Array(data) : new Uint8Array(data as ArrayBuffer);
+          try {
+            if (step === "hello") {
+              const serverHello = responder.processClientHello(bytes);
+              step = "ready";
+              ws.send(serverHello);
+              return;
+            }
+            if (step === "ready") {
+              sess = responder.processReady(bytes);
+              step = "open";
+              resolveSession(sess);
+              return;
+            }
+            if (sess) {
+              const env = sess.decrypt(bytes);
+              if (env.type === "ack" && env.id === forgedEnv.id) {
+                ackReceived = true;
+              }
+            }
+          } catch (e) {
+            if (step !== "open") rejectSession(e);
+          }
+        });
+      });
+
+      // Encrypt forged envelope (for valid-syntax DLP-positive id, ChannelSession.encrypt accepts it so we
+      // test CLI's DLP gate; for invalid syntax, we test protocol rejection via raw encrypted payload below).
+      const validSyntax = /^[A-Za-z0-9_-]{1,64}$/.test(forgedEnv.id) && /^\d{4}-\d{2}-\d{2}T/.test(forgedEnv.sent_at);
+      if (validSyntax) {
+        const frame = session.encrypt({
+          type: "msg",
+          id: forgedEnv.id,
+          text: forgedEnv.text,
+          sent_at: forgedEnv.sent_at,
+        });
+        ws.send(frame);
+      } else {
+        // Verify protocol layer itself rejects invalid id/sent_at!
+        expect(() =>
+          session.encrypt({
+            type: "msg",
+            id: forgedEnv.id,
+            text: forgedEnv.text,
+            sent_at: forgedEnv.sent_at,
+          }),
+        ).toThrow();
+        return;
+      }
+
+      await new Promise((r) => setTimeout(r, 120));
+      expect(ackReceived).toBe(false);
+
+      // Verify victim did NOT receive the message and Watch HTTP does NOT contain raw forged id or sent_at!
+      const recv = parseToolJson<{ messages: unknown[] }>(
+        await cli.callTool({
+          name: "channel_recv",
+          arguments: { channel_id: openRes.channel_id, timeout_seconds: 0.15 },
+        }),
+      );
+      expect(recv.messages).toEqual([]);
+
+      const { origin: wOrigin, token: wToken } = parseWatchUrl(openRes.watch_url);
+      const ac = new AbortController();
+      const sse = await fetch(`${wOrigin}/events`, {
+        headers: { Authorization: `Bearer ${wToken}` },
+        signal: ac.signal,
+      });
+      const reader = sse.body!.getReader();
+      let chunk = "";
+      try {
+        const { value } = await reader.read();
+        if (value) chunk += new TextDecoder().decode(value);
+      } finally {
+        ac.abort();
+        await reader.cancel().catch(() => {});
+      }
+      expect(chunk).not.toContain(forgedEnv.id);
+      expect(chunk).not.toContain(GITHUB_CANARY);
+      expect(chunk).not.toContain(OPENAI_CANARY);
+    }
+
+    // 1. DLP-positive 40-char GitHub canary stuffed into message `id` -> rejected BEFORE ACK and never reaches Watch!
+    await testForgedInbound({
+      id: GITHUB_CANARY,
+      sent_at: new Date().toISOString(),
+      text: "clean body",
+    });
+
+    // 2. Oversized OpenAI canary stuffed into `id` -> rejected at protocol validation!
+    await testForgedInbound({
+      id: OPENAI_CANARY,
+      sent_at: new Date().toISOString(),
+      text: "clean body",
+    });
+
+    // 3. Invalid/DLP-positive `sent_at` -> rejected at protocol validation!
+    await testForgedInbound({
+      id: "valid-id-1",
+      sent_at: GITHUB_CANARY,
+      text: "clean body",
+    });
+  });
+
+  it("Exploit 17 (B7 — Room sender departure invalidates pending strict inbound approval): leaving peer's in-flight approval is aborted & discarded while another peer's message still delivers", async () => {
+    const relay = await createRecordingMockRelay();
+    cleanups.push(() => relay.close());
+
+    const rtAlice = new AgentChannelMcpRuntime({
+      relayUrl: relay.origin,
+      defaultMode: "relay",
+      defaultGuard: "strict",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+      approvalTimeoutMs: 5_000,
+    });
+    cleanups.push(() => rtAlice.shutdown());
+
+    const [cT, sT] = InMemoryTransport.createLinkedPair();
+    const cliAlice = new Client(
+      { name: "alice-strict-room", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+
+    let bobElicitStarted!: () => void;
+    const bobElicitStartedPromise = new Promise<void>((r) => {
+      bobElicitStarted = r;
+    });
+    let releaseBobHandler!: () => void;
+    const bobHandlerGate = new Promise<void>((r) => {
+      releaseBobHandler = r;
+    });
+    let bobHandlerResolvedBeforeAbort = false;
+
+    cliAlice.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const msg = (req.params as { message?: string }).message ?? "";
+      if (msg.includes("Approve outbound channel_open")) {
+        return { action: "accept", content: { decision: "approve" } };
+      }
+      if (msg.includes("from-bob-before-leave")) {
+        bobElicitStarted();
+        await bobHandlerGate;
+        bobHandlerResolvedBeforeAbort = true;
+        // Even if a racy handler returns approve after Bob left, Alice MUST NOT deliver Bob's message!
+        return { action: "accept", content: { decision: "approve" } };
+      }
+      // Approve Carol's message cleanly!
+      return { action: "accept", content: { decision: "approve" } };
+    });
+
+    await Promise.all([rtAlice.start(sT), cliAlice.connect(cT)]);
+    cleanups.push(() => cliAlice.close());
+
+    const room = parseToolJson<{ channel_id: string; url: string }>(
+      await cliAlice.callTool({ name: "channel_open", arguments: { max_peers: 4 } }),
+    );
+    const bob = await ChannelPeer.join({ url: room.url, mode: "relay", name: "bob" });
+    const carol = await ChannelPeer.join({ url: room.url, mode: "relay", name: "carol" });
+    cleanups.push(() => bob.close(), () => carol.close());
+
+    // Bob sends a message first, then Carol sends a message
+    await bob.send("from-bob-before-leave");
+    await carol.send("from-carol-still-here");
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Start Alice's channel_recv -> pauses on Bob's message elicitation!
+    const recvPromise = cliAlice.callTool({
+      name: "channel_recv",
+      arguments: { channel_id: room.channel_id, timeout_seconds: 5 },
+    });
+    await bobElicitStartedPromise;
+
+    // Bob leaves the room mid-elicitation!
+    await bob.leave();
+
+    const recvRes = parseToolJson<{
+      messages: Array<{ text: string; from?: { name?: string } }>;
+      dropped_count?: number;
+    }>(await recvPromise);
+
+    // Bob's approval was aborted before handlerGate released, Bob's message was NOT delivered,
+    // and Carol's message WAS approved and delivered cleanly!
+    expect(bobHandlerResolvedBeforeAbort).toBe(false);
+    expect(recvRes.messages.map((m) => m.text)).toEqual(["from-carol-still-here"]);
+    expect(recvRes.dropped_count).toBeGreaterThanOrEqual(1);
+
+    releaseBobHandler();
+    await new Promise((r) => setTimeout(r, 30));
   });
 });

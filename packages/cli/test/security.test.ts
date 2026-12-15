@@ -837,7 +837,7 @@ describe("v0.2.1 security hardening controls", () => {
     await new Promise((r) => setTimeout(r, 250));
     expect(runtime.getActiveChannelCount()).toBe(0);
 
-    // 3. Multiline relay HTTP error preserves literal newline in structured MCP JSON error (not terminal-escaped)
+    // 3. Raw relay HTTP error body must NOT be echoed verbatim into MCP JSON errors (B4 hardening)
     const multilineErrRelay = await createMockRelay({
       customHandler(_req, res) {
         res.writeHead(500, { "content-type": "text/plain" });
@@ -859,6 +859,9 @@ describe("v0.2.1 security hardening controls", () => {
     ]);
     const errRes = await errClient.callTool({ name: "channel_open", arguments: {} });
     expect(errRes.isError).toBe(true);
-    expect(parseToolJson<{ error: string }>(errRes).error).toContain("line1\nline2");
+    const errMsg = parseToolJson<{ error: string }>(errRes).error;
+    expect(errMsg).toContain("HTTP 500");
+    expect(errMsg).not.toContain("line1");
+    expect(errMsg).not.toContain("line2");
   });
 });

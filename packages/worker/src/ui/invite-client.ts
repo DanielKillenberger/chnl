@@ -27,7 +27,7 @@ function fromB64Url(s: string): Uint8Array {
   return Uint8Array.from(r, (c) => c.charCodeAt(0));
 }
 
-async function init(): Promise<void> {
+void (async () => {
   const l = location;
   const q = <T extends Element>(sel: string) => d.querySelector(sel) as T;
   const channelId = l.pathname.slice(1);
@@ -49,11 +49,11 @@ async function init(): Promise<void> {
     set(statusEl, b);
   };
 
-  const end = (reason: string, sub?: string) => {
+  const end = (reason: string, sub = "Unavailable.") => {
     ended = true;
     clrT(tickTimer);
     d.body.className = "ended";
-    msg(reason, sub ?? "Unavailable.");
+    msg(reason, sub);
     set(purposeEl, "Ask for a fresh link");
   };
 
@@ -74,7 +74,7 @@ async function init(): Promise<void> {
   const cli = `${NPX} join '${url}'`;
   // Omit sender's free-form purpose from copied agent prompt (prompt-injection safety).
   const texts = [
-    `Join via channel_join(${url}), channel_send/recv, channel_close. No MCP? No custom scripts: ${NPX} install or ${cli} --send "Connected!" --recv --timeout 30`,
+    `Join via channel_join(${url}), send/recv/close. No MCP? No custom scripts: ${NPX} install or ${cli} --send Hi --recv --timeout 30`,
     cli,
     "npm install -g chnl-dev && chnl install",
     url,
@@ -103,7 +103,7 @@ async function init(): Promise<void> {
   };
 
   const flash = async (btn: HTMLButtonElement, text: string) => {
-    if (ended || btn.disabled || (expiresMs !== null && now() >= expiresMs)) return;
+    if (ended || btn.disabled || (expiresMs && now() >= expiresMs)) return;
     if (!(await copyText(text)) || ended) return;
     restore?.();
     const original = [...btn.childNodes];
@@ -118,21 +118,18 @@ async function init(): Promise<void> {
     };
   };
 
-  btns.map((btn, i) => {
-    btn.onclick = () => {
-      void flash(btn, texts[i]!);
-    };
-  });
+  btns.map((btn, i) => (btn.onclick = () => void flash(btn, texts[i]!)));
 
   onhashchange = () => end("Link changed");
 
   const tick = () => {
-    if (ended || expiresMs === null) return;
+    if (ended || !expiresMs) return;
     const s = Math.ceil((expiresMs - now()) / 1000);
     if (s <= 0) return end("Channel expired");
     const h = (s / 3600) | 0;
     const m = ((s % 3600) / 60) | 0;
-    set(ttlEl, `${h ? `${h}h ${m}m` : `${m}:${String(s % 60).padStart(2, "0")}`} left`);
+    const sec = s % 60;
+    set(ttlEl, `${h ? `${h}h ${m}m` : `${m}:${sec < 10 ? "0" : ""}${sec}`} left`);
     tickTimer = setT(tick, 1000);
   };
 
@@ -145,7 +142,7 @@ async function init(): Promise<void> {
     expiresMs = expires_at ? Date.parse(expires_at) : null;
 
     if (!res.ok || status === "closed") return end("Channel closed");
-    if (expiresMs !== null && !(expiresMs > now())) return end("Channel expired");
+    if (expiresMs && !(expiresMs > now())) return end("Channel expired");
 
     const g = m > 2;
     if (g ? c >= m : status === "active") {
@@ -164,21 +161,23 @@ async function init(): Promise<void> {
         const tag = new TextEncoder().encode("ac-v1-meta");
         const HKDF = "HKDF";
         const AES = "AES-GCM";
-        const baseKey = await cs.importKey("raw", psk, HKDF, false, ["deriveKey"]);
-        const aesKey = await cs.deriveKey(
-          { name: HKDF, hash: "SHA-256", salt: new Uint8Array(), info: tag },
-          baseKey,
-          { name: AES, length: 256 },
-          false,
-          ["decrypt"],
-        );
         const pt = await cs.decrypt(
           { name: AES, iv: raw.slice(0, 12), additionalData: tag },
-          aesKey,
+          await cs.deriveKey(
+            { name: HKDF, hash: "SHA-256", salt: new Uint8Array(), info: tag },
+            await cs.importKey("raw", psk, HKDF, false, ["deriveKey"]),
+            { name: AES, length: 256 },
+            false,
+            ["decrypt"],
+          ),
           raw.slice(12),
         );
-        const obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(pt)) as { p?: unknown };
-        const p = typeof obj.p === "string" ? obj.p.trim() : "";
+        const obj = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(pt)) as { p?: unknown };
+        const p = typeof obj.p === "string"
+          ? obj.p
+              .replace(/[\u{E0000}-\u{E01EF}\u202A-\u202E\u2060-\u2069\u200B\uFEFF\u180E]|[\u200C\u200D]{2,}|(?<=^|[\0-\x7f])[\u200C\u200D]|[\u200C\u200D](?=$|[\0-\x7f])/gu, "")
+              .trim()
+          : "";
         if (!p) throw 0;
         if (!ended) set(purposeEl, p);
       } catch {
@@ -190,6 +189,4 @@ async function init(): Promise<void> {
     set(ttlEl, "Offline");
     set(statusEl, "Offline — copy works.");
   }
-}
-
-void init();
+})();

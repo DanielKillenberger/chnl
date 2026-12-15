@@ -20,7 +20,13 @@ import {
   parsePeerId,
 } from "./room-wire.js";
 import { formatSas, type SasFingerprint } from "./sas.js";
-import { MAX_MESSAGE_BYTES, MAX_SEQ, P2P_ALPN_PREFIX } from "./session.js";
+import {
+  isValidIsoTimestamp,
+  isValidMessageId,
+  MAX_MESSAGE_BYTES,
+  MAX_SEQ,
+  P2P_ALPN_PREFIX,
+} from "./session.js";
 import { isValidChannelId, isValidPskBytes } from "./url.js";
 
 export const FRAME_GROUP_DATA = 0x20;
@@ -100,13 +106,9 @@ function validateGroupMsgEnvelope(raw: unknown): GroupMsgEnvelope {
   const obj = raw as Record<string, unknown>;
   if (
     obj.type !== "msg" ||
-    typeof obj.id !== "string" ||
-    obj.id.length === 0 ||
-    obj.id.length > 128 ||
+    !isValidMessageId(obj.id) ||
     typeof obj.text !== "string" ||
-    typeof obj.sent_at !== "string" ||
-    obj.sent_at.length === 0 ||
-    obj.sent_at.length > 64
+    !isValidIsoTimestamp(obj.sent_at)
   ) {
     throw new ProtocolError("INVALID_ENVELOPE", "Invalid group msg envelope fields");
   }

@@ -4,10 +4,10 @@
 
 - `pnpm typecheck` — passed across `@agentchannel/protocol`, `@agentchannel/worker`, and `chnl-dev`.
 - `pnpm build` — passed (protocol, worker dry-run `191.56 KiB` / `92.19 KiB` gzip, CLI bundle).
-- `pnpm test` — **99/99 passed**:
-  - `@agentchannel/protocol`: 20/20 passed
-  - `@agentchannel/worker`: 17/17 passed (including `/llms.txt` `< 2 KiB` and `/security` `< 16 KiB` budgets)
-  - `chnl-dev` (`packages/cli`): 62/62 passed across 8 test files, including `guard-dlp.test.ts` (10 tests) and `guard-adversarial.test.ts` (11 exploit-regression suites covering `watch_url` self-approval/downgrade, strict guard floor enforcement, 7-field canary sweep with zero-egress HTTP/WS instrumentation, strict covert-channel sweep, inbound metadata hygiene, elicitation fail-closed edge cases, invite URL/origin secret & external-relay gating, mid-token stealth-Unicode DLP offsets, strict inbound secret masking, immediate remote-close elicitation abort, and non-destructive MCP request cancellation).
+- `pnpm test` — **106/106 passed**:
+  - `@agentchannel/protocol`: 20/20 passed (including `id` & canonical ISO-8601 `sent_at` validation)
+  - `@agentchannel/worker`: 17/17 passed (including `< 10 KB` invite page with stealth-Unicode `purpose` hygiene, `/llms.txt` `< 2 KiB`, and `/security` `< 16 KiB` budgets)
+  - `chnl-dev` (`packages/cli`): 69/69 passed across 8 test files, including `install.test.ts` (10 tests, preserving strict guard config on re-install), `guard-dlp.test.ts` (10 tests), and `guard-adversarial.test.ts` (17 exploit-regression suites covering `watch_url` self-approval/downgrade, strict guard floor enforcement, 7-field canary sweep with zero-egress HTTP/WS instrumentation, strict covert-channel sweep, inbound metadata hygiene, elicitation fail-closed edge cases, invite URL/origin secret & external-relay gating, mid-token stealth-Unicode DLP offsets, strict inbound secret masking, immediate remote-close elicitation abort, non-destructive MCP request cancellation, omission of affirmative elicitation defaults / `form.applyDefaults` fail-closed, duplicate/empty `--guard` flag rejection, consolidated strict connection approval & integer `ttl_minutes`, sanitized/bounded MCP errors, inbound `id`/`sent_at` pre-ACK validation, and room sender-departure approval invalidation).
 
 ## Live Browser & Visual QA
 

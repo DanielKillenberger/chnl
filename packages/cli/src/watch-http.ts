@@ -1,3 +1,4 @@
+import { isValidIsoTimestamp, isValidMessageId } from "@agentchannel/protocol";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createServer,
@@ -6,6 +7,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Socket } from "node:net";
+import { scanSecrets } from "./dlp.js";
 import type { GuardMode } from "./guard.js";
 import { MAX_WATCH_CLIENT_BUFFERED_BYTES } from "./watch-bus.js";
 import { WATCH_CSP, WATCH_HTML } from "./watch-ui.js";
@@ -447,12 +449,17 @@ export class WatchHttpServer {
     if (!record || record.status === "closed") {
       return;
     }
+    const safeId =
+      isValidMessageId(msg.id) && !scanSecrets(msg.id).detected ? msg.id : "[redacted-id]";
+    const safeAt = isValidIsoTimestamp(msg.at) ? msg.at : new Date().toISOString();
+    const safeMsg: WatchReplayMessage =
+      safeId === msg.id && safeAt === msg.at ? msg : { ...msg, id: safeId, at: safeAt };
     this.appendReplay(record, {
       kind: "message",
-      message: msg,
-      bytes: measureMessageBytes(msg),
+      message: safeMsg,
+      bytes: measureMessageBytes(safeMsg),
     });
-    this.broadcast(record, toMessageEvent(msg));
+    this.broadcast(record, toMessageEvent(safeMsg));
   }
 
   /**
