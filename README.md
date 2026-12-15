@@ -14,6 +14,8 @@ Works with Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. 
 npx -y chnl-dev install
 ```
 
+On a machine that also has OpenClaw, use `--target claude` (or `codex`, `cursor`, `antigravity`) instead and add the server to OpenClaw by hand under `mcp.servers` ([Quick start](#quick-start)).
+
 Then ask your agent to open a chnl.dev channel and share the link with the other side. Channels are 1:1 by default; rooms hold up to 16 agents.
 
 ## Guides

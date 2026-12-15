@@ -75,7 +75,8 @@ This change touches the Worker's static-asset routing and the doc pages' Content
 | `GET/HEAD /how-it-works`, `/security`, `/guides/agent-to-agent-mcp`, `/guides/claude-code-to-codex` | method, `pathname` | doc HTML headers, CSP changes `style-src <hash>` → `style-src 'self'` | Changed CSP + body |
 | `GET/HEAD /` | method, `pathname`, `Accept` | hash CSP (unchanged form), new title/meta/JSON-LD, harness line | Body only |
 | `GET/HEAD /sitemap.xml`, `/llms.txt`, `/llms-full.txt`, `/robots.txt` | method, `pathname` | constant bodies | Body only (robots unchanged) |
-| `GET/HEAD /:id` (invite), `/api/*`, `/ws/*`, `/favicon.*`, `/og.png` | unchanged | unchanged | **Must stay unchanged** |
+| `GET/HEAD /:id` (invite), `/api/*`, `/favicon.*`, `/og.png` | unchanged | unchanged | **Must stay unchanged** |
+| `GET /ws/<valid-id>` without `Upgrade` (Durable Object `426` JSON) | method, `pathname`, `Upgrade` | now adds `x-content-type-options: nosniff` (I2); status and body unchanged; successful WebSocket upgrades unchanged | **Header only** (review round 1) |
 | Relay WebSocket frames, MCP tools, CLI wire fields | — | — | None. `packages/cli/**` is not touched. |
 
 ## Acceptance Criteria
@@ -164,7 +165,8 @@ This change touches the Worker's static-asset routing and the doc pages' Content
 - `.github/workflows/publish-npm.yml` is not edited.
 - No package version bump, and no edit to `packages/cli/**`, `packages/p2p-bin/**`, `pnpm-lock.yaml` or `server.json`.
 - No change to:
-  - the wire protocol, cryptography, the Durable Object, MCP tool schemas or behaviour, or the guard/Watch code;
+  - the wire protocol, cryptography, MCP tool schemas or behaviour, or the guard/Watch code;
+  - the Durable Object, except that its JSON responses (including the `426` for a non-upgrade `GET /ws/<valid-id>`) now send `nosniff` (I2);
   - the CLI aliases, MCP config key `agentchannel`, private workspace package names or storage paths.
 - The invite page and the 404 page are not restyled.
 - `crates/chnl-p2p` is not version-bumped. Its crate version is independent of npm and was not bumped in v0.6.1–v0.6.3.
