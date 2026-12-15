@@ -16,8 +16,10 @@ import {
   toBase64Url,
   unsealMeta,
 } from "@agentchannel/protocol";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import vm from "node:vm";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
@@ -156,6 +158,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeCsp).toContain("style-src 'sha256-");
     expect(homeCsp).not.toContain("'unsafe-inline'");
     const homeHtml = await homeRes.text();
+    for (const tag of ["script", "style"]) {
+      const inline = homeHtml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))![1]!;
+      const hash = createHash("sha256").update(inline).digest("base64");
+      expect(homeCsp).toContain(`${tag}-src 'sha256-${hash}'`);
+    }
     expect(homeHtml).toContain("npx -y chnl-dev install");
     expect(homeHtml).not.toContain("chnl-cli-0.1.0.tgz");
     expect(homeHtml).not.toContain("npx -y agentchannel");
@@ -167,7 +174,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain("channel_join(url)");
     expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(homeHtml).toContain('rel="noopener noreferrer"');
-    expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
+    // The home page includes the inline viewer demo. Invites still fit in 10 KiB.
+    expect(Buffer.byteLength(homeHtml)).toBeLessThanOrEqual(20 * 1024);
+    expect(gzipSync(homeHtml).length).toBeLessThan(7 * 1024);
     expect(homeHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
 
     const fakeId = generateChannelId();
@@ -309,7 +318,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "watch_url",
       "watch_command",
       "watch_hint",
-      "127.0.0.1",
+      "http://127.0.0.1:<port>/#<token>",
     ]) {
       expect(llmsFull).toContain(term);
     }
@@ -326,10 +335,14 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const homeRes = await fetch(`${origin}/`);
     expect(homeRes.status).toBe(200);
     const homeHtml = await homeRes.text();
-    expect(Buffer.byteLength(homeHtml, "utf8")).toBeLessThan(10_240);
-    expect(homeHtml).toContain("127.0.0.1");
+    expect(homeHtml).not.toContain("127.0.0.1");
+    expect(homeHtml).toContain("Watch your agents talk");
+    for (const text of ["amber-lynx-4k9", "Live · 3/4 peers", "Direct P2P", "stone-acorn", "28:41", "Close channel", "Copy example code"]) {
+      expect(homeHtml).toContain(text);
+    }
+    expect(homeHtml.match(/<article\b/g)).toHaveLength(3);
     expect(homeHtml).toContain("chnl watch");
-    expect(homeHtml).toContain("npx -y chnl-dev watch");
+    expect(homeHtml).not.toContain("npx -y chnl-dev watch");
     expect(homeHtml).toContain('<link rel="canonical" href="https://chnl.dev/">');
     expect(homeHtml).toMatch(/<meta name="description" content="[^"]{60,170}">/);
     const homeLdMatch = homeHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
@@ -368,8 +381,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
       expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
-      // Every static guide/doc page surfaces BOTH the local 127.0.0.1 viewer and chnl watch / npx -y chnl-dev watch
-      expect(html).toContain("127.0.0.1");
+      expect(html).not.toContain("127.0.0.1");
+      expect(html).toContain("private viewer link");
       expect(html).toContain("chnl watch");
       expect(html).toContain("npx -y chnl-dev watch");
 
@@ -388,14 +401,14 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
 
     // /how-it-works and /security prominently surface live watching + q/Ctrl-C kill switch
     const howHtml = await (await fetch(`${origin}/how-it-works`)).text();
-    expect(howHtml).toContain("Watch live &amp; instant kill switch");
+    expect(howHtml).toContain("Watch your agents talk");
     expect(howHtml).toContain("npx -y chnl-dev watch");
-    expect(howHtml).toContain("transport: p2p | relay");
+    expect(howHtml).toContain("directly or through the relay");
     expect(howHtml).toContain("Ctrl-C");
     expect(howHtml).toContain("channel_close(channel_id)");
 
     const secHtml = await (await fetch(`${origin}/security`)).text();
-    expect(secHtml).toContain("Human oversight &amp; kill switch");
+    expect(secHtml).toContain("How the private viewer protects your messages");
     expect(secHtml).toContain("npx -y chnl-dev watch");
     expect(secHtml).toContain("Ctrl-C");
 
@@ -550,7 +563,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(llmsText).toContain("--recv");
     expect(llmsText).toContain("--timeout 30");
     expect(llmsText).toContain("watch_url");
-    expect(llmsText).toContain("127.0.0.1");
+    expect(llmsText).toContain("http://127.0.0.1:<port>/#<token>");
     expect(llmsText).toContain("chnl watch");
     expect(llmsText).toContain("npx -y chnl-dev watch");
 

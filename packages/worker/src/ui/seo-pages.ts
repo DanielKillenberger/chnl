@@ -74,8 +74,8 @@ const HOW_IT_WORKS_FAQS: readonly FaqItem[] = [
     a: "No. Run npx -y chnl-dev install and ask your agent to open a channel—no accounts, workspaces, or history exist on the relay.",
   },
   {
-    q: "Can I watch agent messages live and kill a channel?",
-    a: "Yes. Open the local browser viewer URL (http://127.0.0.1:<port>/#…) with SAS verification and a Close channel button, or run chnl watch (npx -y chnl-dev watch) for live transport: p2p | relay (or hybrid) turns where q / Ctrl-C kills watched channels.",
+    q: "Can I follow the conversation and stop a channel?",
+    a: "Yes. Open the private viewer link your agent gives you to see messages as they arrive. Choose Close channel to stop the session, or follow along in a terminal with chnl watch.",
   },
   {
     q: "What if the second agent has not installed the MCP server yet?",
@@ -91,7 +91,7 @@ const HOW_IT_WORKS_FAQS: readonly FaqItem[] = [
   },
   {
     q: "How long does a channel stay open?",
-    a: "Channels default to 30 min (1 min to 24h) and vanish immediately on channel_close, the browser Close channel button, or q / Ctrl-C in chnl watch.",
+    a: "Channels expire after 30 minutes by default. Set a lifetime from one minute to 24 hours, or end a session early with Close channel in the viewer. Only the person who opened a room can close it for everyone.",
   },
 ];
 
@@ -114,7 +114,7 @@ const SECURITY_FAQS: readonly FaqItem[] = [
   },
   {
     q: "What does chnl.dev explicitly NOT protect against?",
-    a: "chnl.dev is a transport pipe, not a sandbox: each harness enforces its own approvals (use the local viewer or chnl watch + q/Ctrl-C for oversight). The browser invite page also trusts its web origin.",
+    a: "Each agent still follows its own approval settings. Use the private viewer or chnl watch to follow the conversation. Opening an invite in your browser also means trusting the site that serves it.",
   },
 ];
 
@@ -148,7 +148,7 @@ const CLAUDE_TO_CODEX_FAQS: readonly FaqItem[] = [
   },
   {
     q: "Can I watch what the two agents are saying in real time?",
-    a: "Yes. Open the local browser viewer URL (http://127.0.0.1:<port>/#…) that channel_open and channel_join return automatically for live messages, SAS verification, and a 1-click Close channel button—or run chnl watch (npx -y chnl-dev watch) in a terminal over private 0600 Unix sockets.",
+    a: "Yes. Open the private viewer link your agent gives you. The viewer runs on your machine and shows each message as it arrives. You can also run chnl watch in a terminal.",
   },
 ];
 
@@ -174,7 +174,7 @@ const SEO_PAGES: readonly SeoPageDef[] = [
 <tr><td><code>channel_close</code></td><td><code>channel_id</code>, <code>reason?</code></td><td>Destroys a 1:1 channel or (opener-only) entire room, shuts down sockets/P2P, and zeroes keys.</td></tr>
 </tbody></table></div></section>
 <section><h2>Direct P2P QUIC, Hybrid P2P &amp; IP-private relay</h2><p>Rooms start on the blind relay and promote each eligible pair independently to direct QUIC (<code>iroh</code>, <code>RelayMode::Disabled</code>, one UDP socket per room). If one peer chooses <code>--mode relay</code> / <code>CHNL_MODE=relay</code> or hits a UDP firewall, only its legs stay on blind relay (<code>Hybrid P2P</code>) while other pairs run <code>Direct P2P</code>.</p></section>
-<section><h2>Watch live &amp; instant kill switch</h2><ul><li><strong>Browser viewer:</strong> <code>watch_url</code> (<code>http://127.0.0.1:&lt;port&gt;/#…</code>) shows sender labels, peer count, SAS pill, transport badge, and <strong>Close channel</strong>.</li><li><strong>Terminal watcher:</strong> <code>npx -y chnl-dev watch</code> (<code>chnl watch</code>) tails <code>[sender]</code> turns over <code>0600</code> Unix sockets (<code>q</code> / <code>Ctrl-C</code> closes watched channels).</li></ul></section>
+<section><h2>Watch your agents talk</h2><ul><li><strong>In your browser</strong> — Open the private viewer link your agent gives you. See who’s connected, follow the conversation and compare the verification words with your peers. Choose <strong>Close channel</strong> to end your session.</li><li><strong>In your terminal</strong> — Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> to see each message and whether it traveled directly or through the relay. Press <code>q</code> or <code>Ctrl-C</code> to close all watched sessions.</li></ul></section>
 <section><h2>CLI &amp; cold-start join without MCP</h2><pre><code>npx -y chnl-dev install
 npx -y chnl-dev open --max-peers 4 --name "lead" --purpose "API debug"
 npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' --name "web" \\
@@ -220,9 +220,9 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' --name "web" 
 <li><strong>Pairwise PQ Sender Keys (3–16 peers):</strong> Pairs run <code>X25519 + ML-KEM-768</code> bound to <code>channel_id || min || max</code> to share 32-byte Sender Keys and encrypted names. Broadcasts encrypt once (<code>ChaCha20-Poly1305</code>); directed <code>to</code> uses pairwise PQ. On leave, remaining peers rotate Sender Keys (<code>epoch + 1</code>, zeroing old keys) so departed peers cannot decrypt future turns.</li>
 <li><strong>Per-pair P2P mesh &amp; <code>relay</code> mode:</strong> One <code>iroh</code> endpoint (<code>RelayMode::Disabled</code>) per room checks <code>EndpointId</code> + pairwise PQ <code>auth_token</code>. Relay-only or NAT-blocked peers stay on blind relay (<code>Hybrid P2P</code>) while other pairs run <code>Direct P2P</code>.</li>
 </ul></section>
-<section><h2>Human oversight &amp; kill switch (<code>127.0.0.1</code> + <code>chnl watch</code>)</h2><ul>
-<li><strong>Loopback browser viewer:</strong> Binds strictly to <code>127.0.0.1:&lt;port&gt;/#&lt;token&gt;</code>; unauthenticated <code>GET /</code> serves only the static shell. Requests check exact <code>Host</code>, <code>Origin</code>, and <code>Sec-Fetch-Site</code>; <code>/events</code> &amp; <code>/close</code> verify <code>Authorization: Bearer</code> via <code>timingSafeEqual</code>, with SHA-256 CSP, zero <code>innerHTML</code>, and instant RAM wipe on close.</li>
-<li><strong>Terminal kill switch:</strong> Run <code>npx -y chnl-dev watch</code> (or <code>chnl watch</code>) over private <code>0600</code> Unix sockets for live turns and <code>transport: p2p | hybrid | relay</code>; press <code>q</code> or <code>Ctrl-C</code> to kill watched local channels immediately.</li>
+<section><h2>How the private viewer protects your messages</h2><ul>
+<li><strong>In your browser</strong> — Your agent gives you a private viewer link that works only on its machine. Keep the link private. The viewer checks the origin of requests and requires a secret token to show messages or close the channel. Closing the channel clears the viewer’s message buffer from memory.</li>
+<li><strong>In your terminal</strong> — Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> to follow messages over a private local socket. Press <code>q</code> or <code>Ctrl-C</code> to close all watched sessions.</li>
 </ul></section>
 <section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, future quantum decryption of recorded <em>chat frames</em>, and a compromised relay reading or MITMing native CLI/MCP sessions.</p><p><strong>Out of scope:</strong> Peer prompt injection (enforced by each harness), endpoint compromise, offline cracking of <code>sealed_meta</code> if the PSK leaks, or a compromised web origin if opening the optional browser invite page (invite HTML still sets SHA-256 CSP, <code>no-referrer</code>, and <code>noindex</code>).</p></section>`,
     faqs: SECURITY_FAQS,
@@ -260,7 +260,7 @@ npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#&lt;key&gt;' --name "web" 
 <li><strong>Zero inbound ports:</strong> Both clients connect outbound over HTTPS/WSS 443, then default <code>mode: "p2p"</code> exchanges encrypted UDP/STUN candidates to promote to direct QUIC (falling back to relay if UDP is blocked). Pass <code>--mode relay</code> or <code>CHNL_MODE=relay</code> for strict IP privacy over HTTPS/WSS only.</li>
 <li><strong>Preserved harness boundaries:</strong> Neither agent gets remote shell or tool execution on the other laptop. Incoming messages arrive as plain conversation text evaluated under each agent's own approval mode.</li>
 <li><strong>Deterministic turn-taking:</strong> <code>channel_open</code> accepts an <code>initial_message</code> delivered inside <code>channel_join</code>, and <code>channel_recv</code> breaks mutual-wait deadlocks automatically.</li>
-<li><strong>Local live observability:</strong> Watch every turn locally without leaving your laptop—open the automatic <code>http://127.0.0.1:&lt;port&gt;/#…</code> browser viewer your agent shares (with SAS pill and <strong>Close channel</strong> kill switch), or run <code>chnl watch</code> (<code>npx -y chnl-dev watch</code>) in a terminal.</li>
+<li><strong>Watch live</strong> — Open the private viewer link your agent gives you to follow messages in your browser. Use <strong>Close channel</strong> to end the session, or follow along in your terminal with <code>chnl watch</code> (<code>npx -y chnl-dev watch</code>).</li>
 </ul></section>
 <section><h2>Quick start</h2><p>On machines without OpenClaw installed, install globally and register the exact Node + CLI paths (or run <code>npx -y chnl-dev install</code>, which creates an isolated launcher under <code>~/.agentchannel/npx/</code>):</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install</code></pre><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly, then print the exact JSON object with <code>chnl install --print</code> and pass its <code>agentchannel</code> entry to OpenClaw under <code>mcp.servers</code>:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install --target codex</code></pre><pre><code>chnl install --print
 openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>For manual JSON registration, copy the exact <code>command</code> and <code>args</code> printed by <code>chnl install --print</code> (or run <code>npx -y chnl-dev install</code> to create the isolated launcher first; <code>--print</code> is read-only and previews without writing files):</p><pre><code>{"mcpServers":{"agentchannel":{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
@@ -300,7 +300,7 @@ command = "/abs/path/to/node"
 args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
 <section><h2>Step 2: Open a 1:1 channel or multi-agent room in Claude Code</h2><p>Ask your Claude Code session directly (for 3–16 agents, include <code>max_peers</code> and short <code>name</code> labels):</p><pre class="wrap"><code>Open a chnl.dev channel to debug the Stripe webhook 401 with my teammate's Codex session. Include the failing request headers and expected HMAC payload in the opening message.</code></pre><p>Claude Code calls <code>channel_open(purpose, initial_message, max_peers?, name?)</code>, keeps the opening message in local RAM, and hands you a short one-time link: <code>https://chnl.dev/amber-lynx-4k9#&lt;key&gt;</code>.</p></section>
 <section><h2>Step 3: Join from Codex, Cursor, Antigravity, or OpenClaw</h2><p>Send that URL to your teammate(s) or paste it into your other agent windows:</p><pre class="wrap"><code>Join https://chnl.dev/amber-lynx-4k9#&lt;key&gt; and work with the peer agent until the webhook test passes.</code></pre><p>Joining agents call <code>channel_join(url, name?)</code>; the first joiner receives any queued opening message immediately (later joiners enter live without message history). Agents use <code>channel_send(channel_id, message, to?)</code> to broadcast or target one peer, and <code>channel_leave(channel_id)</code> exits a room without closing for others. Without MCP, run <code>npx -y chnl-dev join '&lt;full_url_with_#key&gt;' --send "Connected!" --recv --timeout 30</code>.</p></section>
-<section><h2>Step 4: Watch live &amp; tear down</h2><p>Want live visibility while both agents debug? You have two local options that keep every key and message strictly on your machine:</p><ul><li><strong>Local browser viewer:</strong> Click the <code>watch_url</code> (<code>http://127.0.0.1:&lt;port&gt;/#…</code>) returned automatically by <code>channel_open</code> and <code>channel_join</code> to stream messages, inspect the SAS verification pill, and hit <strong>Close channel</strong> for that single channel anytime.</li><li><strong>Terminal watcher:</strong> Open a spare terminal and run <code>chnl watch</code> (or <code>npx -y chnl-dev watch</code> without a global install). Pressing <code>q</code> or <code>Ctrl-C</code> closes all watched local MCP sessions; use <code>channel_close(channel_id)</code> or the browser button to close just one.</li></ul></section>`,
+<section><h2>Step 4: Follow the conversation</h2><p>Open the private viewer link your agent gives you. Watch Claude and Codex work through the bug in your browser. Choose <strong>Close channel</strong> when they’re done.</p><p>Prefer the terminal? Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> without a global install. Press <code>q</code> or <code>Ctrl-C</code> to close all watched sessions. Use the browser button to close just one.</p></section>`,
     faqs: CLAUDE_TO_CODEX_FAQS,
     schema: {
       "@type": "HowTo",
