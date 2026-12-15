@@ -55,6 +55,7 @@ import {
   type SendResult,
 } from "./client.js";
 import { type ChannelMode, type TransportKind } from "./config.js";
+import { sanitizeInboundText } from "./hygiene.js";
 import {
   DEFAULT_P2P_TIMEOUT_MS,
   P2pMeshHelperProcess,
@@ -378,8 +379,8 @@ export class GroupRoomPeer extends EventEmitter {
     return items.map((e) => e.message);
   }
 
-  enqueueInitialMessage(text: string): ReceivedMessage {
-    return this.enqueuePreJoinMessage(text);
+  enqueueInitialMessage(text: string, redacted = false): ReceivedMessage {
+    return this.enqueuePreJoinMessage(text, redacted);
   }
 
   async waitForWelcome(timeoutMs = 15_000): Promise<void> {
@@ -936,7 +937,8 @@ export class GroupRoomPeer extends EventEmitter {
     this.ws.on("message", onMessage);
 
     this.ws.on("close", (code, reasonBuf) => {
-      const reasonText = reasonBuf.toString() || `ws_close_${code}`;
+      const rawReason = reasonBuf.toString();
+      const reasonText = (rawReason ? sanitizeInboundText(rawReason).text.trim() : "") || `ws_close_${code}`;
       this.finalizeClose(this.closedReason ?? reasonText, false);
     });
 
@@ -1373,7 +1375,10 @@ export class GroupRoomPeer extends EventEmitter {
           key: envelope.key,
           nextSeq,
         });
-        entry.name = envelope.name;
+        entry.name =
+          envelope.name !== undefined
+            ? sanitizeInboundText(envelope.name).text.trim() || undefined
+            : undefined;
         entry.authenticated = true;
         this.initialWelcomePeers.delete(entry.peerNum);
 
@@ -1403,7 +1408,7 @@ export class GroupRoomPeer extends EventEmitter {
           nextSeq,
         });
         if (envelope.name !== undefined) {
-          entry.name = envelope.name;
+          entry.name = sanitizeInboundText(envelope.name).text.trim() || undefined;
         }
       }
       return;
@@ -1536,14 +1541,23 @@ export class GroupRoomPeer extends EventEmitter {
     }
 
     if (envelope.type === "leave") {
+      const safeReason =
+        envelope.reason !== undefined
+          ? sanitizeInboundText(envelope.reason).text.trim() || undefined
+          : undefined;
+      void safeReason;
       this.handleRemotePeerLeft(entry.peerNum);
       return;
     }
 
     if (envelope.type === "close") {
+      const safeReason =
+        envelope.reason !== undefined
+          ? sanitizeInboundText(envelope.reason).text.trim() || undefined
+          : undefined;
       // Only the room owner can destroy the entire room via encrypted close envelope.
       if (entry.peerNum === this.ownerPeerNum) {
-        this.finalizeClose(envelope.reason ?? "closed_by_owner", true);
+        this.finalizeClose(safeReason ?? "closed_by_owner", true);
       } else {
         this.handleRemotePeerLeft(entry.peerNum);
       }

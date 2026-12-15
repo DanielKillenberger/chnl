@@ -1,3 +1,5 @@
+import { sanitizeInboundText } from "./hygiene.js";
+
 export type DlpCategory =
   | "cloud"
   | "saas"
@@ -1049,15 +1051,10 @@ function applyRedactions(text: string, matches: readonly { rule_id: string; star
   return out;
 }
 
-/**
- * Scan text locally for secrets/credentials in strictly linear O(N) time.
- * Never returns raw secrets in findings; provides safe masked previews and redacted text.
- */
-export function scanSecrets(text: string): DlpScanResult {
-  if (text.length === 0) {
-    return { detected: false, findings: [], redacted_preview: text };
-  }
+const STEALTH_UNICODE_HINT_RE =
+  /[\u200B-\u200D\u202A-\u202E\u2060-\u2069\uFEFF\u180E\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
 
+function scanSecretsCore(text: string): DlpScanResult {
   const isOversized = text.length > MAX_DLP_SCAN_CHARS;
   const bounded = isOversized ? text.slice(0, MAX_DLP_SCAN_CHARS) : text;
   const lower = bounded.toLowerCase();
@@ -1139,6 +1136,46 @@ export function scanSecrets(text: string): DlpScanResult {
     findings,
     redacted_preview: redactedPreview,
   };
+}
+
+/**
+ * Scan text locally for secrets/credentials in strictly linear O(N) time.
+ * Also guards against stealth-Unicode obfuscation (e.g. zero-width chars inserted inside a token
+ * that inbound hygiene would strip back into a valid secret on the peer).
+ * Never returns raw secrets in findings; provides safe masked previews and redacted text.
+ */
+export function scanSecrets(text: string): DlpScanResult {
+  if (text.length === 0) {
+    return { detected: false, findings: [], redacted_preview: text };
+  }
+
+  const rawResult = scanSecretsCore(text);
+
+  // Fast path: when deceptive invisible Unicode is present, also scan the stripped form of
+  // rawResult.redacted_preview so inserting ZWSP/tags/bidi inside a token (even alongside
+  // another unobfuscated secret) cannot bypass outbound DLP and reassemble on the peer.
+  const preview = rawResult.redacted_preview;
+  const boundedForHint =
+    preview.length > MAX_DLP_SCAN_CHARS ? preview.slice(0, MAX_DLP_SCAN_CHARS) : preview;
+  if (STEALTH_UNICODE_HINT_RE.test(boundedForHint)) {
+    const hygiene = sanitizeInboundText(boundedForHint);
+    if (hygiene.sanitized_hidden_chars > 0) {
+      const sanitizedInput =
+        preview.length > MAX_DLP_SCAN_CHARS
+          ? hygiene.text + preview.slice(MAX_DLP_SCAN_CHARS)
+          : hygiene.text;
+      const sanitizedResult = scanSecretsCore(sanitizedInput);
+      if (sanitizedResult.detected) {
+        return {
+          detected: true,
+          findings: [...rawResult.findings, ...sanitizedResult.findings],
+          redacted_preview: sanitizedResult.redacted_preview,
+        };
+      }
+    }
+  }
+
+  return rawResult;
 }
 
 /**

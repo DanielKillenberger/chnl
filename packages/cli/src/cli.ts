@@ -11,6 +11,7 @@ import {
   PACKAGE_VERSION,
   parseDurationMinutes,
   resolveChannelMode,
+  resolveGuardFloor,
   resolveGuardMode,
   resolveRelayUrl,
   type TransportKind,
@@ -318,8 +319,9 @@ function checkCliOutbound(
       ok: false,
       payload: {
         blocked: true,
-        reason: dlp.detected && !redact ? "secret_detected" : "strict_watch_unavailable",
-        error: "Strict guard requires the local Watch UI (use `chnl mcp --guard strict`).",
+        reason: dlp.detected && !redact ? "secret_detected" : "elicitation_unsupported",
+        error:
+          "Strict guard requires an MCP client supporting form elicitation (use `chnl mcp --guard strict`).",
         ...(dlp.detected
           ? {
               findings: dlp.findings.map((f) => ({
@@ -375,13 +377,14 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
     maxPeers = parsedMax;
   }
 
-  // Fail closed whenever strict mode is requested on standalone CLI (no Watch UI approval server).
+  // Fail closed whenever strict mode is requested on standalone CLI (no MCP elicitation).
   if (guard === "strict") {
     process.stdout.write(
       `${JSON.stringify({
         blocked: true,
-        reason: "strict_watch_unavailable",
-        error: "Strict guard requires the local Watch UI approval gate (use `chnl mcp --guard strict`).",
+        reason: "elicitation_unsupported",
+        error:
+          "Strict guard requires an MCP client supporting form elicitation (use `chnl mcp --guard strict`).",
       })}\n`,
     );
     return 1;
@@ -402,6 +405,27 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
             masked_preview: f.masked_preview,
           })),
           redacted_preview: purposeScan.redacted_preview,
+        })}\n`,
+      );
+      return 1;
+    }
+  }
+
+  if (name) {
+    const nameScan = scanSecrets(name);
+    if (nameScan.detected) {
+      process.stdout.write(
+        `${JSON.stringify({
+          blocked: true,
+          reason: "secret_detected",
+          field: "name",
+          findings: nameScan.findings.map((f) => ({
+            rule_id: f.rule_id,
+            category: f.category,
+            label: f.label,
+            masked_preview: f.masked_preview,
+          })),
+          redacted_preview: nameScan.redacted_preview,
         })}\n`,
       );
       return 1;
@@ -488,13 +512,34 @@ async function handleJoin(
           ? check.payload
           : {
               blocked: true,
-              reason: "strict_watch_unavailable",
+              reason: "elicitation_unsupported",
               error:
-                "Strict guard requires the local Watch UI approval gate (use `chnl mcp --guard strict`).",
+                "Strict guard requires an MCP client supporting form elicitation (use `chnl mcp --guard strict`).",
             },
       )}\n`,
     );
     return 1;
+  }
+
+  if (name) {
+    const nameScan = scanSecrets(name);
+    if (nameScan.detected) {
+      process.stdout.write(
+        `${JSON.stringify({
+          blocked: true,
+          reason: "secret_detected",
+          field: "name",
+          findings: nameScan.findings.map((f) => ({
+            rule_id: f.rule_id,
+            category: f.category,
+            label: f.label,
+            masked_preview: f.masked_preview,
+          })),
+          redacted_preview: nameScan.redacted_preview,
+        })}\n`,
+      );
+      return 1;
+    }
   }
 
   if (sendMsg === undefined && !recvOnce && !process.stdin.isTTY) {
@@ -822,12 +867,13 @@ export async function runCli(argv: string[]): Promise<number> {
         const relayUrl = typeof flags.relay === "string" ? flags.relay : undefined;
         const defaultMode =
           typeof flags.mode === "string" ? resolveChannelMode(flags.mode) : undefined;
-        const defaultGuard =
-          typeof flags.guard === "string" ? resolveGuardMode(flags.guard) : undefined;
+        const defaultGuard = resolveGuardFloor(
+          typeof flags.guard === "string" ? flags.guard : undefined,
+        );
         await runMcpServer({
           ...(relayUrl ? { relayUrl } : {}),
           ...(defaultMode ? { defaultMode } : {}),
-          ...(defaultGuard ? { defaultGuard } : {}),
+          defaultGuard,
         });
         return 0;
       }

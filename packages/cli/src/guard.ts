@@ -5,6 +5,29 @@ export type GuardMode = "standard" | "strict";
 export type GuardDirection = "outbound" | "inbound";
 export type GuardAction = "allow" | "hold" | "redact" | "block";
 
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
+
+const GUARD_MODE_RANK: Readonly<Record<GuardMode, number>> = {
+  standard: 0,
+  strict: 1,
+};
+
+export function isGuardDowngrade(floor: GuardMode, requested: GuardMode): boolean {
+  return GUARD_MODE_RANK[requested] < GUARD_MODE_RANK[floor];
+}
+
+export function enforceGuardFloor(floor: GuardMode, requested?: GuardMode): GuardMode {
+  if (requested === undefined) {
+    return floor;
+  }
+  if (isGuardDowngrade(floor, requested)) {
+    throw new Error(
+      `Cannot downgrade guard mode from server floor "${floor}" to "${requested}". Guard mode is strictly monotonic (standard < strict).`,
+    );
+  }
+  return requested;
+}
+
 export interface GuardEvaluationInput {
   readonly channelId: string;
   readonly direction: GuardDirection;
@@ -13,7 +36,7 @@ export interface GuardEvaluationInput {
   readonly sender?: string;
   readonly to?: string;
   readonly redactRequested?: boolean;
-  readonly watchActive?: boolean;
+  readonly elicitationSupported?: boolean;
 }
 
 export interface GuardDecision {
@@ -29,7 +52,7 @@ export interface GuardDecision {
 
 /**
  * Extensible local guard evaluator contract.
- * Layer 1 (hygiene) + Layer 2 (DLP) + Layer 4 (strict Watch UI gate) ship in DefaultLocalGuardEvaluator;
+ * Layer 1 (hygiene) + Layer 2 (DLP) + Layer 4 (native MCP Elicitation gate) ship in DefaultLocalGuardEvaluator;
  * a future Layer 3 "auto" local ML classifier implements this same interface with zero runtime rewrite.
  */
 export interface GuardEvaluator {
@@ -46,8 +69,10 @@ export class DefaultLocalGuardEvaluator implements GuardEvaluator {
       const hidden = hygiene.sanitized_hidden_chars > 0 ? hygiene.sanitized_hidden_chars : undefined;
       if (input.mode === "strict") {
         return {
-          action: input.watchActive ? "hold" : "block",
-          reason: input.watchActive ? "strict_approval_required" : "strict_watch_unavailable",
+          action: input.elicitationSupported ? "hold" : "block",
+          reason: input.elicitationSupported
+            ? "strict_approval_required"
+            : "elicitation_unsupported",
           text: hygiene.text,
           findings: [],
           ...(hidden !== undefined ? { sanitized_hidden_chars: hidden } : {}),
@@ -68,10 +93,13 @@ export class DefaultLocalGuardEvaluator implements GuardEvaluator {
 
     if (input.mode === "strict") {
       const preparedText = input.redactRequested && dlp.detected ? dlp.redacted_preview : input.text;
-      if (!input.watchActive) {
+      if (!input.elicitationSupported) {
         return {
           action: "block",
-          reason: dlp.detected && !input.redactRequested ? "secret_detected" : "strict_watch_unavailable",
+          reason:
+            dlp.detected && !input.redactRequested
+              ? "secret_detected"
+              : "elicitation_unsupported",
           text: preparedText,
           findings: dlp.findings,
           ...(dlp.detected ? { redacted_preview: dlp.redacted_preview } : {}),
@@ -109,7 +137,7 @@ export class DefaultLocalGuardEvaluator implements GuardEvaluator {
       };
     }
 
-    if (input.watchActive) {
+    if (input.elicitationSupported) {
       return {
         action: "hold",
         reason: "secret_detected",

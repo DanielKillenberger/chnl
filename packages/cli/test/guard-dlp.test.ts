@@ -1,6 +1,7 @@
 import { generateChannelId } from "@agentchannel/protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "node:child_process";
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { resolve } from "node:path";
@@ -473,7 +474,7 @@ describe("Layer 1: Lightweight Inbound Hygiene (hygiene.ts)", () => {
   });
 });
 
-describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () => {
+describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes", () => {
   const cleanups: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
@@ -482,9 +483,11 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     }
   });
 
-  it("enforces strict Watch UI endpoint security on /approvals/:id and /guard, zero innerHTML, and RAM wipe on close", async () => {
-    // Verify Watch UI script never uses unsafe HTML sinks
+  it("locks WatchHttpServer strictly to read-only viewing (+ safe close), removes /approvals and /guard, and wipes RAM on close", async () => {
+    // Verify Watch UI script never uses unsafe HTML sinks or calls /approvals or /guard
     expect(WATCH_SCRIPT).not.toMatch(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
+    expect(WATCH_SCRIPT).not.toContain("/approvals");
+    expect(WATCH_SCRIPT).not.toContain("/guard");
 
     const watch = new WatchHttpServer({ onCloseChannel: () => {} });
     cleanups.push(() => watch.stop());
@@ -495,140 +498,78 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       guard: "strict",
     });
-    const urlB = await watch.registerChannel({
-      channelId: "solar-otter-7m2",
-      status: "connected",
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      guard: "standard",
-    });
 
     const port = watch.port!;
     const tokA = parseToken(urlA);
-    const tokB = parseToken(urlB);
 
-    const pendingA = watch.enqueueApproval("amber-lynx-4k9", {
-      direction: "out",
-      preview: "send [REDACTED:anthropic-api-key]",
-      reason: "secret_detected",
-      canRedact: true,
-      findings: [
-        {
-          rule_id: "anthropic-api-key",
-          category: "saas",
-          label: "Anthropic API Key",
-          masked_preview: "sk-ant-...9a2f",
-        },
-      ],
-    })!;
-    expect(pendingA).toBeTruthy();
-    expect(watch.getPendingApprovalCount("amber-lynx-4k9")).toBe(1);
-
-    // 1. Missing Bearer token -> 401
-    const noAuth = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/approvals/${pendingA.id}`,
-      headers: { host: `127.0.0.1:${port}`, "content-type": "application/json" },
-      body: JSON.stringify({ action: "allow" }),
+    watch.recordNotice("amber-lynx-4k9", {
+      kind: "awaiting_approval",
+      text: "Awaiting harness approval · Outbound secret detected (Anthropic API Key)",
     });
-    expect(noAuth.status).toBe(401);
 
-    // 2. Query string ?token= rejected -> 400
-    const qsToken = await rawHttpRequest({
+    // POST /approvals/:id and POST /guard MUST NOT exist (404) even with valid Bearer token
+    const apprAttempt = await rawHttpRequest({
       port,
       method: "POST",
-      path: `/approvals/${pendingA.id}?token=${tokA}`,
-      headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${tokA}` },
-      body: JSON.stringify({ action: "allow" }),
-    });
-    expect(qsToken.status).toBe(400);
-
-    // 3. DNS rebinding bad Host -> 403
-    const badHost = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/approvals/${pendingA.id}`,
-      headers: { host: "evil.example:80", authorization: `Bearer ${tokA}` },
-      body: JSON.stringify({ action: "allow" }),
-    });
-    expect(badHost.status).toBe(403);
-
-    // 4. Cross-origin Origin header -> 403
-    const badOrigin = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/approvals/${pendingA.id}`,
+      path: "/approvals/fakeApprovalId1234",
       headers: {
         host: `127.0.0.1:${port}`,
-        origin: "https://evil.example",
         authorization: `Bearer ${tokA}`,
+        "content-type": "application/json",
       },
       body: JSON.stringify({ action: "allow" }),
     });
-    expect(badOrigin.status).toBe(403);
+    expect(apprAttempt.status).toBe(404);
 
-    // 5. Cross-site Sec-Fetch-Site -> 403
+    const guardAttempt = await rawHttpRequest({
+      port,
+      method: "POST",
+      path: "/guard",
+      headers: {
+        host: `127.0.0.1:${port}`,
+        authorization: `Bearer ${tokA}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ mode: "standard" }),
+    });
+    expect(guardAttempt.status).toBe(404);
+    expect(watch.getGuardMode("amber-lynx-4k9")).toBe("strict");
+
+    // Loopback Host/Origin/Sec-Fetch-Site checks still reject cross-site requests with 403
+    const badHost = await rawHttpRequest({
+      port,
+      method: "POST",
+      path: "/close",
+      headers: { host: "evil.example:80", authorization: `Bearer ${tokA}` },
+    });
+    expect(badHost.status).toBe(403);
+
     const badFetchSite = await rawHttpRequest({
       port,
       method: "POST",
-      path: `/guard`,
+      path: "/close",
       headers: {
         host: `127.0.0.1:${port}`,
         "sec-fetch-site": "cross-site",
         authorization: `Bearer ${tokA}`,
       },
-      body: JSON.stringify({ mode: "standard" }),
     });
     expect(badFetchSite.status).toBe(403);
 
-    // 6. Cross-channel isolation: Token B CANNOT approve Channel A's pending item -> 404
-    const crossChannel = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/approvals/${pendingA.id}`,
-      headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${tokB}` },
-      body: JSON.stringify({ action: "allow" }),
-    });
-    expect(crossChannel.status).toBe(404);
-    expect(watch.getPendingApprovalCount("amber-lynx-4k9")).toBe(1);
+    // Read-only notice streams over SSE catch-up and wipes cleanly on close
+    const sse = await openSseStream(parseOrigin(urlA), tokA);
+    cleanups.push(async () => sse.close());
+    const snap = await sse.nextEvent((e) => e.type === "snapshot");
+    expect(snap.guard).toBe("strict");
+    const notice = await sse.nextEvent((e) => e.type === "notice");
+    expect(notice.kind).toBe("awaiting_approval");
+    expect(String(notice.text)).toContain("Awaiting harness approval");
 
-    // 7. Oversized body -> 413
-    const huge = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/approvals/${pendingA.id}`,
-      headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${tokA}` },
-      body: "x".repeat(5000),
-    });
-    expect(huge.status).toBe(413);
-
-    // 8. Invalid action ("drop" on outbound) -> 400
-    const badAction = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/approvals/${pendingA.id}`,
-      headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${tokA}` },
-      body: JSON.stringify({ action: "drop" }),
-    });
-    expect(badAction.status).toBe(400);
-
-    // 9. Closing channel immediately cancels & wipes pending approvals from RAM
     watch.markClosed("amber-lynx-4k9", "user_closed");
-    expect(await pendingA.promise).toBe("channel_closed");
-    expect(watch.getPendingApprovalCount("amber-lynx-4k9")).toBe(0);
-
-    // Guard toggle on closed channel rejected -> 409
-    const closedGuard = await rawHttpRequest({
-      port,
-      method: "POST",
-      path: `/guard`,
-      headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${tokA}` },
-      body: JSON.stringify({ mode: "standard" }),
-    });
-    expect(closedGuard.status).toBe(409);
+    expect(watch.getCachedMessageCount("amber-lynx-4k9")).toBe(0);
   });
 
-  it("runs standard mode outbound DLP end-to-end: redact:true, Watch UI Redact & Send / Allow Once / Cancel, headless block, and inbound hygiene", async () => {
+  it("runs standard mode outbound DLP end-to-end with native MCP Elicitation (redact_and_send / cancel / allow_once), fail-closed non-elicitation client, and inbound hygiene", async () => {
     const relay = await createLocalMockRelay();
     cleanups.push(() => relay.close());
 
@@ -643,14 +584,32 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       relayUrl: relay.origin,
       defaultMode: "relay",
       enableWatchBus: false,
-      enableWatchHttp: false, // headless B to test immediate refusal without Watch UI
+      enableWatchHttp: false,
     });
     cleanups.push(() => runtimeA.shutdown(), () => runtimeB.shutdown());
 
     const [cTA, sTA] = InMemoryTransport.createLinkedPair();
     const [cTB, sTB] = InMemoryTransport.createLinkedPair();
-    const clientA = new Client({ name: "agent-a", version: "1.0.0" });
+
+    // Client A supports modern form elicitation; Client B has NO elicitation capability
+    const clientA = new Client(
+      { name: "agent-a", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
     const clientB = new Client({ name: "agent-b", version: "1.0.0" });
+
+    const elicitRequestsA: Array<{ message: string; requestedSchema?: unknown }> = [];
+    let nextElicitResponseA:
+      | { action: "accept"; content: { decision: string } }
+      | { action: "decline" }
+      | { action: "cancel" } = { action: "accept", content: { decision: "cancel" } };
+
+    clientA.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const p = req.params as { message: string; requestedSchema?: unknown };
+      elicitRequestsA.push({ message: p.message, requestedSchema: p.requestedSchema });
+      return nextElicitResponseA;
+    });
+
     await Promise.all([
       runtimeA.start(sTA),
       runtimeB.start(sTB),
@@ -661,7 +620,8 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
 
     const secretKey = ["sk-ant-api03-", "9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3mX7kN2qR8vT5wB1yF4zH6cJ0sW9a2f"].join("");
 
-    // 1. channel_open blocks secret in initial_message BEFORE opening
+    // 1. channel_open with secret in initial_message -> prompts A via elicitation; cancel fails closed BEFORE opening
+    nextElicitResponseA = { action: "accept", content: { decision: "cancel" } };
     const blockedOpen = parseToolJson<{ blocked: boolean; reason: string; field: string; redacted_preview: string }>(
       await clientA.callTool({
         name: "channel_open",
@@ -672,6 +632,8 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     expect(blockedOpen.reason).toBe("secret_detected");
     expect(blockedOpen.field).toBe("initial_message");
     expect(blockedOpen.redacted_preview).not.toContain(secretKey);
+    expect(elicitRequestsA.length).toBe(1);
+    expect(JSON.stringify(elicitRequestsA[0])).not.toContain(secretKey);
 
     // 2. Open clean channel A + join B
     const openA = parseToolJson<{ channel_id: string; url: string; watch_url: string; guard: string }>(
@@ -683,29 +645,31 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     );
     expect(joinB.guard).toBe("standard");
 
-    // Open SSE stream for A's Watch UI
+    // Open read-only SSE stream for A's Watch UI
     const sseA = await openSseStream(parseOrigin(openA.watch_url), parseToken(openA.watch_url));
     cleanups.push(async () => sseA.close());
     const snapA = await sseA.nextEvent((e) => e.type === "snapshot");
     expect(snapA.guard).toBe("standard");
 
-    // 3. Headless B sending secret without redact:true -> refused immediately, never transmitted!
-    const headlessBlock = parseToolJson<{
+    // 3. Client B (no elicitation support) sending secret without redact:true -> fails closed immediately!
+    const noElicitBlock = parseToolJson<{
       blocked: boolean;
       reason: string;
       findings: Array<{ rule_id: string; masked_preview: string }>;
       redacted_preview: string;
+      hint: string;
     }>(
       await clientB.callTool({
         name: "channel_send",
         arguments: { channel_id: openA.channel_id, message: `Headless key ${secretKey}` },
       }),
     );
-    expect(headlessBlock.blocked).toBe(true);
-    expect(headlessBlock.reason).toBe("secret_detected");
-    expect(headlessBlock.findings[0]?.rule_id).toBe("anthropic-api-key");
-    expect(headlessBlock.findings[0]?.masked_preview).not.toContain(secretKey);
-    expect(headlessBlock.redacted_preview).toBe("Headless key [REDACTED:anthropic-api-key]");
+    expect(noElicitBlock.blocked).toBe(true);
+    expect(noElicitBlock.reason).toBe("secret_detected");
+    expect(noElicitBlock.findings[0]?.rule_id).toBe("anthropic-api-key");
+    expect(noElicitBlock.findings[0]?.masked_preview).not.toContain(secretKey);
+    expect(noElicitBlock.redacted_preview).toBe("Headless key [REDACTED:anthropic-api-key]");
+    expect(noElicitBlock.hint).toContain("redact: true");
 
     // 4. B sends with redact:true -> auto-redacted cleanly, A receives ONLY redacted text!
     const redactedSend = parseToolJson<{ delivered: boolean; redacted: boolean; findings: unknown[] }>(
@@ -756,33 +720,19 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     const watchInEv = await sseA.nextEvent((e) => e.type === "message_in" && e.text === "Normaltext");
     expect(watchInEv.sanitized_hidden_chars).toBe(3);
 
-    // 6. A sends secret with Watch UI active -> held; SSE NEVER leaks raw secret; human clicks "Redact & Send"
-    const holdSend1 = clientA.callTool({
-      name: "channel_send",
-      arguments: { channel_id: openA.channel_id, message: `Held key ${secretKey}` },
-    });
-    const apprEv1 = await sseA.nextEvent((e) => e.type === "approval_pending");
-    const appr1 = apprEv1.approval as { id: string; preview: string; can_redact: boolean };
-    expect(appr1.can_redact).toBe(true);
-    expect(appr1.preview).toBe("Held key [REDACTED:anthropic-api-key]");
-    expect(JSON.stringify(apprEv1)).not.toContain(secretKey);
-
-    const redactRes = await fetch(`${parseOrigin(openA.watch_url)}/approvals/${appr1.id}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(openA.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "redact" }),
-    });
-    expect(redactRes.status).toBe(200);
-
+    // 6. A sends secret -> elicitation prompt NEVER contains raw secret; human chooses "redact_and_send"
+    nextElicitResponseA = { action: "accept", content: { decision: "redact_and_send" } };
     const sendRes1 = parseToolJson<{ delivered: boolean; redacted: boolean; approval_decision: string }>(
-      await holdSend1,
+      await clientA.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: `Held key ${secretKey}` },
+      }),
     );
     expect(sendRes1.delivered).toBe(true);
     expect(sendRes1.redacted).toBe(true);
-    expect(sendRes1.approval_decision).toBe("redact");
+    expect(sendRes1.approval_decision).toBe("redact_and_send");
+    expect(JSON.stringify(elicitRequestsA.at(-1))).not.toContain(secretKey);
+    expect(elicitRequestsA.at(-1)?.message).toContain("[REDACTED:anthropic-api-key]");
 
     const recvB1 = parseToolJson<{ messages: Array<{ text: string }> }>(
       await clientB.callTool({
@@ -792,47 +742,29 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     );
     expect(recvB1.messages[0]?.text).toBe("Held key [REDACTED:anthropic-api-key]");
 
-    // 7. A sends secret -> human clicks "Cancel" -> blocked, never transmitted
-    const holdSend2 = clientA.callTool({
-      name: "channel_send",
-      arguments: { channel_id: openA.channel_id, message: `Cancel key ${secretKey}` },
-    });
-    const apprEv2 = await sseA.nextEvent((e) => e.type === "approval_pending");
-    const appr2 = apprEv2.approval as { id: string };
-    await fetch(`${parseOrigin(openA.watch_url)}/approvals/${appr2.id}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(openA.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "cancel" }),
-    });
-    const sendRes2 = parseToolJson<{ blocked: boolean; decision: string; reason: string }>(await holdSend2);
+    // 7. A sends secret -> human declines elicitation -> blocked, zero bytes sent
+    nextElicitResponseA = { action: "decline" };
+    const sendRes2 = parseToolJson<{ blocked: boolean; decision: string; reason: string }>(
+      await clientA.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: `Cancel key ${secretKey}` },
+      }),
+    );
     expect(sendRes2.blocked).toBe(true);
     expect(sendRes2.reason).toBe("secret_detected");
-    expect(sendRes2.decision).toBe("cancel");
+    expect(sendRes2.decision).toBe("decline");
 
-    // 8. A sends secret -> human clicks "Allow Once" -> delivered once
-    const holdSend3 = clientA.callTool({
-      name: "channel_send",
-      arguments: { channel_id: openA.channel_id, message: `Allow once ${secretKey}` },
-    });
-    const apprEv3 = await sseA.nextEvent((e) => e.type === "approval_pending");
-    const appr3 = apprEv3.approval as { id: string };
-    await fetch(`${parseOrigin(openA.watch_url)}/approvals/${appr3.id}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(openA.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "allow" }),
-    });
+    // 8. A sends secret -> human chooses "allow_once" -> delivered once, Watch telemetry STILL masks secret without redacted:true
+    nextElicitResponseA = { action: "accept", content: { decision: "allow_once" } };
     const sendRes3 = parseToolJson<{ delivered: boolean; approved: boolean; approval_decision: string }>(
-      await holdSend3,
+      await clientA.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: `Allow once ${secretKey}` },
+      }),
     );
     expect(sendRes3.delivered).toBe(true);
     expect(sendRes3.approved).toBe(true);
-    expect(sendRes3.approval_decision).toBe("allow");
+    expect(sendRes3.approval_decision).toBe("allow_once");
 
     const recvB3 = parseToolJson<{ messages: Array<{ text: string }> }>(
       await clientB.callTool({
@@ -842,9 +774,9 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     );
     expect(recvB3.messages[0]?.text).toBe(`Allow once ${secretKey}`);
 
-    // S1 + S18 regression: after Allow Once, Watch HTTP live SSE AND reconnect replay mask the raw secret
-    // WITHOUT falsely marking redacted:true (since the peer received the original approved credential).
-    const liveOutAfterAllow = await sseA.nextEvent((e) => e.type === "message_out" && typeof e.text === "string" && e.text.includes("Allow once"));
+    const liveOutAfterAllow = await sseA.nextEvent(
+      (e) => e.type === "message_out" && typeof e.text === "string" && e.text.includes("Allow once"),
+    );
     expect(JSON.stringify(liveOutAfterAllow)).not.toContain(secretKey);
     expect(liveOutAfterAllow.text).toBe("Allow once [REDACTED:anthropic-api-key]");
     expect(liveOutAfterAllow.redacted).toBeUndefined();
@@ -860,7 +792,7 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     expect(replayedOut.redacted).toBeUndefined();
   });
 
-  it("enforces strict mode on both outbound and inbound (including channel_join initial_message), live guard toggle, and custom GuardEvaluator hook", async () => {
+  it("enforces strict mode via native MCP Elicitation on outbound, inbound (including channel_join initial_message), and custom GuardEvaluator hook", async () => {
     const relay = await createLocalMockRelay();
     cleanups.push(() => relay.close());
 
@@ -869,7 +801,6 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       name: "test-custom-auto-hook",
       evaluate(input) {
         customEvaluations.push(`${input.direction}:${input.mode}`);
-        // Delegate to default logic via dynamic import or direct behavior
         return import("../src/guard.js").then(({ defaultGuardEvaluator }) =>
           defaultGuardEvaluator.evaluate(input),
         );
@@ -895,8 +826,27 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
 
     const [cTA, sTA] = InMemoryTransport.createLinkedPair();
     const [cTB, sTB] = InMemoryTransport.createLinkedPair();
-    const clientA = new Client({ name: "agent-a", version: "1.0.0" });
-    const clientB = new Client({ name: "agent-b", version: "1.0.0" });
+    const clientA = new Client(
+      { name: "agent-a", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    // Test legacy `{ elicitation: {} }` capability on Client B!
+    const clientB = new Client(
+      { name: "agent-b", version: "1.0.0" },
+      { capabilities: { elicitation: {} } },
+    );
+
+    const promptsB: string[] = [];
+    const responsesB: Array<{ action: "accept"; content: { decision: string } } | { action: "decline" }> = [];
+    clientA.setRequestHandler(ElicitRequestSchema, async () => ({
+      action: "accept",
+      content: { decision: "cancel" },
+    }));
+    clientB.setRequestHandler(ElicitRequestSchema, async (req) => {
+      promptsB.push((req.params as { message: string }).message);
+      return responsesB.shift() ?? { action: "decline" };
+    });
+
     await Promise.all([
       runtimeA.start(sTA),
       runtimeB.start(sTB),
@@ -905,15 +855,16 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     ]);
     cleanups.push(() => clientA.close(), () => clientB.close());
 
-    // Strict channel_open rejects initial_message to avoid deadlocking before watch_url is shared
-    const strictOpenBlocked = parseToolJson<{ blocked: boolean; reason: string }>(
+    // Strict channel_open with initial_message cancelled via elicitation -> blocked before opening!
+    const strictOpenBlocked = parseToolJson<{ blocked: boolean; reason: string; field: string }>(
       await clientA.callTool({
         name: "channel_open",
-        arguments: { guard: "strict", initial_message: "Hi before watch_url" },
+        arguments: { guard: "strict", initial_message: "Hi before approval" },
       }),
     );
     expect(strictOpenBlocked.blocked).toBe(true);
-    expect(strictOpenBlocked.reason).toBe("strict_guard_requires_channel_send");
+    expect(strictOpenBlocked.reason).toBe("approval_denied");
+    expect(strictOpenBlocked.field).toBe("initial_message");
 
     // Open A in standard mode WITH an initial_message; join B in STRICT mode
     const openA = parseToolJson<{ channel_id: string; url: string; watch_url: string }>(
@@ -922,95 +873,52 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
         arguments: { purpose: "Strict gate test", initial_message: "Opening context from A" },
       }),
     );
+
+    // Human approves initial_message on B's channel_join via elicitation
+    responsesB.push({ action: "accept", content: { decision: "approve" } });
     const joinB = parseToolJson<{
       channel_id: string;
       guard: string;
-      messages: unknown[];
-      pending_approvals: number;
+      messages: Array<{ text: string }>;
+      source: string;
       watch_url: string;
     }>(
       await clientB.callTool({
         name: "channel_join",
-        arguments: { url: openA.url, guard: "strict", initial_wait_ms: 400 },
+        arguments: { url: openA.url, guard: "strict", initial_wait_ms: 800 },
       }),
     );
-
-    // B must NOT receive unapproved initial_message in channel_join; it must sit in Watch UI pending queue!
     expect(joinB.guard).toBe("strict");
-    expect(joinB.messages).toEqual([]);
-    expect(joinB.pending_approvals).toBe(1);
+    expect(joinB.messages.map((m) => m.text)).toEqual(["Opening context from A"]);
+    expect(joinB.source).toBe(INBOUND_PROVENANCE_SOURCE);
+    expect(promptsB[0]).toContain("Opening context from A");
 
-      // Connect Watch UI SSE for B -> pending inbound approval streams individually right after snapshot
-    const sseB = await openSseStream(parseOrigin(joinB.watch_url), parseToken(joinB.watch_url));
-    cleanups.push(async () => sseB.close());
-    const snapB = await sseB.nextEvent((e) => e.type === "snapshot");
-    expect(snapB.guard).toBe("strict");
-    const catchupPending = await sseB.nextEvent((e) => e.type === "approval_pending");
-    const pendingItem = catchupPending.approval as { id: string; direction: string; preview: string };
-    expect(pendingItem.direction).toBe("in");
-    expect(pendingItem.preview).toBe("Opening context from A");
-
-    // B calls channel_recv -> waits until human approves in Watch UI
-    const recvBPromise = clientB.callTool({
-      name: "channel_recv",
-      arguments: { channel_id: openA.channel_id, timeout_seconds: 5 },
-    });
-    await fetch(`${parseOrigin(joinB.watch_url)}/approvals/${pendingItem.id}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(joinB.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "allow" }),
-    });
-    const recvB = parseToolJson<{ messages: Array<{ text: string }>; source: string }>(await recvBPromise);
-    expect(recvB.messages.map((m) => m.text)).toEqual(["Opening context from A"]);
-    expect(recvB.source).toBe(INBOUND_PROVENANCE_SOURCE);
-
-    // A sends a second message -> human clicks "Drop" on B's Watch UI -> B gets dropped_count: 1 and NO text
+    // A sends a second message -> human chooses "drop" on B's elicitation -> B gets dropped_count: 1 and NO text
     await clientA.callTool({
       name: "channel_send",
       arguments: { channel_id: openA.channel_id, message: "Drop this message" },
     });
-    const inAppr2 = await sseB.nextEvent((e) => e.type === "approval_pending");
-    const inId2 = (inAppr2.approval as { id: string }).id;
-    const recvBDropPromise = clientB.callTool({
-      name: "channel_recv",
-      arguments: { channel_id: openA.channel_id, timeout_seconds: 5 },
-    });
-    await fetch(`${parseOrigin(joinB.watch_url)}/approvals/${inId2}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(joinB.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "drop" }),
-    });
-    const recvBDrop = parseToolJson<{ messages: unknown[]; dropped_count: number }>(await recvBDropPromise);
+    responsesB.push({ action: "accept", content: { decision: "drop" } });
+    const recvBDrop = parseToolJson<{ messages: unknown[]; dropped_count: number }>(
+      await clientB.callTool({
+        name: "channel_recv",
+        arguments: { channel_id: openA.channel_id, timeout_seconds: 5 },
+      }),
+    );
     expect(recvBDrop.messages).toEqual([]);
     expect(recvBDrop.dropped_count).toBe(1);
 
-    // B sends clean outbound message in strict mode -> paused in Watch UI -> Approve -> A receives
-    const sendBPromise = clientB.callTool({
-      name: "channel_send",
-      arguments: { channel_id: openA.channel_id, message: "Clean strict outbound" },
-    });
-    const outAppr = await sseB.nextEvent((e) => e.type === "approval_pending");
-    const outItem = outAppr.approval as { id: string; direction: string; preview: string };
-    expect(outItem.direction).toBe("out");
-    expect(outItem.preview).toBe("Clean strict outbound");
-
-    await fetch(`${parseOrigin(joinB.watch_url)}/approvals/${outItem.id}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(joinB.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "allow" }),
-    });
-    const sendBRes = parseToolJson<{ delivered: boolean; approved: boolean }>(await sendBPromise);
+    // B sends clean outbound message in strict mode -> human approves via elicitation -> A receives
+    responsesB.push({ action: "accept", content: { decision: "approve" } });
+    const sendBRes = parseToolJson<{ delivered: boolean; approved: boolean; approval_decision: string }>(
+      await clientB.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: "Clean strict outbound" },
+      }),
+    );
     expect(sendBRes.delivered).toBe(true);
     expect(sendBRes.approved).toBe(true);
+    expect(sendBRes.approval_decision).toBe("approve");
 
     const recvA = parseToolJson<{ messages: Array<{ text: string }> }>(
       await clientA.callTool({
@@ -1019,32 +927,6 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       }),
     );
     expect(recvA.messages.map((m) => m.text)).toEqual(["Clean strict outbound"]);
-
-    // Live guard toggle on A: standard -> strict via POST /guard
-    const toggleRes = await fetch(`${parseOrigin(openA.watch_url)}/guard`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${parseToken(openA.watch_url)}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ mode: "strict" }),
-    });
-    expect(toggleRes.status).toBe(200);
-    expect(await toggleRes.json()).toEqual({ guard: "strict" });
-
-    // Now A's outbound send pauses in A's Watch UI, and channel_close wipes it cleanly!
-    const sendAClosedPromise = clientA.callTool({
-      name: "channel_send",
-      arguments: { channel_id: openA.channel_id, message: "Will be wiped on close" },
-    });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(runtimeA.getWatchHttpServer()?.getPendingApprovalCount(openA.channel_id)).toBe(1);
-
-    await clientA.callTool({ name: "channel_close", arguments: { channel_id: openA.channel_id } });
-    const sendAClosedRes = parseToolJson<{ blocked: boolean; decision: string }>(await sendAClosedPromise);
-    expect(sendAClosedRes.blocked).toBe(true);
-    expect(sendAClosedRes.decision).toBe("channel_closed");
-    expect(runtimeA.getWatchHttpServer()?.getPendingApprovalCount(openA.channel_id)).toBe(0);
 
     // Custom GuardEvaluator hook was invoked for both inbound and outbound
     expect(customEvaluations).toContain("inbound:strict");
@@ -1090,7 +972,7 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     }
     expect(failedBlocked).toBe(true);
 
-    // 2. CLI join --guard strict --send -> exits 1 (fails closed without Watch UI)
+    // 2. CLI join --guard strict --send -> exits 1 (fails closed without MCP elicitation)
     let failedStrict = false;
     try {
       await execFileAsync(process.execPath, [
@@ -1110,7 +992,7 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       expect(e.code).toBe(1);
       const parsed = JSON.parse(e.stdout ?? "{}") as { blocked: boolean; reason: string };
       expect(parsed.blocked).toBe(true);
-      expect(parsed.reason).toBe("strict_watch_unavailable");
+      expect(parsed.reason).toBe("elicitation_unsupported");
     }
     expect(failedStrict).toBe(true);
 
@@ -1138,7 +1020,7 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     expect(recvA.messages.map((m) => m.text)).toEqual(["Key: [REDACTED:stripe-secret-key]"]);
   });
 
-  it("covers Round 1 security regressions: URI capture indices, Redis/Bearer-tab/Basic/AIza-/quoted/long/oversized DLP, O(N) PEM, Watch catchup backpressure, non-ASCII joiners, strict->standard switch, and evaluator block", async () => {
+  it("covers security regressions: URI capture indices, Redis/Bearer-tab/Basic/AIza-/quoted/long/oversized/stealth-obfuscated DLP, O(N) PEM, non-ASCII joiners, custom evaluator block, and 4 MiB queue cap", async () => {
     // S3: repeated password in DB path redacts ONLY the password
     const dupUri = "postgres://u:Aq7n3gxRt9Zvb5@localhost/Aq7n3gxRt9Zvb5";
     expect(redactSecrets(dupUri).text).toBe("postgres://u:[REDACTED:credential-uri]@localhost/Aq7n3gxRt9Zvb5");
@@ -1152,6 +1034,12 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     expect(scanSecrets("AIzaSyB9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3-").detected).toBe(true);
     expect(redactSecrets('PASSWORD="Qn9@7[5bEVx#HfGrT4"').text).toBe('PASSWORD="[REDACTED:env-secret]"');
     expect(redactSecrets('PASSWORD="Aq7n3g xRt9Zvb5"').text).toBe('PASSWORD="[REDACTED:env-secret]"');
+
+    // Stealth-Unicode obfuscated secret (ZWSP inside prefix) MUST still be detected and redacted
+    const stealthObfuscated = `key is sk-\u200Bproj-9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3mX7kN2qR8vT5wB1yF4zH6cJ0sW9a2f`;
+    const stealthScan = scanSecrets(stealthObfuscated);
+    expect(stealthScan.detected).toBe(true);
+    expect(stealthScan.redacted_preview).toBe("key is [REDACTED:openai-api-key]");
 
     // S5: 330-char high-entropy assignment and 18 KiB PEM body redact completely with zero tail leak
     const longSecret = Array.from({ length: 330 }, (_, i) =>
@@ -1204,34 +1092,6 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     const legitEmoji = sanitizeInboundText("👨‍👩‍👧‍👦 👩‍💻");
     expect(legitEmoji.sanitized_hidden_chars).toBe(0);
 
-    // S6/S9: 9 pending 120 KiB inbound approvals stream individually without disconnecting Watch SSE
-    const bigWatch = new WatchHttpServer({ onCloseChannel: () => {} });
-    cleanups.push(() => bigWatch.stop());
-    const bigUrl = await bigWatch.registerChannel({
-      channelId: "amber-lynx-4k9",
-      status: "connected",
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      guard: "strict",
-    });
-    const bigBody = "a".repeat(120_000);
-    for (let i = 0; i < 9; i++) {
-      expect(
-        bigWatch.enqueueApproval("amber-lynx-4k9", {
-          direction: "in",
-          preview: `${i}:${bigBody}`,
-          reason: "strict_approval_required",
-        }),
-      ).toBeTruthy();
-    }
-    const bigSse = await openSseStream(parseOrigin(bigUrl), parseToken(bigUrl));
-    cleanups.push(async () => bigSse.close());
-    const bigSnap = await bigSse.nextEvent((e) => e.type === "snapshot");
-    expect(bigSnap.type).toBe("snapshot");
-    for (let i = 0; i < 9; i++) {
-      const ev = await bigSse.nextEvent((e) => e.type === "approval_pending", 5_000);
-      expect((ev.approval as { preview: string }).preview.startsWith(`${i}:`)).toBe(true);
-    }
-
     // S2: standalone CLI `chnl open --guard strict` (without --send) fails closed immediately
     const binPath = resolve(import.meta.dirname, "../dist/bin.js");
     let openStrictFailed = false;
@@ -1241,12 +1101,11 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       openStrictFailed = true;
       const e = err as { code?: number; stdout?: string };
       expect(e.code).toBe(1);
-      expect(JSON.parse(e.stdout ?? "{}").reason).toBe("strict_watch_unavailable");
+      expect(JSON.parse(e.stdout ?? "{}").reason).toBe("elicitation_unsupported");
     }
     expect(openStrictFailed).toBe(true);
 
-    // S9 + S12: switching strict -> standard with an unresolved hold does NOT stall new standard messages,
-    // AND custom GuardEvaluator returning block on standard inbound blocks MCP + Watch delivery.
+    // S12: custom GuardEvaluator returning block on standard inbound blocks MCP + Watch delivery.
     const relay = await createLocalMockRelay();
     cleanups.push(() => relay.close());
 
@@ -1293,42 +1152,26 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     const openA = parseToolJson<{ channel_id: string; url: string }>(
       await clientA.callTool({ name: "channel_open", arguments: {} }),
     );
-    const joinB = parseToolJson<{ watch_url: string }>(
-      await clientB.callTool({ name: "channel_join", arguments: { url: openA.url, guard: "strict", initial_wait_ms: 50 } }),
-    );
+    await clientB.callTool({ name: "channel_join", arguments: { url: openA.url, initial_wait_ms: 50 } });
 
-    // Send 1 message while B is strict -> held unresolved
-    await clientA.callTool({ name: "channel_send", arguments: { channel_id: openA.channel_id, message: "Held strict msg" } });
-    await new Promise((r) => setTimeout(r, 80));
-    expect(rtB.getWatchHttpServer()?.getPendingApprovalCount(openA.channel_id)).toBe(1);
-
-    // Switch B live from strict -> standard while old approval remains pending
-    const sw = await fetch(`${parseOrigin(joinB.watch_url)}/guard`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${parseToken(joinB.watch_url)}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "standard" }),
-    });
-    expect(sw.status).toBe(200);
-
-    // Send a new clean message under standard -> must drain immediately without stalling on the old strict hold!
     await clientA.callTool({ name: "channel_send", arguments: { channel_id: openA.channel_id, message: "Fresh standard msg" } });
-    const recvBStd = parseToolJson<{ messages: Array<{ text: string }>; pending_approvals: number }>(
+    const recvBStd = parseToolJson<{ messages: Array<{ text: string }> }>(
       await clientB.callTool({ name: "channel_recv", arguments: { channel_id: openA.channel_id, timeout_seconds: 2 } }),
     );
     expect(recvBStd.messages.map((m) => m.text)).toEqual(["Fresh standard msg"]);
-    expect(recvBStd.pending_approvals).toBe(1);
 
     // S12: custom evaluator returning block on standard inbound prevents delivery to MCP and Watch UI
     await clientA.callTool({
       name: "channel_send",
       arguments: { channel_id: openA.channel_id, message: "Contains FORBIDDEN_KEYWORD payload" },
     });
-    const recvBBlocked = parseToolJson<{ messages: unknown[]; timed_out: boolean }>(
-      await clientB.callTool({ name: "channel_recv", arguments: { channel_id: openA.channel_id, timeout_seconds: 0.4 } }),
+    const recvBBlocked = parseToolJson<{ messages: unknown[]; dropped_count: number }>(
+      await clientB.callTool({ name: "channel_recv", arguments: { channel_id: openA.channel_id, timeout_seconds: 1 } }),
     );
     expect(recvBBlocked.messages).toEqual([]);
+    expect(recvBBlocked.dropped_count).toBe(1);
     // Watch UI replay must NOT contain the blocked message
-    expect(rtB.getWatchHttpServer()?.getCachedMessageCount(openA.channel_id)).toBe(1); // only "Fresh standard msg"
+    expect(rtB.getWatchHttpServer()?.getCachedMessageCount(openA.channel_id)).toBe(1);
 
     // S10/S11: return_on_peer_join on connected joiner must NOT emit peer_joined
     const joinerRecv = parseToolJson<{ event?: string; timed_out: boolean }>(

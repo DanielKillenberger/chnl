@@ -1,0 +1,30 @@
+# Evidence: v0.6.1 Native MCP Elicitation & Guard Hardening
+
+## Test Suite Verification
+
+- `pnpm typecheck` — passed across `@agentchannel/protocol`, `@agentchannel/worker`, and `chnl-dev`.
+- `pnpm build` — passed (protocol, worker dry-run `191.56 KiB` / `92.19 KiB` gzip, CLI bundle).
+- `pnpm test` — **94/94 passed**:
+  - `@agentchannel/protocol`: 20/20 passed
+  - `@agentchannel/worker`: 17/17 passed (including `/llms.txt` `< 2 KiB` and `/security` `< 16 KiB` budgets)
+  - `chnl-dev` (`packages/cli`): 57/57 passed across 8 test files, including `guard-dlp.test.ts` (10 tests) and `guard-adversarial.test.ts` (6 exploit-regression suites covering `watch_url` self-approval/downgrade, strict guard floor enforcement, 7-field canary sweep, strict covert-channel sweep, inbound metadata hygiene, and elicitation fail-closed edge cases).
+
+## Live Browser & Visual QA
+
+Live interactive verification ran in the MergeFoundry session browser (`browser_open` / `browser_run`, verifying zero console errors, zero horizontal overflow at `1280×900` and `390×844`, non-interactive `<span id="guard" role="status">` pill, zero `#approvals` container, and `/` → `/security#local-guard` link navigation). Static PNG evidence captures below were taken with headless `agent-browser` (because `browser_open`/`browser_run` returns accessibility text rather than writing PNG files to disk) and visually inspected:
+
+- Watch UI (`1280×900` & `390×844`, light & dark):
+  - [watch-desktop-light.png](./watch-desktop-light.png)
+  - [watch-desktop-dark.png](./watch-desktop-dark.png)
+  - [watch-phone-light.png](./watch-phone-light.png)
+  - [watch-phone-dark.png](./watch-phone-dark.png)
+- Homepage `/` (`1280×900` & `390×844`, light & dark):
+  - [home-desktop-light.png](./home-desktop-light.png)
+  - [home-desktop-dark.png](./home-desktop-dark.png)
+  - [home-phone-light.png](./home-phone-light.png)
+  - [home-phone-dark.png](./home-phone-dark.png)
+- Security page `/security` (`1280×900` & `390×844`, light & dark):
+  - [security-desktop-light.png](./security-desktop-light.png)
+  - [security-desktop-dark.png](./security-desktop-dark.png)
+  - [security-phone-light.png](./security-phone-light.png)
+  - [security-phone-dark.png](./security-phone-dark.png)

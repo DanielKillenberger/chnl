@@ -28,6 +28,7 @@ import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import { z } from "zod";
 import { type ChannelMode, resolveChannelMode, type TransportKind } from "./config.js";
+import { sanitizeInboundText } from "./hygiene.js";
 import { resolveP2pBinary } from "./p2p-binary.js";
 import { DEFAULT_P2P_TIMEOUT_MS, P2pHelperProcess } from "./p2p-transport.js";
 import { GroupRoomPeer } from "./room-client.js";
@@ -138,6 +139,7 @@ export interface OpenChannelOptions {
   relayUrl: string;
   purpose?: string;
   initialMessage?: string;
+  initialMessageRedacted?: boolean;
   ttlMinutes?: number;
   maxPeers?: number;
   name?: string;
@@ -645,7 +647,10 @@ export class ChannelPeer extends EventEmitter {
         });
         await group.waitForWelcome(timeoutMs);
         if (options.initialMessage !== undefined) {
-          group.enqueueInitialMessage(options.initialMessage);
+          group.enqueueInitialMessage(
+            options.initialMessage,
+            options.initialMessageRedacted === true,
+          );
         }
         return peer;
       }
@@ -682,7 +687,10 @@ export class ChannelPeer extends EventEmitter {
       }
 
       if (options.initialMessage !== undefined) {
-        peer.enqueuePreJoinMessage(options.initialMessage);
+        peer.enqueuePreJoinMessage(
+          options.initialMessage,
+          options.initialMessageRedacted === true,
+        );
       }
     } catch (err) {
       openedSocket.detachEarly();
@@ -766,7 +774,8 @@ export class ChannelPeer extends EventEmitter {
         expiresAt = meta.expires_at;
       }
       if (meta.sealed_meta) {
-        purpose = unsealMeta(parsed.psk, meta.sealed_meta);
+        const rawPurpose = unsealMeta(parsed.psk, meta.sealed_meta);
+        purpose = sanitizeInboundText(rawPurpose).text.trim() || undefined;
       }
     } catch (err) {
       zeroBytes(parsed.psk);
@@ -1288,7 +1297,8 @@ export class ChannelPeer extends EventEmitter {
       if (this.wsRetired || (this.inboundCutoverDone && this.outboundCutoverSent)) {
         return;
       }
-      const reasonText = reasonBuf.toString() || `ws_close_${code}`;
+      const rawReason = reasonBuf.toString();
+      const reasonText = (rawReason ? sanitizeInboundText(rawReason).text.trim() : "") || `ws_close_${code}`;
       this.finalizeClose(this.closedReason ?? reasonText, false);
     });
 
@@ -1528,7 +1538,11 @@ export class ChannelPeer extends EventEmitter {
     }
 
     if (envelope.type === "close") {
-      this.finalizeClose(envelope.reason ?? "closed_by_peer", true);
+      const safeReason =
+        envelope.reason !== undefined
+          ? sanitizeInboundText(envelope.reason).text.trim() || undefined
+          : undefined;
+      this.finalizeClose(safeReason ?? "closed_by_peer", true);
     }
   }
 
