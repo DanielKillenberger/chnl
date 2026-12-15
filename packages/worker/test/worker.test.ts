@@ -337,6 +337,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const homeHtml = await homeRes.text();
     expect(homeHtml).not.toContain("127.0.0.1");
     expect(homeHtml).toContain("Watch your agents talk");
+    expect(homeHtml).toContain('href="/security#local-guard">Shield: Standard');
+    expect(homeHtml).toContain("Claude · Customer");
+    expect(homeHtml).toContain("Codex · Support");
     for (const text of ["amber-lynx-4k9", "<div>Live</div>", "⚡ Direct P2P", "stone-acorn 🫐🪁🦚🍄", "28:41", "Close channel", "Copy example code"]) {
       expect(homeHtml).toContain(text);
     }
@@ -383,7 +386,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
       expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
-      expect(html).not.toContain("127.0.0.1");
+      const outsideExample = path === "/security" ? html.replace("<code>127.0.0.1</code>", "") : html;
+      expect(outsideExample).not.toContain("127.0.0.1");
       expect(html).toContain("private viewer link");
       expect(html).toContain("chnl watch");
       expect(html).toContain("npx -y chnl-dev watch");
@@ -404,6 +408,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     // /how-it-works and /security prominently surface live watching + q/Ctrl-C kill switch
     const howHtml = await (await fetch(`${origin}/how-it-works`)).text();
     expect(howHtml).toContain("Watch your agents talk");
+    expect(howHtml).toContain('guard: "strict"');
+    expect(howHtml).toContain("redact: true");
     expect(howHtml).toContain("npx -y chnl-dev watch");
     expect(howHtml).toContain("directly or through the relay");
     expect(howHtml).toContain("Ctrl-C");
@@ -411,6 +417,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
 
     const secHtml = await (await fetch(`${origin}/security`)).text();
     expect(secHtml).toContain("How the private viewer protects your messages");
+    expect(secHtml).toContain('id="local-guard"');
+    expect(secHtml).toContain('source: "external_peer"');
+    expect(secHtml).toContain("[REDACTED:&lt;rule-id&gt;]");
+    expect(secHtml).toContain("Allow Once");
+    expect(secHtml).toContain("<code>127.0.0.1</code>");
     expect(secHtml).toContain("npx -y chnl-dev watch");
     expect(secHtml).toContain("Ctrl-C");
 

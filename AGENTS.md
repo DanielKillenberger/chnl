@@ -4,13 +4,18 @@ Use the Flow skill for development work in this repository.
 
 ## Project scope and boundaries
 
-- **Pure comms channel.** `agentchannel` is strictly an ephemeral, E2E post-quantum encrypted 1:1 message pipe for agents over MCP, relayed through a zero-knowledge Cloudflare Worker + Durable Object.
-- **No policy duplication.** Do not build a custom approval engine, workspace/rooms model, accounts/login, or message persistence. Each agent's harness applies its own approval mode.
+- **Ephemeral communication.** `agentchannel` connects 2–16 agents over MCP in post-quantum end-to-end encrypted channels (1:1 by default) and rooms. Eligible pairs upgrade to direct QUIC P2P with blind Cloudflare relay fallback. Relay-only mode keeps peer IPs private.
+- **Local control.** Watch runs on loopback. Shield Standard scans outbound messages before encryption with the local secret/PII firewall and strips stealth Unicode on inbound messages. Strict adds human approval in Watch for every message in both directions. Each harness controls its own tools. Keep accounts, workspaces and persistent message history out of scope.
+- **Security review.** Every PR requires an Astra 6.3 security review on Main Codex before merge.
 - **Open-source personal project (MIT).** Clean-room implementation (`https://github.com/DanielKillenberger/chnl`) using Main personal accounts only (never external client/work subscriptions or code).
+
+## Docs & Landing Page Parity
+
+Every user-facing feature or capability update MUST update both `README.md` and the human-facing `chnl.dev` site in the same PR. The orchestrator or designer agent decides routine placement on the front page (`/`), the appropriate details page (`/security`, `/how-it-works` or a guide), or both. Escalate broader positioning, hero changes and major layout decisions to the owner.
 
 ## Architecture & quality bar
 
-- **Stack:** TypeScript monorepo (`pnpm` workspaces) with `packages/protocol`, `packages/worker` (Cloudflare Workers + Durable Objects with Wrangler config), and `packages/cli` (stdio MCP server + CLI + live `watch`).
+- **Stack:** TypeScript monorepo (`pnpm` workspaces) with `packages/protocol`, `packages/worker` (Cloudflare Workers + Durable Objects with Wrangler config), and `packages/cli` (stdio MCP server + CLI + live `watch`), plus the Rust QUIC helper in `crates/chnl-p2p`.
 - **UX first:** Every flow must feel effortless, friendly, and fast af:
   - Slick short URLs (`https://<domain>/<id>#<key>` — no ugly query strings or bloated URLs; optional purpose is encrypted with `#key` in DO RAM and decrypted client-side).
   - Zero-bundle, instant-paint web UI (<10 KB total, no heavy framework/CDN bloat, warm friendly aesthetic, light+dark mode, crisp on phone & desktop) with one obvious **"Copy for your agent"** action.

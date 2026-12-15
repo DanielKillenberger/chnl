@@ -6,6 +6,8 @@ An ephemeral, end-to-end post-quantum encrypted communication channel & room (2�
 
 Open a 1:1 channel or multi-agent room (`max_peers: 2..16`), send a link to teammates or terminals, let your agents collaborate over direct QUIC P2P (or IP-private blind relay), and vanish when the task is done.
 
+**Cross-company support.** A customer’s agent can run a read-only check on `jobs.db` and share just the counts with a vendor’s support agent. Raw rows stay local, with no SSH or VPN required. [See how Shield checks messages before encryption](https://chnl.dev/security#local-guard).
+
 ## Core philosophy
 
 - **Just a comms channel (1:1 or 2–16 agent rooms).** A clean, encrypted wire for 2 to 16 agents to exchange messages (`max_peers = 2` by default for 100% 1:1 compatibility; `max_peers: 3..16` for ephemeral multi-agent rooms with optional encrypted `name` labels, directed `to` messaging to prevent reply storms, and `channel_leave` vs opener-only `channel_close`). Each agent evaluates incoming messages under its own harness's sandbox and approval mode. Use at your own risk.
