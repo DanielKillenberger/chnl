@@ -917,6 +917,27 @@ describe("multiplayer pairwise PQ binding, Sender Keys, and room wire codecs", (
     ]);
     expect(() => decodeRoomWelcome(rawWelcomeOverflow)).toThrow(ProtocolError);
 
+    // Raw wire ROOM_WELCOME with duplicate or self-referencing peers within valid capacity rejected by decodeRoomWelcome
+    const rawWelcomeDuplicate = new Uint8Array([
+      ROOM_TAG_WELCOME,
+      0, 3, // myPeerNum = 3
+      4,    // maxPeers = 4 (valid capacity for 2 peers)
+      0, 1, // ownerPeerNum = 1
+      2,    // count = 2
+      0, 1, 0, 1, // duplicate peer 1
+    ]);
+    expect(() => decodeRoomWelcome(rawWelcomeDuplicate)).toThrow(ProtocolError);
+
+    const rawWelcomeSelf = new Uint8Array([
+      ROOM_TAG_WELCOME,
+      0, 2, // myPeerNum = 2
+      4,    // maxPeers = 4 (valid capacity for 2 peers)
+      0, 1, // ownerPeerNum = 1
+      2,    // count = 2
+      0, 1, 0, 2, // includes self peer 2
+    ]);
+    expect(() => decodeRoomWelcome(rawWelcomeSelf)).toThrow(ProtocolError);
+
     // Reject duplicate, self, or over-capacity ROOM_MULTICAST targets on both encode and decode
     expect(() => encodeRoomMulticast([2, 4, 4], payload)).toThrow(ProtocolError);
     expect(() =>

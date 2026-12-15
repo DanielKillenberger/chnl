@@ -7,6 +7,7 @@ export const DEFAULT_MAX_PEERS = 2;
 
 export const MAX_PEER_NUM = 65535;
 export const MAX_PEER_NAME_CHARS = 64;
+export const MAX_ROOM_LIFETIME_JOINS = 128;
 
 /** Maximum encrypted group frame payload carried over the DO relay (256 KiB). */
 export const MAX_GROUP_FRAME_BYTES = 256 * 1024;

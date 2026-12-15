@@ -4,7 +4,9 @@ import {
   encodeRoomWelcome,
   formatInviteUrl,
   generatePsk,
+  InitiatorHandshake,
   LocalSenderKey,
+  MAX_ROOM_LIFETIME_JOINS,
   parseInviteUrl,
   ProtocolError,
   RemoteSenderKey,
@@ -1245,5 +1247,173 @@ describe("v0.6.2 group-room capacity consistency & isolated mock-relay exploit t
     expect(helper.sendBroadcastFrame([2, 3, 4], frame)).toBe(false);
     expect(helper.sendBroadcastFrame([2, 2], frame)).toBe(false);
     expect(helper.sendBroadcastFrame([2, 3], frame)).toBe(true);
+  });
+
+  it("preserves legacy 2-agent pre-handshake close error, rejects early-burst capacity overflow on open(), enforces peer non-reuse & lifetime budget, and hides peer close prose from handshake errors", async () => {
+    // 1. Legacy 2-agent relay omitting max_peers and closing with code 1000 keeps exact original error message
+    const legacyCloseRelay = await startIsolatedMockRelay({
+      onGetStatus: () => ({
+        status: 200,
+        json: {
+          status: "waiting",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+        },
+      }),
+      onWsConnect: (ws) => {
+        ws.close(1000, "normal");
+      },
+    });
+    cleanups.push(() => legacyCloseRelay.close());
+
+    const legacyUrl = formatInviteUrl(legacyCloseRelay.origin, "amber-lynx-4k9", generatePsk());
+    await expect(
+      ChannelPeer.join({ url: legacyUrl, mode: "relay", handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/^Channel closed before connected$/);
+
+    // 2. Back-to-back valid ROOM_WELCOME (full 3-peer room) + excess ROOM_TAG_PEER_JOINED in one early burst rejects open()
+    const burstRelay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 3,
+        },
+      }),
+      onWsConnect: (ws) => {
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 1, maxPeers: 3, ownerPeerNum: 1, peerNums: [2, 3] }),
+          { binary: true },
+        );
+        ws.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 4), { binary: true });
+      },
+    });
+    cleanups.push(() => burstRelay.close());
+
+    await expect(
+      ChannelPeer.open({
+        relayUrl: burstRelay.origin,
+        mode: "relay",
+        maxPeers: 3,
+        initialMessage: "should never enqueue on closed room",
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toThrow(/ROOM_PEER_JOINED exceeds room capacity/i);
+
+    // 3. Reusing a retired peerNum after ROOM_TAG_PEER_LEFT closes with protocol_error,
+    //    and exceeding MAX_ROOM_LIFETIME_JOINS closes with protocol_error.
+    let reuseWs: WebSocket | null = null;
+    const reuseRelay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 3,
+        },
+      }),
+      onWsConnect: (ws) => {
+        reuseWs = ws;
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 1, maxPeers: 3, ownerPeerNum: 1, peerNums: [] }),
+          { binary: true },
+        );
+      },
+    });
+    cleanups.push(() => reuseRelay.close());
+
+    const pReuse = await ChannelPeer.open({ relayUrl: reuseRelay.origin, mode: "relay", maxPeers: 3 });
+    cleanups.push(() => pReuse.close());
+    const reuseClosed = new Promise<{ reason: string }>((res) =>
+      pReuse.once("closed", (ev: { reason: string }) => res(ev)),
+    );
+    reuseWs!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 2), { binary: true });
+    reuseWs!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_LEFT, 2), { binary: true });
+    reuseWs!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 2), { binary: true });
+    expect((await reuseClosed).reason).toMatch(/reused retired peer number/i);
+
+    // Lifetime join budget exhaustion
+    let churnWs: WebSocket | null = null;
+    const churnRelay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 3,
+        },
+      }),
+      onWsConnect: (ws) => {
+        churnWs = ws;
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 1, maxPeers: 3, ownerPeerNum: 1, peerNums: [] }),
+          { binary: true },
+        );
+      },
+    });
+    cleanups.push(() => churnRelay.close());
+
+    const pChurn = await ChannelPeer.open({ relayUrl: churnRelay.origin, mode: "relay", maxPeers: 3 });
+    cleanups.push(() => pChurn.close());
+    const churnClosed = new Promise<{ reason: string }>((res) =>
+      pChurn.once("closed", (ev: { reason: string }) => res(ev)),
+    );
+    for (let num = 2; num <= MAX_ROOM_LIFETIME_JOINS + 2; num++) {
+      if (pChurn.status === "closed") break;
+      churnWs!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, num), { binary: true });
+      churnWs!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_LEFT, num), { binary: true });
+    }
+    expect((await churnClosed).reason).toMatch(/lifetime peer admission budget/i);
+
+    // 4. Early authenticated owner close with peer-authored prose while joiner awaits another welcome peer
+    //    must NOT interpolate peer-authored prose into the join() rejection error.
+    const psk = generatePsk();
+    const channelId = "amber-lynx-4k9";
+    const ownerProse = "UNTRUSTED_OWNER_PROSE_MARKER_991";
+    const ownerCloseRelay = await startIsolatedMockRelay({
+      onGetStatus: () => ({
+        status: 200,
+        json: {
+          status: "active",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 4,
+          peer_count: 2,
+        },
+      }),
+      onWsConnect: (ws) => {
+        // Joiner is p3; welcome lists owner p1 and silent peer p2 so join() waits on p2 while p1 handshakes & closes
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 3, maxPeers: 4, ownerPeerNum: 1, peerNums: [1, 2] }),
+          { binary: true },
+        );
+        const ownerHs = new InitiatorHandshake({
+          channelId,
+          psk,
+          pairContext: { peerA: "p1", peerB: "p3" },
+        });
+        ws.send(encodeRoomPeerFrame(1, ownerHs.createClientHello()), { binary: true });
+        ws.on("message", (data) => {
+          const buf = Buffer.isBuffer(data) ? new Uint8Array(data) : new Uint8Array(data as ArrayBuffer);
+          if (buf[0] === 0x83 && ((buf[1]! << 8) | buf[2]!) === 1) {
+            const { readyFrame, session } = ownerHs.processServerHello(buf.subarray(3));
+            ws.send(encodeRoomPeerFrame(1, readyFrame), { binary: true });
+            const closeFrame = session.encrypt({ type: "close", reason: ownerProse });
+            ws.send(encodeRoomPeerFrame(1, closeFrame), { binary: true });
+          }
+        });
+      },
+    });
+    cleanups.push(() => ownerCloseRelay.close());
+
+    const joinUrl = formatInviteUrl(ownerCloseRelay.origin, channelId, psk);
+    let caughtErr: Error | null = null;
+    try {
+      await ChannelPeer.join({ url: joinUrl, mode: "relay", handshakeTimeoutMs: 3_000 });
+    } catch (err) {
+      caughtErr = err as Error;
+    }
+    expect(caughtErr).not.toBeNull();
+    expect(caughtErr!.message).toBe("Room closed before connected");
+    expect(caughtErr!.message).not.toContain(ownerProse);
   });
 });

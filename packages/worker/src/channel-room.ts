@@ -9,6 +9,7 @@ import {
   isValidMaxPeers,
   MAX_GROUP_FRAME_BYTES,
   MAX_MAX_PEERS,
+  MAX_ROOM_LIFETIME_JOINS,
   MIN_MAX_PEERS,
   ROOM_TAG_CLOSED,
   ROOM_TAG_DESTROY,
@@ -39,7 +40,7 @@ export { DEFAULT_MAX_PEERS, MAX_GROUP_FRAME_BYTES, MAX_MAX_PEERS, MIN_MAX_PEERS 
 // - Churning senders inherit the freed slot's remaining window usage, strictly bounding aggregate room
 //   egress across all peers and churn to `max_peers * MAX_PEER_EGRESS_*` (<= 4800 frames / 32 MiB)
 //   without ever silently dropping frames from an active encrypted stream.
-export const MAX_ROOM_LIFETIME_JOINS = 128;
+export { MAX_ROOM_LIFETIME_JOINS };
 export const ROOM_RATE_WINDOW_MS = 10_000;
 export const MAX_PEER_FRAMES_PER_WINDOW = 200;
 export const MAX_PEER_INGRESS_BYTES_PER_WINDOW = 2 * 1024 * 1024;

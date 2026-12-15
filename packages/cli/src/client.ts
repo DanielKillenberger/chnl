@@ -655,6 +655,13 @@ export class ChannelPeer extends EventEmitter {
           group,
         });
         await group.waitForWelcome(timeoutMs);
+        if (peer.status === "closed") {
+          throw new Error(
+            peer.closeReason
+              ? `Room closed during open: ${peer.closeReason}`
+              : "Room closed during open",
+          );
+        }
         if (options.initialMessage !== undefined) {
           group.enqueueInitialMessage(
             options.initialMessage,
@@ -1958,7 +1965,11 @@ export class ChannelPeer extends EventEmitter {
     if (!this.connectedSettled) {
       this.connectedSettled = true;
       this.rejectConnected(
-        new Error(reason ? `Channel closed before connected: ${reason}` : "Channel closed before connected"),
+        new Error(
+          reason.startsWith("protocol_error: Unexpected group room frame")
+            ? `Channel closed before connected: ${reason}`
+            : "Channel closed before connected",
+        ),
       );
     }
 
