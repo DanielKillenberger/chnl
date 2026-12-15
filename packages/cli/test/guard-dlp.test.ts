@@ -842,10 +842,12 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     );
     expect(recvB3.messages[0]?.text).toBe(`Allow once ${secretKey}`);
 
-    // S1 regression: after Allow Once, Watch HTTP live SSE AND reconnect replay NEVER expose the raw secret!
+    // S1 + S18 regression: after Allow Once, Watch HTTP live SSE AND reconnect replay mask the raw secret
+    // WITHOUT falsely marking redacted:true (since the peer received the original approved credential).
     const liveOutAfterAllow = await sseA.nextEvent((e) => e.type === "message_out" && typeof e.text === "string" && e.text.includes("Allow once"));
     expect(JSON.stringify(liveOutAfterAllow)).not.toContain(secretKey);
     expect(liveOutAfterAllow.text).toBe("Allow once [REDACTED:anthropic-api-key]");
+    expect(liveOutAfterAllow.redacted).toBeUndefined();
 
     const sseAReconnect = await openSseStream(parseOrigin(openA.watch_url), parseToken(openA.watch_url));
     cleanups.push(async () => sseAReconnect.close());
@@ -855,6 +857,7 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
     );
     expect(JSON.stringify(replayedOut)).not.toContain(secretKey);
     expect(replayedOut.text).toBe("Allow once [REDACTED:anthropic-api-key]");
+    expect(replayedOut.redacted).toBeUndefined();
   });
 
   it("enforces strict mode on both outbound and inbound (including channel_join initial_message), live guard toggle, and custom GuardEvaluator hook", async () => {
@@ -1343,5 +1346,23 @@ describe("Layer 4: Watch UI Approval Gate, Guard Modes & Endpoint Security", () 
       arguments: { channel_id: openA.channel_id, message: "a".repeat(131_073) },
     });
     expect(tooLargeRes.isError).toBe(true);
+
+    // S16: exact 4 MiB payload budget (32 x 128 KiB) accepted without premature overflow,
+    // and 33rd message triggers pre-ack inbound_queue_overflow (delivered: false).
+    const openCap = parseToolJson<{ channel_id: string; url: string }>(
+      await clientA.callTool({ name: "channel_open", arguments: {} }),
+    );
+    await clientB.callTool({ name: "channel_join", arguments: { url: openCap.url, initial_wait_ms: 50 } });
+    const chunk128k = "x".repeat(131_072);
+    for (let i = 0; i < 32; i++) {
+      const s = parseToolJson<{ delivered: boolean }>(
+        await clientA.callTool({ name: "channel_send", arguments: { channel_id: openCap.channel_id, message: chunk128k } }),
+      );
+      expect(s.delivered).toBe(true);
+    }
+    const overflowSend = parseToolJson<{ delivered: boolean }>(
+      await clientA.callTool({ name: "channel_send", arguments: { channel_id: openCap.channel_id, message: "overflow-33" } }),
+    );
+    expect(overflowSend.delivered).toBe(false);
   });
 });

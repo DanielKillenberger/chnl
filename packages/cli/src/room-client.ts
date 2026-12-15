@@ -197,6 +197,7 @@ export class GroupRoomPeer extends EventEmitter {
   private readonly preJoinQueue: ReceivedMessage[] = [];
   private readonly unread: BufferedInboundMessage[] = [];
   private unreadBytes = 0;
+  private externalUnreadStats: (() => { count: number; bytes: number }) | null = null;
   private readonly pendingRosterEvents: RoomRosterEvent[] = [];
   private readonly recvWaiters = new Set<() => void>();
   private readonly pendingAcks = new Map<string, (delivered: boolean) => void>();
@@ -360,6 +361,10 @@ export class GroupRoomPeer extends EventEmitter {
 
   peekUnread(): ReceivedMessage[] {
     return this.unread.map((e) => e.message);
+  }
+
+  setExternalUnreadStats(fn: (() => { count: number; bytes: number }) | null): void {
+    this.externalUnreadStats = fn;
   }
 
   clearUnread(): void {
@@ -1405,9 +1410,10 @@ export class GroupRoomPeer extends EventEmitter {
         return;
       }
       const msgBytes = utf8Encode(envelope.text).length;
+      const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
-        this.unread.length + 1 > MAX_UNREAD_MESSAGES ||
-        this.unreadBytes + msgBytes > MAX_UNREAD_BYTES
+        this.unread.length + ext.count + 1 > MAX_UNREAD_MESSAGES ||
+        this.unreadBytes + ext.bytes + msgBytes > MAX_UNREAD_BYTES
       ) {
         this.finalizeClose("inbound_queue_overflow", true);
         return;
@@ -1555,9 +1561,10 @@ export class GroupRoomPeer extends EventEmitter {
     try {
       const env = entry.remoteSenderKey.decryptBroadcast(payload, fromPeerNum);
       const msgBytes = utf8Encode(env.text).length;
+      const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
-        this.unread.length + 1 > MAX_UNREAD_MESSAGES ||
-        this.unreadBytes + msgBytes > MAX_UNREAD_BYTES
+        this.unread.length + ext.count + 1 > MAX_UNREAD_MESSAGES ||
+        this.unreadBytes + ext.bytes + msgBytes > MAX_UNREAD_BYTES
       ) {
         this.finalizeClose("inbound_queue_overflow", true);
         return;

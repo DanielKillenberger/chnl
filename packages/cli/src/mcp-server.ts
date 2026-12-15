@@ -83,9 +83,13 @@ interface ChannelGuardState {
   approvedBytes: number;
   droppedInboundCount: number;
   readonly pendingInboundIds: Set<string>;
+  pendingInboundBytes: number;
+  inFlightInboundCount: number;
+  inFlightInboundBytes: number;
   readonly inboundWaiters: Set<() => void>;
   readonly pendingRosterEvents: RoomRosterEvent[];
   ingestChain: Promise<void>;
+  activeRedactedSend: boolean;
   readonly redactedOutgoingIds: Set<string>;
 }
 
@@ -284,9 +288,13 @@ export class AgentChannelMcpRuntime {
       approvedBytes: 0,
       droppedInboundCount: 0,
       pendingInboundIds: new Set<string>(),
+      pendingInboundBytes: 0,
+      inFlightInboundCount: 0,
+      inFlightInboundBytes: 0,
       inboundWaiters: new Set<() => void>(),
       pendingRosterEvents: [],
       ingestChain: Promise.resolve(),
+      activeRedactedSend: false,
       redactedOutgoingIds: new Set<string>(),
     };
   }
@@ -308,7 +316,11 @@ export class AgentChannelMcpRuntime {
     guardState.approvedBytes = 0;
     guardState.droppedInboundCount = 0;
     guardState.pendingInboundIds.clear();
+    guardState.pendingInboundBytes = 0;
+    guardState.inFlightInboundCount = 0;
+    guardState.inFlightInboundBytes = 0;
     guardState.pendingRosterEvents.length = 0;
+    guardState.activeRedactedSend = false;
     guardState.redactedOutgoingIds.clear();
     this.wakeGuardWaiters(guardState);
   }
@@ -331,15 +343,19 @@ export class AgentChannelMcpRuntime {
     guardState: ChannelGuardState,
     msg: SanitizedReceivedMessage,
   ): void {
-    const bytes = Buffer.byteLength(msg.text, "utf8") + 64;
-    // Preserve ChannelPeer / GroupRoomPeer bounded unread contract: never silently drop
-    // acknowledged messages when the consumer falls behind; close cleanly on overflow.
+    // Exact UTF-8 payload byte accounting matching ChannelPeer / GroupRoomPeer (32 x 128 KiB = 4 MiB).
+    const bytes = Buffer.byteLength(msg.text, "utf8");
     if (
-      guardState.approvedInbound.length >= MAX_UNREAD_MESSAGES ||
+      guardState.approvedInbound.length + 1 > MAX_UNREAD_MESSAGES ||
       guardState.approvedBytes + bytes > MAX_UNREAD_BYTES
     ) {
-      this.watchHttp?.markClosed(peer.channelId, "unread_queue_overflow");
-      void peer.close("unread_queue_overflow");
+      this.watchHttp?.markClosed(peer.channelId, "inbound_queue_overflow");
+      // In multi-agent rooms, disconnect only the local lagging peer (never destroy room for others).
+      if (peer.maxPeers > 2) {
+        void peer.leave("inbound_queue_overflow");
+      } else {
+        void peer.close("inbound_queue_overflow");
+      }
       this.wakeGuardWaiters(guardState);
       return;
     }
@@ -416,8 +432,11 @@ export class AgentChannelMcpRuntime {
     rawMsg: ReceivedMessage,
   ): Promise<void> {
     guardState.hasReceivedInbound = true;
+    const rawBytes = Buffer.byteLength(rawMsg.text, "utf8");
+    guardState.inFlightInboundCount++;
+    guardState.inFlightInboundBytes += rawBytes;
     const task = guardState.ingestChain
-      .then(() => this.ingestInboundMessage(peer, guardState, rawMsg))
+      .then(() => this.ingestInboundMessage(peer, guardState, rawMsg, rawBytes))
       .catch(() => {});
     guardState.ingestChain = task;
     return task;
@@ -427,86 +446,105 @@ export class AgentChannelMcpRuntime {
     peer: ChannelPeer,
     guardState: ChannelGuardState,
     rawMsg: ReceivedMessage,
+    rawBytes: number,
   ): Promise<void> {
-    if (this.channels.get(peer.channelId) !== peer || this.channelGuards.get(peer.channelId) !== guardState) {
-      return;
-    }
-    const sender = this.formatMessageSender(peer, rawMsg, "in");
-    const to = this.formatPeerLabel(rawMsg.to);
-    const watchActive = this.watchHttp !== null && this.watchHttp.hasChannel(peer.channelId);
-
-    const decision = await this.guardEvaluator.evaluate({
-      channelId: peer.channelId,
-      direction: "inbound",
-      text: rawMsg.text,
-      mode: guardState.mode,
-      ...(sender ? { sender } : {}),
-      ...(to ? { to } : {}),
-      watchActive,
-    });
-
-    if (this.channels.get(peer.channelId) !== peer || this.channelGuards.get(peer.channelId) !== guardState) {
-      return;
-    }
-
-    const sanitizedMsg: SanitizedReceivedMessage = {
-      ...rawMsg,
-      text: decision.text,
-      ...(decision.sanitized_hidden_chars && decision.sanitized_hidden_chars > 0
-        ? { sanitized_hidden_chars: decision.sanitized_hidden_chars }
-        : {}),
+    let releasedInFlight = false;
+    const releaseInFlight = () => {
+      if (releasedInFlight) return;
+      releasedInFlight = true;
+      guardState.inFlightInboundCount = Math.max(0, guardState.inFlightInboundCount - 1);
+      guardState.inFlightInboundBytes = Math.max(0, guardState.inFlightInboundBytes - rawBytes);
     };
+    try {
+      if (this.channels.get(peer.channelId) !== peer || this.channelGuards.get(peer.channelId) !== guardState) {
+        return;
+      }
+      const sender = this.formatMessageSender(peer, rawMsg, "in");
+      const to = this.formatPeerLabel(rawMsg.to);
+      const watchActive = this.watchHttp !== null && this.watchHttp.hasChannel(peer.channelId);
 
-    if (decision.action === "allow" || decision.action === "redact") {
-      this.emitInboundDelivered(peer, sanitizedMsg);
-      this.pushApprovedInbound(peer, guardState, sanitizedMsg);
-      return;
-    }
+      const decision = await this.guardEvaluator.evaluate({
+        channelId: peer.channelId,
+        direction: "inbound",
+        text: rawMsg.text,
+        mode: guardState.mode,
+        ...(sender ? { sender } : {}),
+        ...(to ? { to } : {}),
+        watchActive,
+      });
 
-    if (decision.action === "block" || !this.watchHttp || (peer.status as string) === "closed") {
-      guardState.droppedInboundCount++;
-      this.wakeGuardWaiters(guardState);
-      return;
-    }
+      if (this.channels.get(peer.channelId) !== peer || this.channelGuards.get(peer.channelId) !== guardState) {
+        return;
+      }
 
-    // decision.action === "hold"
-    const enqueued = this.watchHttp.enqueueApproval(peer.channelId, {
-      direction: "in",
-      preview: sanitizedMsg.text,
-      reason: decision.reason ?? "strict_approval_required",
-      at: sanitizedMsg.sent_at,
-      ...(sender ? { sender } : {}),
-      ...(to ? { to } : {}),
-      ...(sanitizedMsg.sanitized_hidden_chars
-        ? { sanitizedHiddenChars: sanitizedMsg.sanitized_hidden_chars }
-        : {}),
-    });
+      const sanitizedMsg: SanitizedReceivedMessage = {
+        ...rawMsg,
+        text: decision.text,
+        ...(decision.sanitized_hidden_chars && decision.sanitized_hidden_chars > 0
+          ? { sanitized_hidden_chars: decision.sanitized_hidden_chars }
+          : {}),
+      };
 
-    if (!enqueued) {
-      guardState.droppedInboundCount++;
-      this.wakeGuardWaiters(guardState);
-      return;
-    }
+      if (decision.action === "allow" || decision.action === "redact") {
+        releaseInFlight();
+        this.emitInboundDelivered(peer, sanitizedMsg);
+        this.pushApprovedInbound(peer, guardState, sanitizedMsg);
+        return;
+      }
 
-    guardState.pendingInboundIds.add(enqueued.id);
-    this.wakeGuardWaiters(guardState);
-
-    void enqueued.promise.then((resolution) => {
-      guardState.pendingInboundIds.delete(enqueued.id);
-      if (this.channels.get(peer.channelId) !== peer || (peer.status as string) === "closed") {
+      if (decision.action === "block" || !this.watchHttp || (peer.status as string) === "closed") {
+        releaseInFlight();
+        guardState.droppedInboundCount++;
         this.wakeGuardWaiters(guardState);
         return;
       }
-      if (resolution === "allow") {
-        this.emitInboundDelivered(peer, sanitizedMsg);
-        this.pushApprovedInbound(peer, guardState, sanitizedMsg);
-      } else if (resolution === "drop" || resolution === "timeout" || resolution === "cancel") {
+
+      // decision.action === "hold"
+      const enqueued = this.watchHttp.enqueueApproval(peer.channelId, {
+        direction: "in",
+        preview: sanitizedMsg.text,
+        reason: decision.reason ?? "strict_approval_required",
+        at: sanitizedMsg.sent_at,
+        ...(sender ? { sender } : {}),
+        ...(to ? { to } : {}),
+        ...(sanitizedMsg.sanitized_hidden_chars
+          ? { sanitizedHiddenChars: sanitizedMsg.sanitized_hidden_chars }
+          : {}),
+      });
+
+      if (!enqueued) {
+        releaseInFlight();
         guardState.droppedInboundCount++;
         this.wakeGuardWaiters(guardState);
-      } else {
-        this.wakeGuardWaiters(guardState);
+        return;
       }
-    });
+
+      const pendingBytes = Buffer.byteLength(sanitizedMsg.text, "utf8");
+      releaseInFlight();
+      guardState.pendingInboundIds.add(enqueued.id);
+      guardState.pendingInboundBytes += pendingBytes;
+      this.wakeGuardWaiters(guardState);
+
+      void enqueued.promise.then((resolution) => {
+        guardState.pendingInboundIds.delete(enqueued.id);
+        guardState.pendingInboundBytes = Math.max(0, guardState.pendingInboundBytes - pendingBytes);
+        if (this.channels.get(peer.channelId) !== peer || (peer.status as string) === "closed") {
+          this.wakeGuardWaiters(guardState);
+          return;
+        }
+        if (resolution === "allow") {
+          this.emitInboundDelivered(peer, sanitizedMsg);
+          this.pushApprovedInbound(peer, guardState, sanitizedMsg);
+        } else if (resolution === "drop" || resolution === "timeout" || resolution === "cancel") {
+          guardState.droppedInboundCount++;
+          this.wakeGuardWaiters(guardState);
+        } else {
+          this.wakeGuardWaiters(guardState);
+        }
+      });
+    } finally {
+      releaseInFlight();
+    }
   }
 
   private clearEvictionTimer(peer: ChannelPeer): void {
@@ -672,6 +710,19 @@ export class AgentChannelMcpRuntime {
   }
 
   private attachPeerEvents(peer: ChannelPeer, guardState: ChannelGuardState): void {
+    // Expose guard queue occupancy to ChannelPeer / GroupRoomPeer so overflow is enforced
+    // BEFORE acknowledging any excess message over the wire.
+    peer.setExternalUnreadStats(() => ({
+      count:
+        guardState.approvedInbound.length +
+        guardState.pendingInboundIds.size +
+        guardState.inFlightInboundCount,
+      bytes:
+        guardState.approvedBytes +
+        guardState.pendingInboundBytes +
+        guardState.inFlightInboundBytes,
+    }));
+
     peer.on("connected", () => {
       if (guardState.connectedAt === null) {
         guardState.connectedAt = Date.now();
@@ -786,12 +837,16 @@ export class AgentChannelMcpRuntime {
 
       // Independently redact at the telemetry boundary so concurrent sends, pre-join flushes,
       // or transport recovery can NEVER leak raw detected secrets into Watch HTTP or Watch Bus.
+      // Distinguish display-only masking after Allow Once (redacted omitted) from messages that
+      // were actually redacted before transmission (redacted: true).
       const telemetryScan = scanSecrets(msg.text);
       const telemetryText = telemetryScan.detected ? telemetryScan.redacted_preview : msg.text;
-      const wasRedacted =
-        telemetryScan.detected ||
-        guardState.redactedOutgoingIds.delete(msg.id) ||
-        msg.text.includes("[REDACTED:");
+      const queuedRedacted = guardState.redactedOutgoingIds.delete(msg.id);
+      const transmittedRedacted =
+        !telemetryScan.detected && (queuedRedacted || guardState.activeRedactedSend);
+      if (guardState.activeRedactedSend) {
+        guardState.activeRedactedSend = false;
+      }
 
       this.watchHttp?.recordMessage(peer.channelId, {
         id: msg.id,
@@ -800,7 +855,7 @@ export class AgentChannelMcpRuntime {
         at: msg.sent_at,
         ...(sender ? { sender } : {}),
         ...(to ? { to } : {}),
-        ...(wasRedacted ? { redacted: true } : {}),
+        ...(transmittedRedacted ? { redacted: true } : {}),
       });
       this.watchBus?.broadcast({
         type: "message_out",
@@ -1546,12 +1601,18 @@ export class AgentChannelMcpRuntime {
 
           const sendTo = boundPeerId ?? to;
           guardState.hasSentOutbound = true;
-          const result = await peer.send(
-            textToSend,
-            sendTo !== undefined ? { to: sendTo } : undefined,
-          );
-          if (wasRedacted && result.status === "queued_until_peer_joins") {
-            guardState.redactedOutgoingIds.add(result.message_id);
+          guardState.activeRedactedSend = wasRedacted;
+          let result;
+          try {
+            result = await peer.send(
+              textToSend,
+              sendTo !== undefined ? { to: sendTo } : undefined,
+            );
+            if (wasRedacted && result.status === "queued_until_peer_joins") {
+              guardState.redactedOutgoingIds.add(result.message_id);
+            }
+          } finally {
+            guardState.activeRedactedSend = false;
           }
 
           return jsonToolResult({

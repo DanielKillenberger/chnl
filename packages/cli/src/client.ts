@@ -401,6 +401,7 @@ export class ChannelPeer extends EventEmitter {
   private readonly preJoinQueue: ReceivedMessage[] = [];
   private readonly unread: BufferedInboundMessage[] = [];
   private unreadBytes = 0;
+  private externalUnreadStats: (() => { count: number; bytes: number }) | null = null;
   private readonly recvWaiters = new Set<() => void>();
   private readonly pendingAcks = new Map<string, (delivered: boolean) => void>();
   private readonly connectedPromise: Promise<void>;
@@ -958,6 +959,14 @@ export class ChannelPeer extends EventEmitter {
     return this.group ? this.group.unreadByteLength : this.unreadBytes;
   }
 
+  setExternalUnreadStats(fn: (() => { count: number; bytes: number }) | null): void {
+    if (this.group) {
+      this.group.setExternalUnreadStats(fn);
+      return;
+    }
+    this.externalUnreadStats = fn;
+  }
+
   clearUnread(): void {
     if (this.group) {
       this.group.clearUnread();
@@ -1370,9 +1379,10 @@ export class ChannelPeer extends EventEmitter {
   ): void {
     if (envelope.type === "msg") {
       const msgBytes = utf8Encode(envelope.text).length;
+      const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
-        this.unread.length + 1 > MAX_UNREAD_MESSAGES ||
-        this.unreadBytes + msgBytes > MAX_UNREAD_BYTES
+        this.unread.length + ext.count + 1 > MAX_UNREAD_MESSAGES ||
+        this.unreadBytes + ext.bytes + msgBytes > MAX_UNREAD_BYTES
       ) {
         // Close cleanly without acknowledging the message we cannot buffer.
         if (this.session) {
