@@ -437,48 +437,61 @@ function buildCodexTomlBlock(
   return lines.join("\n");
 }
 
+/**
+ * Every harness config this installer knows about. Antigravity has two entries sharing the id
+ * `antigravity`: Antigravity 2.0 (`agy` CLI / ACP) reads `~/.gemini/config/mcp_config.json`, while
+ * the legacy Antigravity IDE reads `~/.gemini/antigravity/mcp_config.json`.
+ */
 export function detectHarnesses(home = getHomeDir()): HarnessTarget[] {
-  const specs: Array<Omit<HarnessTarget, "detected"> & { probeDir: string }> = [
+  const gemini = join(home, ".gemini");
+  const specs: Array<Omit<HarnessTarget, "detected"> & { probeDirs: string[] }> = [
     {
       id: "claude",
       label: "Claude Code",
       configPath: join(home, ".claude.json"),
-      probeDir: join(home, ".claude"),
+      probeDirs: [join(home, ".claude")],
       format: "json",
     },
     {
       id: "codex",
       label: "Codex",
       configPath: join(home, ".codex", "config.toml"),
-      probeDir: join(home, ".codex"),
+      probeDirs: [join(home, ".codex")],
       format: "toml",
     },
     {
       id: "cursor",
       label: "Cursor",
       configPath: join(home, ".cursor", "mcp.json"),
-      probeDir: join(home, ".cursor"),
+      probeDirs: [join(home, ".cursor")],
       format: "json",
     },
     {
       id: "antigravity",
       label: "Antigravity",
-      configPath: join(home, ".gemini", "antigravity", "mcp_config.json"),
-      probeDir: join(home, ".gemini", "antigravity"),
+      configPath: join(gemini, "config", "mcp_config.json"),
+      probeDirs: [join(gemini, "config"), join(gemini, "antigravity-cli"), join(gemini, "antigravity-acp")],
+      format: "json",
+    },
+    {
+      id: "antigravity",
+      label: "Antigravity (legacy IDE)",
+      configPath: join(gemini, "antigravity", "mcp_config.json"),
+      probeDirs: [join(gemini, "antigravity")],
       format: "json",
     },
     {
       id: "openclaw",
       label: "OpenClaw",
       configPath: join(home, ".openclaw", "openclaw.json"),
-      probeDir: join(home, ".openclaw"),
+      probeDirs: [join(home, ".openclaw")],
       format: "json",
     },
   ];
 
-  return specs.map(({ probeDir, ...rest }) => ({
+  return specs.map(({ probeDirs, ...rest }) => ({
     ...rest,
-    detected: existsSync(rest.configPath) || existsSync(probeDir),
+    detected: existsSync(rest.configPath) || probeDirs.some((dir) => existsSync(dir)),
   }));
 }
 
@@ -557,12 +570,13 @@ function upsertJsonConfig(
       root = parsed as Record<string, unknown>;
     }
   }
-  const existingServers =
-    typeof root.mcpServers === "object" &&
-    root.mcpServers !== null &&
-    !Array.isArray(root.mcpServers)
-      ? (root.mcpServers as Record<string, unknown>)
-      : {};
+  if (
+    root.mcpServers !== undefined &&
+    (typeof root.mcpServers !== "object" || root.mcpServers === null || Array.isArray(root.mcpServers))
+  ) {
+    throw new Error(`Expected "mcpServers" to be a JSON object in ${filePath}; refusing to overwrite it`);
+  }
+  const existingServers = (root.mcpServers ?? {}) as Record<string, unknown>;
 
   const preserved = extractExistingGuardConfig(existingServers.agentchannel);
   const effective = applyPreservedGuard(invocation, relayUrl, preserved);
@@ -859,13 +873,14 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
   let selected = targets.filter((t) => t.detected);
   if (options.target) {
     const normalized = options.target.toLowerCase();
-    const found = targets.find((t) => t.id === normalized);
-    if (!found) {
-      throw new Error(
-        `Unknown target "${options.target}". Choose one of: ${targets.map((t) => t.id).join(", ")}`,
-      );
+    const matches = targets.filter((t) => t.id === normalized);
+    if (matches.length === 0) {
+      const ids = [...new Set(targets.map((t) => t.id))];
+      throw new Error(`Unknown target "${options.target}". Choose one of: ${ids.join(", ")}`);
     }
-    selected = [found];
+    // An explicit target always writes its primary (first) config, plus any other config of the
+    // same harness already present on this machine (e.g. a legacy Antigravity IDE install).
+    selected = matches.filter((t, i) => i === 0 || t.detected);
   }
 
   if (usesIsolatedLauncher) {
@@ -886,14 +901,31 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
   const updated: string[] = [];
   const lines = ["Installed agentchannel MCP server:"];
 
+  const done: string[] = [];
+  const failures: string[] = [];
+
+  // One unreadable or unsafe config must not stop the other selected configs from being updated.
   for (const target of selected) {
-    if (target.format === "json") {
-      upsertJsonConfig(target.configPath, invocation, normalizedRelayUrl);
-    } else {
-      upsertCodexToml(target.configPath, invocation, normalizedRelayUrl);
+    try {
+      if (target.format === "json") {
+        upsertJsonConfig(target.configPath, invocation, normalizedRelayUrl);
+      } else {
+        upsertCodexToml(target.configPath, invocation, normalizedRelayUrl);
+      }
+    } catch (err) {
+      failures.push(`${target.label} (${target.configPath}): ${(err as Error).message}`);
+      continue;
     }
-    updated.push(target.id);
+    if (!updated.includes(target.id)) {
+      updated.push(target.id);
+    }
+    done.push(`${target.label} (${target.configPath})`);
     lines.push(`  ✓ ${target.label} (${target.configPath})`);
+  }
+
+  if (failures.length > 0) {
+    const updatedNote = done.length > 0 ? ` Updated: ${done.join("; ")}.` : "";
+    throw new Error(`Could not update ${failures.join("; ")}.${updatedNote}`);
   }
 
   lines.push("", "Restart your agent harness to load the new channel_* MCP tools.");
