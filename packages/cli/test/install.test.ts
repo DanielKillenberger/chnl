@@ -560,8 +560,8 @@ describe("CLI install and config helpers", () => {
     execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
 
     const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
-    expect(pkgJson.version).toBe("0.2.2");
-    expect(PACKAGE_VERSION).toBe("0.2.2");
+    expect(pkgJson.version).toBe("0.3.0");
+    expect(PACKAGE_VERSION).toBe("0.3.0");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -592,7 +592,7 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("0.2.2");
+    expect(packedPkg.version).toBe("0.3.0");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
     expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
@@ -612,6 +612,6 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("0.2.2");
+    expect(cliVersion).toBe("0.3.0");
   }, 20_000);
 });
