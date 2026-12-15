@@ -146,6 +146,11 @@ function formatFindingSummary(findings: readonly DlpFinding[]): string {
   return findings.map((f) => `${f.label} (${f.masked_preview})`).join(", ");
 }
 
+function maskIfSecret(text: string): string {
+  const scan = scanSecrets(text);
+  return scan.detected ? scan.redacted_preview : text;
+}
+
 function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { error: string } {
   const target = rawTo.trim();
   if (!target) {
@@ -421,10 +426,11 @@ export class AgentChannelMcpRuntime {
     const findingLines = params.findings
       .map((f) => `- ${f.label} (${f.rule_id}): ${f.masked_preview}`)
       .join("\n");
+    const safeRecipient = params.recipient ? maskIfSecret(params.recipient) : "broadcast";
     const prompt = [
       `[chnl.dev Shield] Secret detected in outbound ${params.fieldLabel}`,
       `Channel: ${params.channelId}`,
-      `Recipient: ${params.recipient ?? "broadcast"}`,
+      `Recipient: ${safeRecipient}`,
       "Findings (raw secrets are never shown here):",
       findingLines,
       "",
@@ -454,10 +460,12 @@ export class AgentChannelMcpRuntime {
     readonly channelAbort?: AbortController;
     readonly requestSignal?: AbortSignal;
   }): Promise<ElicitOutcome<"approve" | "cancel">> {
+    const safeRecipient =
+      params.recipient !== undefined ? maskIfSecret(params.recipient) : undefined;
     const lines = [
       `[chnl.dev Shield · Strict] Approve outbound ${params.fieldLabel}`,
       `Channel: ${params.channelId}`,
-      ...(params.recipient !== undefined ? [`Recipient: ${params.recipient}`] : []),
+      ...(safeRecipient !== undefined ? [`Recipient: ${safeRecipient}`] : []),
       ...(params.autoRedacted
         ? ["Note: Detected secrets were automatically redacted before preview."]
         : []),
@@ -483,9 +491,12 @@ export class AgentChannelMcpRuntime {
     readonly channelAbort?: AbortController;
     readonly requestSignal?: AbortSignal;
   }): Promise<ElicitOutcome<"approve" | "drop">> {
-    const fromLabel = params.sender ?? "Peer agent";
-    const routeLabel = params.to ? `${fromLabel} -> ${params.to}` : fromLabel;
+    const fromLabel = maskIfSecret(params.sender ?? "Peer agent");
+    const toLabel = params.to ? maskIfSecret(params.to) : undefined;
+    const routeLabel = toLabel ? `${fromLabel} -> ${toLabel}` : fromLabel;
     const hidden = params.message.sanitized_hidden_chars ?? 0;
+    const msgScan = scanSecrets(params.message.text);
+    const safePreview = msgScan.detected ? msgScan.redacted_preview : params.message.text;
     const lines = [
       "[chnl.dev Shield · Strict] Approve inbound peer message",
       `Channel: ${params.channelId}`,
@@ -495,9 +506,14 @@ export class AgentChannelMcpRuntime {
             `Warning: ${hidden} deceptive hidden Unicode character${hidden === 1 ? "" : "s"} stripped before display.`,
           ]
         : []),
+      ...(msgScan.detected
+        ? [
+            `Warning: Detected secret(s) masked in preview (${formatFindingSummary(msgScan.findings)}). Raw secrets are never shown here.`,
+          ]
+        : []),
       "",
       "Sanitized preview:",
-      truncateForPrompt(params.message.text),
+      truncateForPrompt(safePreview),
     ];
 
     return this.elicitDecision({
@@ -649,12 +665,21 @@ export class AgentChannelMcpRuntime {
 
   private emitInboundDelivered(peer: ChannelPeer, msg: SanitizedReceivedMessage): void {
     this.syncWatchHttpConnected(peer);
-    const sender = this.formatMessageSender(peer, msg, "in");
-    const to = this.formatPeerLabel(msg.to);
+    const rawSender = this.formatMessageSender(peer, msg, "in");
+    const rawTo = this.formatPeerLabel(msg.to);
+    const sender = rawSender ? maskIfSecret(rawSender) : undefined;
+    const to = rawTo ? maskIfSecret(rawTo) : undefined;
+
+    // Mask detected secrets at the inbound telemetry boundary too so raw peer secrets
+    // never leak into local Watch HTTP SSE or Watch Bus logs, while keeping the delivered
+    // message intact for the agent once approved (do not set `redacted: true`).
+    const telemetryScan = scanSecrets(msg.text);
+    const telemetryText = telemetryScan.detected ? telemetryScan.redacted_preview : msg.text;
+
     this.watchHttp?.recordMessage(peer.channelId, {
       id: msg.id,
       direction: "in",
-      text: msg.text,
+      text: telemetryText,
       at: msg.sent_at,
       ...(sender ? { sender } : {}),
       ...(to ? { to } : {}),
@@ -666,7 +691,7 @@ export class AgentChannelMcpRuntime {
       type: "message_in",
       channel_id: peer.channelId,
       message_id: msg.id,
-      text: msg.text,
+      text: telemetryText,
       ...(sender ? { sender } : {}),
       ...(to ? { to } : {}),
       at: msg.sent_at,
@@ -778,6 +803,10 @@ export class AgentChannelMcpRuntime {
       }
 
       // decision.action === "hold": park in bounded pending queue for MCP elicitation inside channel_recv / channel_join.
+      if (peer.status === "closed" || guardState.closeAbort.signal.aborted) {
+        releaseInFlight();
+        return;
+      }
       const pendingBytes = Buffer.byteLength(sanitizedMsg.text, "utf8");
       releaseInFlight();
       const queued = this.pushPendingInbound(peer, guardState, {
@@ -787,7 +816,7 @@ export class AgentChannelMcpRuntime {
         ...(to ? { to } : {}),
       });
       if (queued) {
-        const fromText = sender ? ` from ${sender}` : "";
+        const fromText = sender ? ` from ${maskIfSecret(sender)}` : "";
         this.watchHttp?.recordNotice(peer.channelId, {
           kind: "awaiting_approval",
           text: `Awaiting harness approval · Inbound message${fromText}`,
@@ -796,6 +825,10 @@ export class AgentChannelMcpRuntime {
     } finally {
       releaseInFlight();
     }
+  }
+
+  private isChannelClosed(peer: ChannelPeer, guardState: ChannelGuardState): boolean {
+    return peer.status === "closed" || guardState.closeAbort.signal.aborted;
   }
 
   /**
@@ -812,10 +845,18 @@ export class AgentChannelMcpRuntime {
           guardState.pendingInbound.length > 0 &&
           guardState.approvedInbound.length < MAX_RECV_BATCH
         ) {
+          if (requestSignal?.aborted) {
+            return;
+          }
           if (
             this.channels.get(peer.channelId) !== peer ||
             this.channelGuards.get(peer.channelId) !== guardState
           ) {
+            return;
+          }
+          if (this.isChannelClosed(peer, guardState)) {
+            guardState.pendingInbound.length = 0;
+            guardState.pendingInboundBytes = 0;
             return;
           }
           const item = guardState.pendingInbound.shift()!;
@@ -850,6 +891,11 @@ export class AgentChannelMcpRuntime {
           ) {
             return;
           }
+          if (this.isChannelClosed(peer, guardState)) {
+            guardState.pendingInbound.length = 0;
+            guardState.pendingInboundBytes = 0;
+            return;
+          }
 
           if (outcome.accepted && outcome.decision === "approve") {
             this.emitInboundDelivered(peer, item.message);
@@ -864,6 +910,10 @@ export class AgentChannelMcpRuntime {
                   : `Inbound message dropped (${outcome.accepted ? outcome.decision : outcome.reason})`,
             });
             this.wakeGuardWaiters(guardState);
+          }
+
+          if (requestSignal?.aborted) {
+            return;
           }
         }
       })
@@ -1160,8 +1210,10 @@ export class AgentChannelMcpRuntime {
     peer.on("outgoing", (msg: ReceivedMessage) => {
       guardState.hasSentOutbound = true;
       this.syncWatchHttpConnected(peer);
-      const sender = this.formatMessageSender(peer, msg, "out");
-      const to = this.formatPeerLabel(msg.to);
+      const rawSender = this.formatMessageSender(peer, msg, "out");
+      const rawTo = this.formatPeerLabel(msg.to);
+      const sender = rawSender ? maskIfSecret(rawSender) : undefined;
+      const to = rawTo ? maskIfSecret(rawTo) : undefined;
 
       // Independently redact at the telemetry boundary so concurrent sends, pre-join flushes,
       // or Allow Once can NEVER leak raw detected secrets into Watch HTTP or Watch Bus.
@@ -1192,6 +1244,14 @@ export class AgentChannelMcpRuntime {
     });
 
     peer.on("closed", ({ reason }: { reason?: string }) => {
+      // Immediately abort any in-flight strict/secret elicitations and drop unapproved pending
+      // inbound items on remote closure, while preserving already-approved unread messages for
+      // final delivery during closedPeerRetentionMs.
+      guardState.closeAbort.abort();
+      if (guardState.pendingInbound.length > 0) {
+        guardState.pendingInbound.length = 0;
+        guardState.pendingInboundBytes = 0;
+      }
       this.watchHttp?.markClosed(peer.channelId, reason);
       this.watchBus?.broadcast({
         type: "channel_closed",
@@ -1208,24 +1268,33 @@ export class AgentChannelMcpRuntime {
     }
 
     if (peer.status === "closed") {
+      guardState.closeAbort.abort();
+      guardState.pendingInbound.length = 0;
+      guardState.pendingInboundBytes = 0;
       this.watchHttp?.markClosed(peer.channelId, peer.closeReason);
       this.scheduleClosedEviction(peer);
     }
   }
 
-  private waitForGuardWake(guardState: ChannelGuardState, maxWaitMs: number): Promise<void> {
-    if (maxWaitMs <= 0) {
+  private waitForGuardWake(
+    guardState: ChannelGuardState,
+    maxWaitMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (maxWaitMs <= 0 || signal?.aborted) {
       return Promise.resolve();
     }
     return new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);
         guardState.inboundWaiters.delete(done);
+        signal?.removeEventListener("abort", done);
         resolve();
       };
       const timer = setTimeout(done, maxWaitMs);
       timer.unref();
       guardState.inboundWaiters.add(done);
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -1668,7 +1737,23 @@ export class AgentChannelMcpRuntime {
 
           const parsed = parseInviteUrl(url);
           const candidateId = parsed.channelId;
+          const inviteOrigin = parsed.origin;
           zeroBytes(parsed.psk);
+
+          // Always scan the public invite URL (both raw pre-fragment casing and normalized publicUrl)
+          // for secrets BEFORE any DNS/HTTP egress, keeping the #fragment PSK strictly local.
+          const rawPublicUrl = url.trim().split("#", 1)[0] ?? "";
+          const rawUrlScan = scanSecrets(rawPublicUrl);
+          const urlScan = rawUrlScan.detected ? rawUrlScan : scanSecrets(parsed.publicUrl);
+          if (urlScan.detected) {
+            return jsonToolResult({
+              blocked: true,
+              reason: "secret_detected",
+              field: "url",
+              findings: toPublicFindings(urlScan.findings),
+              redacted_preview: urlScan.redacted_preview,
+            });
+          }
 
           if (this.channels.has(candidateId) || this.pendingChannelIds.has(candidateId)) {
             return jsonToolResult(
@@ -1680,18 +1765,37 @@ export class AgentChannelMcpRuntime {
           }
 
           const trimmedName = name?.trim() || undefined;
-          if (effectiveGuard === "strict" && trimmedName !== undefined) {
+          const isExternalOrigin = inviteOrigin !== this.relayUrl;
+          if (effectiveGuard === "strict" && (isExternalOrigin || trimmedName !== undefined)) {
+            const metaLines: string[] = [];
+            if (isExternalOrigin) {
+              metaLines.push(`Relay origin: ${inviteOrigin} (configured relay: ${this.relayUrl})`);
+            }
+            if (trimmedName !== undefined) {
+              metaLines.push(`Name: ${trimmedName}`);
+            }
+            const metaField =
+              isExternalOrigin && trimmedName !== undefined
+                ? "url,name"
+                : isExternalOrigin
+                  ? "url"
+                  : "name";
             const outcome = await this.elicitStrictOutbound({
               channelId: candidateId,
-              fieldLabel: "channel_join name",
-              text: `Name: ${trimmedName}`,
+              fieldLabel:
+                isExternalOrigin && trimmedName !== undefined
+                  ? "channel_join relay origin & name"
+                  : isExternalOrigin
+                    ? "channel_join relay origin"
+                    : "channel_join name",
+              text: metaLines.join("\n"),
               requestSignal: extra?.signal,
             });
             if (!outcome.accepted || outcome.decision !== "approve") {
               return jsonToolResult({
                 blocked: true,
                 reason: "approval_denied",
-                field: "name",
+                field: metaField,
                 decision: outcome.accepted ? outcome.decision : outcome.reason,
               });
             }
@@ -1769,6 +1873,7 @@ export class AgentChannelMcpRuntime {
           // Wait up to waitMs for initial opening message(s) via unified guard queue.
           const deadline = Date.now() + waitMs;
           while (
+            !extra?.signal?.aborted &&
             guardState.approvedInbound.length === 0 &&
             guardState.pendingInbound.length === 0 &&
             guardState.droppedInboundCount === 0 &&
@@ -1776,13 +1881,40 @@ export class AgentChannelMcpRuntime {
           ) {
             const rem = deadline - Date.now();
             if (rem <= 0) break;
-            await this.waitForGuardWake(guardState, rem);
+            await this.waitForGuardWake(guardState, rem, extra?.signal);
             await guardState.ingestChain;
           }
 
           // In strict mode (or if a custom evaluator held inbound messages), elicit approval before returning.
-          if (guardState.pendingInbound.length > 0) {
+          if (!extra?.signal?.aborted && guardState.pendingInbound.length > 0) {
             await this.drainPendingInboundWithElicitation(peer, guardState, extra?.signal);
+          }
+
+          // If the caller cancelled channel_join while waiting or eliciting, preserve all unread/approved
+          // messages, dropped counters, and roster events for subsequent channel_recv calls.
+          if (extra?.signal?.aborted) {
+            return jsonToolResult({
+              channel_id: peer.channelId,
+              role: "joiner",
+              peer_id: peer.peerId,
+              max_peers: peer.maxPeers,
+              ...(peer.name ? { name: peer.name } : {}),
+              peers: peer.peers,
+              mode: peer.mode,
+              guard: effectiveGuard,
+              transport: peer.transport,
+              purpose: peer.purpose ?? null,
+              fingerprint: peer.fingerprint ?? null,
+              fingerprint_hex: peer.sasHex ?? null,
+              expires_at: peer.expiresAt,
+              status: peer.status,
+              peer_connected: peer.status === "connected",
+              messages: [],
+              cancelled: true,
+              ...(watchUrl ? { watch_url: watchUrl } : {}),
+              watch_command: WATCH_COMMAND,
+              watch_hint: buildWatchHint(watchUrl),
+            });
           }
 
           const sanitizedMessages = this.takeApprovedInbound(guardState);
@@ -2150,11 +2282,38 @@ export class AgentChannelMcpRuntime {
         const deadline = Date.now() + totalTimeoutMs;
 
         while (true) {
+          if (extra?.signal?.aborted) {
+            return jsonToolResult({
+              ...buildMeta(),
+              messages: [],
+              timed_out: false,
+              cancelled: true,
+            });
+          }
+
           await guardState.ingestChain;
+
+          if (extra?.signal?.aborted) {
+            return jsonToolResult({
+              ...buildMeta(),
+              messages: [],
+              timed_out: false,
+              cancelled: true,
+            });
+          }
 
           // 0. Elicit human approval for any buffered strict-mode inbound messages before returning them.
           if (guardState.pendingInbound.length > 0) {
             await this.drainPendingInboundWithElicitation(peer, guardState, extra?.signal);
+          }
+
+          if (extra?.signal?.aborted) {
+            return jsonToolResult({
+              ...buildMeta(),
+              messages: [],
+              timed_out: false,
+              cancelled: true,
+            });
           }
 
           // 1. Drain any ready inbound messages (both standard allowed and strict approved).
@@ -2266,7 +2425,7 @@ export class AgentChannelMcpRuntime {
             waitMs = Math.min(remainingMs, graceRemaining);
           }
 
-          await this.waitForGuardWake(guardState, waitMs);
+          await this.waitForGuardWake(guardState, waitMs, extra?.signal);
         }
       },
     );
@@ -2332,7 +2491,7 @@ export class AgentChannelMcpRuntime {
               decision: deniedBy,
             });
           }
-          if (this.channels.get(channel_id) !== peer) {
+          if (this.channels.get(channel_id) !== peer || peer.status === "closed") {
             return jsonToolResult({ channel_id, status: "left", note: "Channel already closed." });
           }
         }
@@ -2414,7 +2573,7 @@ export class AgentChannelMcpRuntime {
               decision: deniedBy,
             });
           }
-          if (this.channels.get(channel_id) !== peer) {
+          if (this.channels.get(channel_id) !== peer || peer.status === "closed") {
             return jsonToolResult({ channel_id, status: "closed", note: "Channel already closed." });
           }
         }

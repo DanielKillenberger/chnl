@@ -4,10 +4,10 @@
 
 - `pnpm typecheck` — passed across `@agentchannel/protocol`, `@agentchannel/worker`, and `chnl-dev`.
 - `pnpm build` — passed (protocol, worker dry-run `191.56 KiB` / `92.19 KiB` gzip, CLI bundle).
-- `pnpm test` — **94/94 passed**:
+- `pnpm test` — **99/99 passed**:
   - `@agentchannel/protocol`: 20/20 passed
   - `@agentchannel/worker`: 17/17 passed (including `/llms.txt` `< 2 KiB` and `/security` `< 16 KiB` budgets)
-  - `chnl-dev` (`packages/cli`): 57/57 passed across 8 test files, including `guard-dlp.test.ts` (10 tests) and `guard-adversarial.test.ts` (6 exploit-regression suites covering `watch_url` self-approval/downgrade, strict guard floor enforcement, 7-field canary sweep, strict covert-channel sweep, inbound metadata hygiene, and elicitation fail-closed edge cases).
+  - `chnl-dev` (`packages/cli`): 62/62 passed across 8 test files, including `guard-dlp.test.ts` (10 tests) and `guard-adversarial.test.ts` (11 exploit-regression suites covering `watch_url` self-approval/downgrade, strict guard floor enforcement, 7-field canary sweep with zero-egress HTTP/WS instrumentation, strict covert-channel sweep, inbound metadata hygiene, elicitation fail-closed edge cases, invite URL/origin secret & external-relay gating, mid-token stealth-Unicode DLP offsets, strict inbound secret masking, immediate remote-close elicitation abort, and non-destructive MCP request cancellation).
 
 ## Live Browser & Visual QA
 

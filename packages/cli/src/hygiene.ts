@@ -51,6 +51,93 @@ function isLegitimateJoiner(ch: string, prev: string | undefined, next: string |
   return false;
 }
 
+export interface InboundHygieneWithMapResult {
+  readonly text: string;
+  readonly sanitized_hidden_chars: number;
+  /** Maps each UTF-16 code unit index in `text` to its UTF-16 start offset in the original input. */
+  readonly unitStart: readonly number[];
+  /** Maps each UTF-16 code unit index in `text` to its exclusive UTF-16 end offset in the original input. */
+  readonly unitEnd: readonly number[];
+}
+
+function isAlwaysStrippedCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0xe0000 && cp <= 0xe007f) || // Unicode Tag block
+    (cp >= 0x202a && cp <= 0x202e) || // Bidi overrides
+    (cp >= 0x2066 && cp <= 0x2069) || // Bidi isolates
+    (cp >= 0xe0100 && cp <= 0xe01ef) || // Variation Selectors Supplement
+    cp === 0x200b ||
+    (cp >= 0x2060 && cp <= 0x2064) ||
+    cp === 0xfeff ||
+    cp === 0x180e
+  );
+}
+
+/**
+ * Strip stealth/deceptive invisible Unicode in O(N) while preserving an exact UTF-16 offset map
+ * back to the original input string (used by DLP to map obfuscated matches to original spans).
+ */
+export function sanitizeInboundTextWithMap(input: string): InboundHygieneWithMapResult {
+  if (input.length === 0) {
+    return { text: "", sanitized_hidden_chars: 0, unitStart: [], unitEnd: [] };
+  }
+
+  let stripped = 0;
+  const stage1: Array<{ ch: string; start: number; end: number }> = [];
+  for (let i = 0; i < input.length; ) {
+    const cp = input.codePointAt(i)!;
+    const len = cp > 0xffff ? 2 : 1;
+    if (isAlwaysStrippedCodePoint(cp)) {
+      stripped++;
+    } else {
+      stage1.push({ ch: input.slice(i, i + len), start: i, end: i + len });
+    }
+    i += len;
+  }
+
+  // Strip runs of 2+ U+200C/U+200D (matching REPEATED_JOINER_RE)
+  const stage2: Array<{ ch: string; start: number; end: number }> = [];
+  for (let i = 0; i < stage1.length; ) {
+    const item = stage1[i]!;
+    if (item.ch === "\u200C" || item.ch === "\u200D") {
+      let j = i + 1;
+      while (j < stage1.length && (stage1[j]!.ch === "\u200C" || stage1[j]!.ch === "\u200D")) {
+        j++;
+      }
+      if (j - i >= 2) {
+        stripped += j - i;
+        i = j;
+        continue;
+      }
+    }
+    stage2.push(item);
+    i++;
+  }
+
+  // Strip any remaining isolated U+200C/U+200D outside recognized emoji/script joining contexts
+  let text = "";
+  const unitStart: number[] = [];
+  const unitEnd: number[] = [];
+  for (let i = 0; i < stage2.length; i++) {
+    const item = stage2[i]!;
+    if (item.ch === "\u200C" || item.ch === "\u200D") {
+      const prev = i > 0 ? stage2[i - 1]!.ch : undefined;
+      const next = i + 1 < stage2.length ? stage2[i + 1]!.ch : undefined;
+      if (!isLegitimateJoiner(item.ch, prev, next)) {
+        stripped++;
+        continue;
+      }
+    }
+    text += item.ch;
+    for (let k = 0; k < item.ch.length; k++) {
+      unitStart.push(item.start);
+      unitEnd.push(item.end);
+    }
+  }
+
+  return { text, sanitized_hidden_chars: stripped, unitStart, unitEnd };
+}
+
 /**
  * Strip stealth/deceptive invisible Unicode from inbound peer messages while preserving
  * legitimate emoji ZWJ sequences (e.g. 👨‍👩‍👧‍👦), VS16 presentation selectors (⚡), and

@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_BYTES, utf8Encode } from "@agentchannel/protocol";
+import { MAX_MESSAGE_BYTES, parseInviteUrl, utf8Encode, zeroBytes } from "@agentchannel/protocol";
 import { lstatSync, readdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -359,7 +359,8 @@ function checkCliOutbound(
 }
 
 async function handleOpen(flags: Record<string, string | boolean>): Promise<number> {
-  const relayUrl = resolveRelayUrl(typeof flags.relay === "string" ? flags.relay : undefined);
+  const rawRelayFlag = typeof flags.relay === "string" ? flags.relay : undefined;
+  const relayUrl = resolveRelayUrl(rawRelayFlag);
   const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
   const guard = resolveGuardMode(typeof flags.guard === "string" ? flags.guard : undefined);
   const redact = flags.redact === true;
@@ -430,6 +431,28 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
       );
       return 1;
     }
+  }
+
+  // Scan --relay / resolved relay origin for secrets before any DNS/HTTP egress.
+  const rawRelayCandidate = rawRelayFlag?.trim() ?? relayUrl;
+  const relayScanRaw = scanSecrets(rawRelayCandidate);
+  const relayScan = relayScanRaw.detected ? relayScanRaw : scanSecrets(relayUrl);
+  if (relayScan.detected) {
+    process.stdout.write(
+      `${JSON.stringify({
+        blocked: true,
+        reason: "secret_detected",
+        field: "relay",
+        findings: relayScan.findings.map((f) => ({
+          rule_id: f.rule_id,
+          category: f.category,
+          label: f.label,
+          masked_preview: f.masked_preview,
+        })),
+        redacted_preview: relayScan.redacted_preview,
+      })}\n`,
+    );
+    return 1;
   }
 
   if (initialMessage !== undefined) {
@@ -540,6 +563,31 @@ async function handleJoin(
       );
       return 1;
     }
+  }
+
+  // Scan the public invite URL (both raw pre-fragment casing and normalized publicUrl) for secrets
+  // BEFORE any DNS/HTTP egress, keeping the #fragment PSK strictly out of scans and error output.
+  const parsedUrl = parseInviteUrl(url);
+  zeroBytes(parsedUrl.psk);
+  const rawPublicUrl = url.trim().split("#", 1)[0] ?? "";
+  const rawUrlScan = scanSecrets(rawPublicUrl);
+  const originScan = rawUrlScan.detected ? rawUrlScan : scanSecrets(parsedUrl.publicUrl);
+  if (originScan.detected) {
+    process.stdout.write(
+      `${JSON.stringify({
+        blocked: true,
+        reason: "secret_detected",
+        field: "url",
+        findings: originScan.findings.map((f) => ({
+          rule_id: f.rule_id,
+          category: f.category,
+          label: f.label,
+          masked_preview: f.masked_preview,
+        })),
+        redacted_preview: originScan.redacted_preview,
+      })}\n`,
+    );
+    return 1;
   }
 
   if (sendMsg === undefined && !recvOnce && !process.stdin.isTTY) {
