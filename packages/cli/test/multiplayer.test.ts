@@ -1552,6 +1552,10 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
 
   it("rejects two-stage lying relay (Preview=2, Status=2, WS sends ROOM_WELCOME(maxPeers=4)) without sending chat text", async () => {
     const receivedFrames: Uint8Array[] = [];
+    let resolveServerClosed!: () => void;
+    const serverClosed = new Promise<void>((res) => {
+      resolveServerClosed = res;
+    });
     const relay = await startIsolatedMockRelay({
       onGetStatus: () => ({
         status: 200,
@@ -1568,6 +1572,7 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
             Buffer.isBuffer(data) ? new Uint8Array(data) : new Uint8Array(data as ArrayBuffer),
           );
         });
+        ws.once("close", () => resolveServerClosed());
         ws.send(
           encodeRoomWelcome({ myPeerNum: 2, maxPeers: 4, ownerPeerNum: 1, peerNums: [1] }),
           { binary: true },
@@ -1580,12 +1585,17 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
     await expect(
       ChannelPeer.join({ url, mode: "relay", expectedMaxPeers: 2, handshakeTimeoutMs: 2_000 }),
     ).rejects.toThrow(/Unexpected group room frame/i);
+    await serverClosed;
     expect(relay.wsUpgradeAttempts).toBe(1);
     expect(receivedFrames).toHaveLength(0);
   });
 
   it("rejects two-stage lying relay (Preview=4, Status=4, WS sends ROOM_WELCOME(maxPeers=6)) before completing handshake", async () => {
     const receivedFrames: Uint8Array[] = [];
+    let resolveServerClosed!: () => void;
+    const serverClosed = new Promise<void>((res) => {
+      resolveServerClosed = res;
+    });
     const relay = await startIsolatedMockRelay({
       onGetStatus: () => ({
         status: 200,
@@ -1602,6 +1612,7 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
             Buffer.isBuffer(data) ? new Uint8Array(data) : new Uint8Array(data as ArrayBuffer),
           );
         });
+        ws.once("close", () => resolveServerClosed());
         ws.send(
           encodeRoomWelcome({ myPeerNum: 2, maxPeers: 6, ownerPeerNum: 1, peerNums: [1] }),
           { binary: true },
@@ -1614,6 +1625,7 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
     await expect(
       ChannelPeer.join({ url, mode: "relay", expectedMaxPeers: 4, handshakeTimeoutMs: 2_000 }),
     ).rejects.toThrow(/max_peers mismatch/i);
+    await serverClosed;
     expect(relay.wsUpgradeAttempts).toBe(1);
     expect(receivedFrames).toHaveLength(0);
   });
@@ -1698,24 +1710,147 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
     expect(recv.messages[0]?.text).toBe("approved-4-peer-room");
   });
 
-  it.each([0, 1, 17, -1, -2, 2.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
-    "rejects invalid expectedMaxPeers (%s) immediately with zero HTTP requests and zero WS upgrades",
+  it.each([
+    0,
+    1,
+    17,
+    -1,
+    -2,
+    2.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null as unknown as number,
+    "2" as unknown as number,
+    true as unknown as number,
+    {} as unknown as number,
+  ])(
+    "rejects invalid expectedMaxPeers (%s) immediately before invite parsing, P2P probing, HTTP, or WS upgrades",
     async (badValue) => {
       const relay = await startIsolatedMockRelay({});
       cleanups.push(() => relay.close());
 
-      const url = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
-      await expect(
-        ChannelPeer.join({
-          url,
-          mode: "relay",
-          expectedMaxPeers: badValue,
-          handshakeTimeoutMs: 2_000,
-        }),
-      ).rejects.toThrow(/expected_max_peers must be an integer between 2 and 16/i);
+      const validUrl = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
+      let urlReads = 0;
+      let modeReads = 0;
+      let p2pPathReads = 0;
+      const opts = {
+        expectedMaxPeers: badValue,
+        handshakeTimeoutMs: 2_000,
+        get url() {
+          urlReads += 1;
+          return validUrl;
+        },
+        get mode(): "p2p" {
+          modeReads += 1;
+          return "p2p";
+        },
+        get p2pBinaryPath() {
+          p2pPathReads += 1;
+          return "/nonexistent/chnl-p2p";
+        },
+      };
+
+      await expect(ChannelPeer.join(opts)).rejects.toThrow(
+        /expected_max_peers must be an integer between 2 and 16/i,
+      );
+      expect(urlReads).toBe(0);
+      expect(modeReads).toBe(0);
+      expect(p2pPathReads).toBe(0);
       expect(relay.httpRequests).toBe(0);
       expect(relay.wsUpgradeAttempts).toBe(0);
       expect(relay.getWsConnectionCount()).toBe(0);
     },
   );
+
+  it("captures expectedMaxPeers immutably at join() entry even if caller mutates options while HTTP status is in flight (S1/SEC1)", async () => {
+    for (const mutatedValue of [4, undefined]) {
+      let optsRef: {
+        url: string;
+        mode: "relay";
+        expectedMaxPeers?: number;
+        handshakeTimeoutMs: number;
+      };
+      const relay = await startIsolatedMockRelay({
+        onGetStatus: () => {
+          // Mutate the caller's options object while GET /api/channels/<id> is pending
+          optsRef.expectedMaxPeers = mutatedValue;
+          return {
+            status: 200,
+            json: {
+              status: "waiting",
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+              max_peers: 4,
+              peer_count: 1,
+            },
+          };
+        },
+      });
+      cleanups.push(() => relay.close());
+
+      optsRef = {
+        url: formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk()),
+        mode: "relay",
+        expectedMaxPeers: 2,
+        handshakeTimeoutMs: 2_000,
+      };
+      await expect(ChannelPeer.join(optsRef)).rejects.toThrow(
+        /max_peers mismatch.*4.*expected 2/i,
+      );
+      expect(relay.httpRequests).toBe(1);
+      expect(relay.wsUpgradeAttempts).toBe(0);
+      expect(relay.getWsConnectionCount()).toBe(0);
+    }
+  });
+
+  it("reports max_peers mismatch before closed status when expectedMaxPeers mismatches, and preserves closed error when matching or omitted (S2)", async () => {
+    const relay = await startIsolatedMockRelay({
+      onGetStatus: () => ({
+        status: 200,
+        json: {
+          status: "closed",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 4,
+          peer_count: 0,
+        },
+      }),
+    });
+    cleanups.push(() => relay.close());
+
+    const url = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
+    await expect(
+      ChannelPeer.join({ url, mode: "relay", expectedMaxPeers: 2, handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/max_peers mismatch.*4.*expected 2/i);
+
+    await expect(
+      ChannelPeer.join({ url, mode: "relay", expectedMaxPeers: 4, handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/Channel is already closed/i);
+
+    await expect(
+      ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/Channel is already closed/i);
+    expect(relay.wsUpgradeAttempts).toBe(0);
+  });
+
+  it("validates peer name before parsing invite URL so an oversized name never allocates a PSK (SEC2)", async () => {
+    const relay = await startIsolatedMockRelay({});
+    cleanups.push(() => relay.close());
+
+    const validUrl = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
+    let urlReads = 0;
+    await expect(
+      ChannelPeer.join({
+        name: "x".repeat(65),
+        mode: "relay",
+        expectedMaxPeers: 2,
+        get url() {
+          urlReads += 1;
+          return validUrl;
+        },
+      }),
+    ).rejects.toThrow();
+    expect(urlReads).toBe(0);
+    expect(relay.httpRequests).toBe(0);
+    expect(relay.wsUpgradeAttempts).toBe(0);
+  });
 });

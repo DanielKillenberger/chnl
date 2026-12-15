@@ -699,80 +699,20 @@ describe("CLI install and config helpers", () => {
 
   it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 6 tools", async () => {
     const cliDir = resolve(import.meta.dirname, "..");
-    const { spawn } = await import("node:child_process");
-    const child = spawn(process.execPath, [join(cliDir, "dist/bin.js"), "mcp"], {
-      stdio: ["pipe", "pipe", "pipe"],
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(cliDir, "dist/bin.js"), "mcp"],
       env: { ...process.env, AGENTCHANNEL_WATCH_SOCK: join(makeTempHome(), "mcp-smoke.sock") },
     });
-
+    const client = new Client({ name: "smoke-test", version: "0.0.1" });
     try {
-      const responses = new Map<number, Record<string, unknown>>();
-      let buffer = "";
-      let notifyWaiter: (() => void) | null = null;
-
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
-        buffer += chunk;
-        let idx = buffer.indexOf("\n");
-        while (idx !== -1) {
-          const line = buffer.slice(0, idx).trim();
-          buffer = buffer.slice(idx + 1);
-          if (line.length > 0) {
-            const msg = JSON.parse(line) as { id?: number } & Record<string, unknown>;
-            if (typeof msg.id === "number") {
-              responses.set(msg.id, msg);
-              notifyWaiter?.();
-            }
-          }
-          idx = buffer.indexOf("\n");
-        }
-      });
-
-      const waitForId = async (id: number, timeoutMs = 10_000): Promise<Record<string, unknown>> => {
-        const deadline = Date.now() + timeoutMs;
-        while (!responses.has(id)) {
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) {
-            throw new Error(`Timed out waiting for MCP JSON-RPC response id=${id}`);
-          }
-          await new Promise<void>((res) => {
-            const timer = setTimeout(res, Math.min(remaining, 100));
-            notifyWaiter = () => {
-              clearTimeout(timer);
-              res();
-            };
-          });
-        }
-        return responses.get(id)!;
-      };
-
-      const sendJsonRpc = (payload: Record<string, unknown>) => {
-        child.stdin.write(`${JSON.stringify(payload)}\n`);
-      };
-
-      sendJsonRpc({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2024-11-05",
-          capabilities: {},
-          clientInfo: { name: "smoke-test", version: "0.0.1" },
-        },
-      });
-      const initRes = (await waitForId(1)) as {
-        result?: { serverInfo?: { name?: string; version?: string } };
-      };
-      expect(initRes.result?.serverInfo?.version).toBe("0.6.4");
-
-      sendJsonRpc({ jsonrpc: "2.0", method: "notifications/initialized" });
-      sendJsonRpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-
-      const toolsRes = (await waitForId(2)) as {
-        result?: { tools?: Array<{ name: string }> };
-      };
-      const toolNames = (toolsRes.result?.tools ?? []).map((t) => t.name).sort();
-      expect(toolNames).toEqual([
+      await client.connect(transport);
+      expect(client.getServerVersion()?.version).toBe("0.6.4");
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual([
         "channel_close",
         "channel_join",
         "channel_leave",
@@ -781,18 +721,7 @@ describe("CLI install and config helpers", () => {
         "channel_send",
       ]);
     } finally {
-      child.stdin.end();
-      child.kill("SIGTERM");
-      await new Promise<void>((res) => {
-        const timer = setTimeout(() => {
-          child.kill("SIGKILL");
-          res();
-        }, 3_000);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          res();
-        });
-      });
+      await client.close();
     }
   }, 20_000);
 
