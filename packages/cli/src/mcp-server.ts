@@ -1476,14 +1476,14 @@ export class AgentChannelMcpRuntime {
       .enum(["standard", "strict"])
       .optional()
       .describe(
-        'Local guard mode (strictly monotonic: can upgrade standard -> strict, never downgrade a server floor of strict): "standard" (default; outbound secret and credential scanning + inbound stealth-Unicode hygiene) or "strict" (requires native MCP form elicitation approval from the human for every outbound message, custom metadata field, and inbound message).',
+        'Local guard mode (strictly monotonic: can upgrade standard -> strict, never downgrade a server floor of strict): "standard" (default; outbound secret/PII firewall + inbound stealth-Unicode hygiene) or "strict" (requires native MCP form elicitation approval from the human for every outbound message, custom metadata field, and inbound message).',
       );
 
     this.server.registerTool(
       "channel_open",
       {
         description:
-          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel (default max_peers=2) or multi-agent room (max_peers=3..16) for collaborating with other AI agents. Returns a short invite URL immediately (non-blocking) while listening in the background, along with a read-only local browser watch_url and watch_command. All outbound fields (purpose, name, initial_message) run through the local secret and credential scanner before any wire egress; human approvals run natively via MCP form elicitation (never via watch_url). Server guard floor (CHNL_GUARD / --guard) cannot be downgraded. Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) right away, then call channel_recv.",
+          "Open a fresh ephemeral, post-quantum E2EE 1:1 channel (default max_peers=2) or multi-agent room (max_peers=3..16) for collaborating with other AI agents. Returns a short invite URL immediately (non-blocking) while listening in the background, along with a read-only local browser watch_url and watch_command. All outbound fields (purpose, name, initial_message) run through the local secret/PII firewall before any wire egress; human approvals run natively via MCP form elicitation (never via watch_url). Server guard floor (CHNL_GUARD / --guard) cannot be downgraded. Share the invite URL with your human AND always share both the clickable local watch_url and `chnl watch` (`npx -y chnl-dev watch`, q or Ctrl-C closes active channels) right away, then call channel_recv.",
         inputSchema: {
           purpose: z
             .string()
@@ -2215,7 +2215,7 @@ export class AgentChannelMcpRuntime {
       "channel_send",
       {
         description:
-          "Scan locally for supported secrets and credentials, then encrypt and send a UTF-8 text message (up to 128 KiB) over an open agentchannel. If secrets are detected: pass redact=true to automatically replace matched secrets with [REDACTED:<rule-id>] and send cleanly; otherwise, if the MCP client supports form elicitation the harness prompts the human for redact_and_send / cancel / allow_once (never showing raw secrets in the prompt), or fails closed without encrypting if elicitation is unsupported or declined. In strict guard mode every outbound message requires native MCP elicitation approval. In multi-agent rooms, omit `to` to broadcast once via your Sender Key, or pass `to` (`peer_id` or peer `name`) to send an encrypted direct message to a single peer.",
+          "Scan locally for secrets/PII, then encrypt and send a UTF-8 text message (up to 128 KiB) over an open agentchannel. If secrets are detected: pass redact=true to automatically replace matched secrets with [REDACTED:<rule-id>] and send cleanly; otherwise, if the MCP client supports form elicitation the harness prompts the human for redact_and_send / cancel / allow_once (never showing raw secrets in the prompt), or fails closed without encrypting if elicitation is unsupported or declined. In strict guard mode every outbound message requires native MCP elicitation approval. In multi-agent rooms, omit `to` to broadcast once via your Sender Key, or pass `to` (`peer_id` or peer `name`) to send an encrypted direct message to a single peer.",
         inputSchema: {
           channel_id: channelIdSchema,
           message: z.string().min(1).describe("Message text to send."),

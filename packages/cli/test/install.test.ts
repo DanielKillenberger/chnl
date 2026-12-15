@@ -560,8 +560,8 @@ describe("CLI install and config helpers", () => {
     execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
 
     const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
-    expect(pkgJson.version).toBe("0.6.4");
-    expect(PACKAGE_VERSION).toBe("0.6.4");
+    expect(pkgJson.version).toBe("0.6.3");
+    expect(PACKAGE_VERSION).toBe("0.6.3");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -583,7 +583,6 @@ describe("CLI install and config helpers", () => {
     ) as {
       name: string;
       version: string;
-      mcpName?: string;
       repository?: { type?: string; url?: string };
       publishConfig?: { access?: string };
       files?: string[];
@@ -594,36 +593,7 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("0.6.4");
-    expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
-
-    // Official MCP Registry manifest stays in lockstep with the published package and launches the MCP server.
-    const serverJson = JSON.parse(readFileSync(resolve(cliDir, "../../server.json"), "utf8")) as {
-      $schema: string;
-      name: string;
-      version: string;
-      repository: { url: string; source: string; subfolder: string };
-      packages: Array<{
-        registryType: string;
-        identifier: string;
-        version: string;
-        transport: { type: string };
-        packageArguments: Array<{ type: string; value: string }>;
-      }>;
-    };
-    expect(serverJson.$schema).toBe("https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json");
-    expect(serverJson.name).toBe(packedPkg.mcpName);
-    expect(serverJson.version).toBe(packedPkg.version);
-    expect(serverJson.repository).toEqual({ url: "https://github.com/DanielKillenberger/chnl", source: "github", subfolder: "packages/cli" });
-    expect(serverJson.packages).toEqual([
-      {
-        registryType: "npm",
-        identifier: packedPkg.name,
-        version: packedPkg.version,
-        transport: { type: "stdio" },
-        packageArguments: [{ type: "positional", value: "mcp" }],
-      },
-    ]);
+    expect(packedPkg.version).toBe("0.6.3");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
     expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
@@ -634,11 +604,11 @@ describe("CLI install and config helpers", () => {
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "0.6.4",
-      "chnl-dev-linux-arm64": "0.6.4",
-      "chnl-dev-darwin-arm64": "0.6.4",
-      "chnl-dev-darwin-x64": "0.6.4",
-      "chnl-dev-windows-x64": "0.6.4",
+      "chnl-dev-linux-x64": "0.6.3",
+      "chnl-dev-linux-arm64": "0.6.3",
+      "chnl-dev-darwin-arm64": "0.6.3",
+      "chnl-dev-darwin-x64": "0.6.3",
+      "chnl-dev-windows-x64": "0.6.3",
     });
 
     const runtimeDeps = {
@@ -653,7 +623,7 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("0.6.4");
+    expect(cliVersion).toBe("0.6.3");
   }, 20_000);
 
   it("preserves existing strict --guard CLI arg and CHNL_GUARD env var across JSON and Codex TOML harnesses on re-install (B9)", () => {

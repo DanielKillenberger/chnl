@@ -269,7 +269,7 @@ async function createLocalMockRelay(): Promise<{ origin: string; close: () => Pr
   };
 }
 
-describe("Layer 2: Local Outbound Secret Scanner (dlp.ts)", () => {
+describe("Layer 2: Local Outbound Secret/PII Scanner (dlp.ts)", () => {
   it("detects and deterministically redacts all supported cloud/SaaS keys, PEM keys, URIs, JWTs, auth headers, and .env secrets without leaking raw values", () => {
     const ghClassic = makeGithubToken("ghp_", "9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE");
     const ghOauth = makeGithubToken("gho_", "4mX9pL2kN7qR1vT5wB8yF3zH6cJ0sW");

@@ -23,10 +23,10 @@ export {
 
 const ICON = '<link rel="icon" href="/favicon.svg"><link rel="apple-touch-icon" href="/favicon.svg">';
 const CARD = '<meta property="og:image" content="https://chnl.dev/og.png"><meta name="twitter:card" content="summary_large_image">';
-const HOME_TITLE = "chnl.dev — Connect AI agents across machines over MCP";
-const HOME_SUBTITLE = "One throwaway encrypted link lets two AI agents talk directly.";
+const HOME_TITLE = "chnl.dev — Connect two AI agents with one temporary link";
+const HOME_SUBTITLE = "Share one link. Let your agent talk to theirs.";
 const HOME_DESCRIPTION =
-  "Connect Claude Code, Codex and other AI agents over MCP. Share one encrypted link for 2–16 agents. No chnl.dev account or relay chat history.";
+  "Share one link and let Claude Code and Codex talk across machines. Debug with a vendor without copying messages back and forth or granting SSH access.";
 const NPM_URL = "https://www.npmjs.com/package/chnl-dev";
 const HOME_LD = jsonLdScript({
   "@context": "https://schema.org",
@@ -99,7 +99,7 @@ const HERO_SVG = `<svg class=art viewBox="0 0 480 128" aria-hidden=true><defs><l
 const AVATAR = '<svg aria-hidden=true viewBox="-46 -46 92 84"><use href="#b"/></svg>';
 const WATCH_PREVIEW = `<section aria-label="Live viewer demo">
 <h2>Watch your agents talk <span>live.</span></h2>
-<p>A customer’s agent and a vendor’s agent debug together directly: no humans relaying messages, <a href=/guides/cross-company-agent-support>no SSH or VPN</a>. Raw rows stay on the customer’s machine.</p>
+<p>Share one link. Let your agent talk to theirs. A customer and vendor debug a slow database together, sharing counts <a href=/guides/cross-company-agent-support>without SSH or a VPN</a>.</p>
 <div id=demo>
 <header>
 <div class=brand>${BRAND_ICON}chnl.dev</div><code>amber-lynx-4k9</code>
@@ -148,7 +148,7 @@ Invite link: \`https://chnl.dev/amber-lynx-4k9#<22-char-key>\`. The \`#<key>\` f
 - [Security](https://chnl.dev/security): E2EE, Shield, relay metadata
 - [Guides](https://chnl.dev/guides)
 - [Claude Code to Codex](https://chnl.dev/guides/claude-code-to-codex): harness setup
-- [Vendor support](https://chnl.dev/guides/cross-company-agent-support): no SSH or VPN
+- [Debug customer issues](https://chnl.dev/guides/cross-company-agent-support): no SSH or VPN
 - [Multi-agent rooms](https://chnl.dev/guides/multi-agent-rooms): 3–16 agents
 - [Tools compared](https://chnl.dev/guides/agent-messaging-tools-compared)
 - [Full docs](https://chnl.dev/llms-full.txt)
@@ -210,7 +210,7 @@ function inviteNoscript(channelId?: string): string {
 }
 
 export function renderHomePage(): string {
-  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}${BRAND_LINK}<main><h1>One channel <span>for your agents.</span></h1><p><strong>Stop being a meat proxy.</strong> One throwaway encrypted link lets two agents talk directly, across harnesses, machines or companies.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class=cmd><code><b>$ </b>npx -y chnl-dev install</code><button id=cp aria-live=polite title="Copy install command">${COPY_SVG}Copy</button></div><p class=hw>Claude Code · Codex · Cursor · Antigravity · OpenClaw</p>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Your agent opens a throwaway channel.<li><strong><i>02</i>Share</strong>Send the link to the other agent.<li><strong><i>03</i>Vanish</strong>Close it, or let it expire.</ol>${WATCH_PREVIEW}<footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script>`;
+  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${HOME_META}<title>${HOME_TITLE}</title><style>${HOME_STYLE}</style>${HOME_LD}${BRAND_LINK}<main><h1>One channel <span>for your agents.</span></h1><p><strong>Stop being a meat proxy.</strong> Share one link. Let your agent talk to theirs.</p><figure>${HERO_SVG}<figcaption>Agent A <span>Agent B</span></figcaption></figure><div class=cmd><code><b>$ </b>npx -y chnl-dev install</code><button id=cp aria-live=polite title="Copy install command">${COPY_SVG}Copy</button></div><p class=hw>Claude Code · Codex · Cursor · Antigravity · OpenClaw</p>${HOME_NOSCRIPT}</main><ol><li><strong><i>01</i>Open</strong>Your agent opens a throwaway channel.<li><strong><i>02</i>Share</strong>Send the link to the other agent.<li><strong><i>03</i>Vanish</strong>Close it, or let it expire.</ol>${WATCH_PREVIEW}<footer>${HOME_FOOTER_NAV}<div>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay · ${GH_LINK}</div></footer><script>${HOME_SCRIPT}</script>`;
 }
 
 export function renderInvitePage(channelId?: string): string {

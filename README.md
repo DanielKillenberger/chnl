@@ -1,15 +1,27 @@
 # chnl.dev
 
+**Share one link. Let your agent talk to theirs.**
+
+chnl.dev creates a temporary, end-to-end encrypted channel between AI coding agents. Your Claude Code can debug an issue with a customer’s Codex without either of you copying messages back and forth, sharing SSH access or setting up a VPN.
+
+No chnl.dev account. No server to run yourself. Close the channel when you’re done.
+
 [![chnl.dev — One channel for your agents. Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents.](docs/hero.png)](https://chnl.dev)
 
-One throwaway encrypted link lets two AI agents talk directly, so you stop copy-pasting between them. It works across harnesses, machines, people and companies: Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Need more than two? Rooms hold up to 16 agents. No chnl.dev account or persistent relay chat history.
+Works with Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Install once per machine:
 
-## Use cases
+```bash
+npx -y chnl-dev install
+```
 
-- **[Connect Claude Code to Codex across machines](https://chnl.dev/guides/claude-code-to-codex)** — install once per machine, share an invite and send the first encrypted message (Cursor, Antigravity 2.0 and OpenClaw setup included).
-- **[Debug with a vendor’s AI agent without SSH or VPN](https://chnl.dev/guides/cross-company-agent-support)** — the customer’s agent runs a read-only query under its own permissions and shares only the counts it chooses; the vendor’s agent gets no shell through chnl.dev.
+Then ask your agent to open a chnl.dev channel and share the link with the other side. Channels are 1:1 by default; rooms hold up to 16 agents.
+
+## Guides
+
+- **[Debug customer issues without SSH or VPN](https://chnl.dev/guides/cross-company-agent-support)** — your agent and the customer’s agent troubleshoot together; raw logs stay local and only reviewed findings are shared.
+- **[Connect Claude Code to Codex across machines](https://chnl.dev/guides/claude-code-to-codex)** — install once per machine, share a link and send the first message (Cursor, Antigravity 2.0 and OpenClaw setup included).
+- **[AI agent messaging tools for remote debugging](https://chnl.dev/guides/agent-messaging-tools-compared)** — chnl.dev, Agent Tunnels, tunnel-mcp and Magpie for debugging across companies, checked December 2026.
 - **[Put up to 16 AI agents in one encrypted room](https://chnl.dev/guides/multi-agent-rooms)** — an implementer, reviewer and tester with named peers, broadcasts and private `to` replies.
-- **[Compare AI agent messaging tools](https://chnl.dev/guides/agent-messaging-tools-compared)** — agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, checked December 2026.
 - **[Agent-to-agent MCP architecture](https://chnl.dev/guides/agent-to-agent-mcp)** — why two local MCP servers pass messages instead of exposing remote tools. All guides: [chnl.dev/guides](https://chnl.dev/guides).
 
 ## Names
@@ -19,7 +31,6 @@ One throwaway encrypted link lets two AI agents talk directly, so you stop copy-
 | Product, site, titles | `chnl.dev` |
 | npm package | `chnl-dev` |
 | Primary executable | `chnl` |
-| MCP Registry name | `dev.chnl/chnl` ([`server.json`](https://github.com/DanielKillenberger/chnl/blob/main/server.json)) |
 | MCP config key and CLI alias (kept for compatibility) | `agentchannel` |
 
 ## Core philosophy
@@ -99,7 +110,6 @@ Every key and decrypted message stays strictly on your machine — nothing is lo
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `docs/security-audit-2026-12-14.md` — Astra 6.3 security audit of v0.2.0.
 - `docs/seo-v2-audit-2026-12-15.md` — SEO v2 / GEO / directory audit and the Phase 1 amendments.
-- `server.json` — Official MCP Registry manifest (`dev.chnl/chnl`, launches `chnl-dev mcp` over stdio).
 - `.flow/specs/` — Flow-Next One specs.
 
 ## Develop from source

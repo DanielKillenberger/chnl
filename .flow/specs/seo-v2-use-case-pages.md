@@ -1,6 +1,6 @@
 ---
-id: v0-6-4-seo-v2-use-case-pages
-title: chnl.dev v0.6.4 — SEO v2 Phase 1 (use-case pages, shared doc CSS, accurate claims, MCP registry manifest)
+id: seo-v2-use-case-pages
+title: chnl.dev SEO v2 Phase 1 (use-case pages, shared doc CSS, accurate claims)
 after: [v0-2-2-seo-and-discoverability]
 ---
 
@@ -11,10 +11,11 @@ The chnl.dev site has five indexable pages, and none of them targets the v0.3–
 - adds four pages: a `/guides` hub and three use-case guides;
 - moves the shared doc CSS into one content-hashed, immutable stylesheet;
 - refreshes metadata, structured data, the sitemap and the llms files;
-- corrects the claims;
-- adds the Official MCP Registry manifest (`server.json` + `mcpName`) so the operator can publish after merge.
+- corrects the claims.
 
-It serves people searching for how to connect agents across machines, teams and companies, and the LLM retrieval engines that answer those searches. The research behind it is in `docs/seo-v2-audit-2026-12-15.md`. The operator's amended blueprint (15 Dec 2026) is the authoritative input; its addendum sits at the top of that file.
+It is a site and docs change only. It bumps no package version and touches only `packages/worker/**`, `README.md`, `docs/seo-v2-audit-2026-12-15.md`, this spec and its evidence folder. The version bump, `mcpName` and `server.json` belong to the parallel `fix/v0-6-4-join-expected-max-peers` PR (final operator amendment, 15 Dec 2026).
+
+It serves people searching for how to connect agents across machines, teams and companies, and the LLM retrieval engines that answer those searches. The research behind it is in `docs/seo-v2-audit-2026-12-15.md`. The operator's amended blueprint (15 Dec 2026) and the final operator-approved amendments (see Decision Context) are the authoritative input; the addendum at the top of that file records both.
 
 ## Threat Model & Invariants
 
@@ -54,7 +55,7 @@ This change touches the Worker's static-asset routing and the doc pages' Content
 5. **I5 — Cache safety.**
    - The stylesheet is `public, max-age=31536000, immutable`. A content change yields a new path, and doc HTML (`public, max-age=300`) names the current path.
    - No response sets a cookie or varies on credentials.
-   - During the 300-second HTML rollover, a page cached under the previous release can still ask for the old stylesheet path. It then gets the 404 page, so the browser renders it unstyled for at most 300 seconds. The map accepts a retained previous entry for that case, but v0.6.4 is the first external stylesheet, so there is none to retain.
+   - During the 300-second HTML rollover, a page cached under the previous release can still ask for the old stylesheet path. It then gets the 404 page, so the browser renders it unstyled for at most 300 seconds. The map accepts a retained previous entry for that case, but this is the first external stylesheet, so there is none to retain.
 6. **I6 — No route collision.** Static paths (`/guides`, the `/guides/*` slugs and the stylesheet path) are matched before `/:id`, and none passes `isValidChannelId`. Valid friendly and legacy channel IDs still reach the invite page.
 7. **I7 — No reflection.** Doc HTML, CSS, the sitemap and the llms files are module-level constants. They contain no channel ID, query parameter, secret, header or request origin.
 8. **I8 — Copy matches the code.**
@@ -75,14 +76,12 @@ This change touches the Worker's static-asset routing and the doc pages' Content
 | `GET/HEAD /` | method, `pathname`, `Accept` | hash CSP (unchanged form), new title/meta/JSON-LD, harness line | Body only |
 | `GET/HEAD /sitemap.xml`, `/llms.txt`, `/llms-full.txt`, `/robots.txt` | method, `pathname` | constant bodies | Body only (robots unchanged) |
 | `GET/HEAD /:id` (invite), `/api/*`, `/ws/*`, `/favicon.*`, `/og.png` | unchanged | unchanged | **Must stay unchanged** |
-| Relay WebSocket frames, MCP tools, CLI wire fields | — | — | None. MCP tool *descriptions* change wording only (no "PII" claim); no schema or behaviour change. |
-
-Published metadata (not deployed by this PR): `server.json` (MCP Registry manifest) and `packages/cli/package.json` (`mcpName`, keywords). They hold no secrets.
+| Relay WebSocket frames, MCP tools, CLI wire fields | — | — | None. `packages/cli/**` is not touched. |
 
 ## Acceptance Criteria
 
 - **R1 (pages):** `GET`/`HEAD` serve `/guides`, `/guides/cross-company-agent-support`, `/guides/multi-agent-rooms` and `/guides/agent-messaging-tools-compared`, each `<= 12,288` raw UTF-8 bytes. Every doc page is `< 16,384` bytes, and `HEAD` bodies are empty.
-- **R2 (metadata):** All nine canonical pages carry the exact titles and meta descriptions from the blueprint table. Decoded title text is 44–60 characters and decoded description text 111–160. `<link rel="canonical">`, `og:url`, `og:title`/`twitter:title` and `og:description`/`twitter:description` match the canonical URL, the title and the description. The new pages use the blueprint H1s, and the home H1 `One channel for your agents.` is unchanged.
+- **R2 (metadata):** All nine canonical pages carry the exact titles and meta descriptions from the blueprint table, as amended by the final operator amendment (R7, R8, R9, R9b). Decoded title text is 44–60 characters and decoded description text 111–160. `<link rel="canonical">`, `og:url`, `og:title`/`twitter:title` and `og:description`/`twitter:description` match the canonical URL, the title and the description. The new pages use the blueprint H1s, and the home H1 `One channel for your agents.` is unchanged.
 - **R3 (doc chrome):** Every doc page has a header with the brand plus exactly four nav links: `Home`, `How it works`, `Security`, `Guides`. `Guides` is highlighted on `/guides` and every `/guides/*` page. The footer is grouped into docs, guides and machine-readable resources. No sticky header and no hamburger menu.
 - **R4 (stylesheet, I1–I3, I5):** `build-ui.mjs` exports `SEO_STYLE` and `SEO_STYLE_PATH` = `/doc.<sha256-hex>.css`. The Worker serves it per I1 with the headers in the inventory. An unknown hash (`/doc.deadbeef.css`) returns `404`. Doc pages meet I3 and use the exact CSP above.
 - **R5 (unchanged surfaces, I4, I6):**
@@ -102,20 +101,19 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   - `FAQPage` appears only on pages that visibly render the same Q&As. FAQ rendering is optional in `renderPage()`.
   - No `HowTo` remains, but the numbered steps stay visible.
 - **R7 (comparison page):**
-  - The page is dated December 2026.
-  - One semantic `<table>` with columns `Tool`, `Best fit`, `Connectivity`, `Privacy & history`.
-  - Rows only for cross-agent / cross-harness messaging tools: agmsg, hcom, tunnel-mcp and chnl.dev, each tool name linking to its primary source. No Claude Code / Remote Control row (operator amendment, 15 Dec 2026; see Decision Context).
-  - Meta description (132 chars): `Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, encryption, cross-machine setup and message history.`
-  - Optional configurations are marked, and "Undocumented" is used where sources are silent.
-  - The page separates transport encryption from E2EE, and local history from relay history.
-  - It makes no claim that Claude Code is one-way, that agmsg or hcom are same-machine only, or that A2A universally requires OAuth or task storage.
-  - It has a "When to choose another tool" section covering real agent-messaging trade-offs (agmsg when durable local or self-hosted coordination history is the priority; A2A or a private network for permanent service-to-service agent deployments), and a short A2A / private-network section.
-  - chnl.dev gets the same visual weight as the other rows.
+  - Title `AI agent messaging tools for remote debugging | chnl.dev`, H1 `How can your AI agent talk to someone else’s?`.
+  - Meta description: `Compare chnl.dev, tunnel-mcp, Agent Tunnels and Magpie for debugging across companies. See how agents connect, what you install and what gets shared.`
+  - The page is dated December 2026 and checked against primary sources.
+  - One semantic `<table>` with columns `Tool`, `Invite & setup`, `Outgoing control`, `Encryption`, `Teardown`.
+  - Rows, each linking to its primary source: chnl.dev, Agent Tunnels, tunnel-mcp, Magpie. "Undocumented" where sources are silent. No Claude Code / Remote Control row, and agmsg and hcom stay out of the table.
+  - The page does not claim an invite link alone is unique. "What sets chnl.dev apart" names the combination instead.
+  - All rows get equal visual weight. Recommendations live in prose ("When to choose another tool").
+  - An "Adjacent alternatives" paragraph covers agmsg and hcom, and an A2A / private-network paragraph covers permanent service-to-service agent integrations.
   - At `<= 680px`, each row reflows into a full-width stacked card with visible field labels, and there is no horizontal scroll.
 - **R8 (claims, I8):**
-  - No page, README, MCP tool description or llms file claims general PII detection.
+  - No page, README or llms file claims general PII detection. (The CLI MCP tool descriptions on `main` still say "secret/PII"; `packages/cli/**` is out of this PR's scope, so that wording is a follow-up.)
   - `/security` has a FAQ on PII limits.
-  - The support guide covers:
+  - The support guide (`/guides/cross-company-agent-support`) uses title `Debug customer issues without SSH or VPN | chnl.dev`, description `Share a temporary link so your agent and the customer’s agent can troubleshoot together. Exchange reviewed findings without forwarding logs back and forth.`, H1 `Let your agent debug with the customer’s agent`, opens with a before/after scenario, and has the H2s `How to troubleshoot a customer’s installation without SSH`, `Share one link between the two agents`, `Keep raw logs local and share reviewed findings`, `Close the channel when the issue is resolved`, in that order. It covers:
     - a read-only query run under the customer's own harness permissions;
     - aggregate results that the customer chooses to share;
     - a vendor that gets no shell through chnl.dev, with incoming text treated as untrusted;
@@ -124,23 +122,22 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
     - "no persistent relay chat history";
     - 1:1 (`max_peers: 2`) versus rooms (`3..16`).
 - **R9 (home):**
+  - Title `chnl.dev — Connect two AI agents with one temporary link`; description `Share one link and let Claude Code and Codex talk across machines. Debug with a vendor without copying messages back and forth or granting SSH access.`
+  - H1, hero artwork and the "Stop being a meat proxy" tagline stay; the tagline continues "Share one link. Let your agent talk to theirs."
+  - The Watch intro reads "Share one link. Let your agent talk to theirs. A customer and vendor debug a slow database together, sharing counts without SSH or a VPN." and links to `/guides/cross-company-agent-support`.
   - Under the install box, a muted line reads `Claude Code · Codex · Cursor · Antigravity · OpenClaw`.
-  - The support-demo intro links to `/guides/cross-company-agent-support`.
-  - Hero, H1, tagline, artwork, install command and Watch demo are preserved.
+  - Install command and Watch demo are preserved.
   - `/` is `<= 17,408` raw bytes.
+- **R9b (other pages):** `/guides/claude-code-to-codex` keeps its title, uses description `Connect Claude Code and Codex on different machines. Share a temporary link so they can exchange questions and answers without you copying each message.`, has no Remote Control FAQ, and adds the FAQ "Can I connect my Claude Code agent to someone else’s Codex?". `/how-it-works`, `/security`, `/guides/agent-to-agent-mcp`, `/guides` and `/guides/multi-agent-rooms` keep their titles, descriptions and H1s. The `/guides` hub lists the customer-debugging and Claude-Code-to-Codex cards first. No page targets "AI customer support agent".
 - **R10 (crawl/LLM):**
   - `/sitemap.xml` lists exactly the nine canonical HTTPS URLs, each with its own `<lastmod>` and no `<priority>`.
   - `/llms.txt` is `< 2,048` bytes in llmstxt.org form (H1, blockquote, guidance, Markdown links, full-fragment and no-custom-bridge rules), and `renderHomeText()` returns it unchanged.
   - `/llms-full.txt` adds the three use cases, the comparison and the guide links.
   - `robots.txt` is unchanged.
-- **R11 (packages):**
-  - Version `0.6.4` appears in `packages/cli/package.json`, `PACKAGE_VERSION`, all five `packages/p2p-bin` packages (keeping `chnl-dev-windows-x64`), `optionalDependencies`, `pnpm-lock.yaml`, the installer tests and `server.json`.
-  - `packages/cli/package.json` gains `mcpName: "dev.chnl/chnl"` and the new keywords.
-  - Root `server.json` matches the blueprint verbatim, including positional `mcp`.
-  - A test asserts that `server.json`, `package.json` and the packed tarball agree.
+- **R11 (no package changes):** No package version changes. `packages/cli/**`, `packages/p2p-bin/**`, `pnpm-lock.yaml` and `server.json` are identical to `origin/main`. `build-ui.mjs` keeps reading `softwareVersion` from `packages/cli/package.json`.
 - **R12 (README + docs):**
-  - `README.md` opens with the USP paragraph (operator amendment; see Decision Context), then linked use cases and a brand/name table, and keeps the install caveats (OpenClaw).
-  - `docs/architecture.md` routes are updated.
+  - `README.md` opens with the operator's exact block ("**Share one link. Let your agent talk to theirs.**" and the two paragraphs that follow), then harnesses, install, rooms, guides and technical details. It keeps the OpenClaw caveats and accurate Shield wording.
+  - `docs/architecture.md` is out of scope (not in the allowed paths); its route list is a follow-up.
   - `docs/seo-v2-audit-2026-12-15.md` is copied in with a dated addendum.
 - **R13 (exploit-regression tests):** Worker tests cover:
   - unknown, upper-case and trailing-slash stylesheet paths returning `404`;
@@ -151,9 +148,9 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   - invites that stay isolated (hash CSP, `no-store`, `noindex`, no `/doc.` reference).
 - **R14 (proof):**
   - `pnpm typecheck && pnpm build && pnpm test` pass.
-  - The packed tarball carries `mcpName` and `0.6.4`.
-  - `node packages/cli/dist/cli.js mcp` answers MCP `initialize` and `tools/list` with all six tools.
-  - Headless visual QA runs at 1280×900, 390×844 and 375×812, light and dark, with screenshots inspected and a curated set saved under `.flow/evidence/v0-6-4-seo-v2-use-case-pages/`.
+  - The Worker byte, SEO and CSP tests pass.
+  - Headless visual QA runs at 1280×900, 390×844 and 375×812, light and dark, with screenshots inspected and a curated set saved under `.flow/evidence/seo-v2-use-case-pages/`.
+  - No npm pack, `server.json` or CLI stdio check: those belong to the parallel version PR.
 
 ## Boundaries
 
@@ -165,6 +162,7 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
 - No `npm publish`, no `wrangler deploy`, no DNS changes, and no `gh repo edit`.
   - The GitHub description and topics were already updated live by the operator before this change (15 Dec 2026). That item is complete.
 - `.github/workflows/publish-npm.yml` is not edited.
+- No package version bump, and no edit to `packages/cli/**`, `packages/p2p-bin/**`, `pnpm-lock.yaml` or `server.json`.
 - No change to:
   - the wire protocol, cryptography, the Durable Object, MCP tool schemas or behaviour, or the guard/Watch code;
   - the CLI aliases, MCP config key `agentchannel`, private workspace package names or storage paths.
@@ -183,10 +181,9 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   - the JSON-LD is kept short.
 
   `BASE_CSS` is left alone because the invite and 404 pages share it, and their hash CSPs must stay byte-identical.
-- **`server.json` includes positional `mcp`**, because `packages/cli/src/cli.ts` prints help and exits when no command is given. Without it, registry-driven launches would not start the MCP server.
 - **Competitor facts were checked against primary sources on 15 Dec 2026** (the Claude Code docs, the agmsg README and remote-setup doc, the hcom README, the tunnel-mcp README and the A2A spec). They override the stale claims in the audit, which said Claude Code is one-way cross-machine and agmsg/hcom are same-machine only.
 - **Operator amendment, 15 Dec 2026 (after PR #25 opened): Claude Code / Remote Control is out of the comparison.** It overrides blueprint §2A/2B. Claude Code cross-session messaging and Remote Control are human-to-agent, same-vendor session control, not cross-harness agent communication. So:
-  - the comparison table, its "When to choose another tool" list, its meta description, the `/guides` hub card, the README use-case line and `/llms-full.txt` name only agmsg, hcom, tunnel-mcp and chnl.dev (plus the A2A / private-network prose);
+  - the comparison table, its "When to choose another tool" list, its meta description, the `/guides` hub card, the README use-case line and `/llms-full.txt` name only agmsg, hcom, tunnel-mcp and chnl.dev (plus the A2A / private-network prose) (this peer set is superseded by the final amendment below);
   - the two "Claude Code built-in messaging" FAQs on `/guides/agent-to-agent-mcp` and `/guides/claude-code-to-codex` are removed for the same positioning;
   - worker tests assert that no doc page or `/llms-full.txt` mentions Remote Control or built-in/cross-session messaging.
 - **Operator USP and voice amendment, 15 Dec 2026 (after PR #25 opened).** The copy on `/`, `/guides`, `/guides/cross-company-agent-support`, `/guides/agent-messaging-tools-compared` and `README.md` centers on one plain story: *one throwaway encrypted link lets two arbitrary agents (any harness, machine, person or company) talk directly, instead of humans copy-pasting between them.* Plain and direct, no enterprise filler.
@@ -194,6 +191,13 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   - `/guides`, the support guide (lead and scenario) and the comparison ("What sets chnl.dev apart") lead with the same story. The README opening paragraph replaces the blueprint paragraph with the USP sentence and keeps its keywords: the harness names, rooms up to 16, and no account or persistent relay chat history.
   - Titles and meta descriptions keep their exact blueprint and operator values. The amendment covers visible copy, not SERP metadata.
   - Worker tests pin the USP lines on home, the hub, the support guide and the comparison.
+- **Final operator-approved amendments, 15 Dec 2026 (supersede the blueprint and the two amendments above where they differ).**
+  - **Scope:** no package version bump; touch only `packages/worker/**`, `README.md`, the audit doc, this spec (renamed from `v0-6-4-seo-v2-use-case-pages` to `seo-v2-use-case-pages`) and its evidence folder. The CLI tool-description wording, `mcpName`, `server.json` and the 0.6.4 bump move to the parallel `fix/v0-6-4-join-expected-max-peers` PR.
+  - **USP:** "Share one link. Let your agent talk to theirs. Debug together without copying messages back and forth, giving anyone SSH access or setting up a VPN. Close the channel when you’re done." Encryption, post-quantum crypto, QUIC, MCP and Shield are trust proof that follows the simple message. No "AI customer support agent" targeting.
+  - **Metadata:** new home, support-guide, Codex-guide and comparison titles/descriptions (R2, R7, R8, R9, R9b). The blueprint's 44–60 / 111–160 character windows still hold.
+  - **Comparison peer set:** chnl.dev, Agent Tunnels, tunnel-mcp and Magpie, compared on invitation and setup, outgoing control, encryption and teardown (R7). agmsg and hcom move to an "Adjacent alternatives" paragraph; they are local or self-hosted coordination tools, not invite-a-stranger tools.
+  - **README** opens with the operator's exact block (R12).
+- **Competitor facts for the final peer set were checked on 15 Dec 2026** against the Agent Tunnels site, the Magpie README and the tunnel-mcp README. Where a source is silent (for example Agent Tunnels encryption), the table says "Undocumented".
 - **Brand names:**
 
   | Use | Name |
@@ -201,7 +205,6 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   | Display name, titles, README H1 | `chnl.dev` |
   | npm package | `chnl-dev` |
   | Primary executable | `chnl` |
-  | MCP Registry name | `dev.chnl/chnl` |
   | Existing config keys and compatibility alias | `agentchannel` (kept) |
 
 ## Open Questions
@@ -210,4 +213,4 @@ None. The blueprint settles placement, copy and budgets.
 
 ## Evidence
 
-Visual QA screenshots, measured byte budgets, the `npm pack` check and the MCP stdio smoke test are in [`.flow/evidence/v0-6-4-seo-v2-use-case-pages/`](../evidence/v0-6-4-seo-v2-use-case-pages/README.md).
+Visual QA screenshots and measured byte budgets are in [`.flow/evidence/seo-v2-use-case-pages/`](../evidence/seo-v2-use-case-pages/README.md).

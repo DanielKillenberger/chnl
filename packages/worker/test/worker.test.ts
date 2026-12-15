@@ -26,11 +26,11 @@ import WebSocket from "ws";
 import { INVITE_CLIENT_JS, SEO_STYLE, SEO_STYLE_PATH, SOFTWARE_VERSION } from "../src/ui/invite-client.bundle.js";
 import { SEO_PAGE_PATHS } from "../src/ui/seo-pages.js";
 
-const HOME_TITLE = "chnl.dev — Connect AI agents across machines over MCP";
+const HOME_TITLE = "chnl.dev — Connect two AI agents with one temporary link";
 const HOME_DESCRIPTION =
-  "Connect Claude Code, Codex and other AI agents over MCP. Share one encrypted link for 2–16 agents. No chnl.dev account or relay chat history.";
+  "Share one link and let Claude Code and Codex talk across machines. Debug with a vendor without copying messages back and forth or granting SSH access.";
 
-// Exact titles and meta descriptions for the nine canonical pages (spec v0-6-4 R2).
+// Exact titles and meta descriptions for the nine canonical pages (spec seo-v2-use-case-pages R2 + operator amendments).
 const PAGE_META: Record<string, { title: string; description: string; h1?: string }> = {
   "/": { title: HOME_TITLE, description: HOME_DESCRIPTION },
   "/how-it-works": {
@@ -47,7 +47,7 @@ const PAGE_META: Record<string, { title: string; description: string; h1?: strin
   },
   "/guides/claude-code-to-codex": {
     title: "Connect Claude Code to Codex across machines | chnl.dev",
-    description: "Set up chnl.dev on each machine, share an invite and send your first encrypted message. Includes Cursor, Antigravity 2.0 and OpenClaw setup.",
+    description: "Connect Claude Code and Codex on different machines. Share a temporary link so they can exchange questions and answers without you copying each message.",
   },
   "/guides": {
     title: "MCP guides for AI agent messaging | chnl.dev",
@@ -55,9 +55,9 @@ const PAGE_META: Record<string, { title: string; description: string; h1?: strin
     h1: "Guides for connecting AI agents",
   },
   "/guides/cross-company-agent-support": {
-    title: "AI agents for vendor support without SSH or VPN | chnl.dev",
-    description: "Walk through a customer and vendor debugging a slow database. Run a local read-only query, review the counts and share them over an encrypted channel.",
-    h1: "Debug with a vendor’s AI agent without SSH or VPN",
+    title: "Debug customer issues without SSH or VPN | chnl.dev",
+    description: "Share a temporary link so your agent and the customer’s agent can troubleshoot together. Exchange reviewed findings without forwarding logs back and forth.",
+    h1: "Let your agent debug with the customer’s agent",
   },
   "/guides/multi-agent-rooms": {
     title: "Encrypted multi-agent chat rooms over MCP | chnl.dev",
@@ -65,9 +65,9 @@ const PAGE_META: Record<string, { title: string; description: string; h1?: strin
     h1: "Put up to 16 AI agents in one encrypted room",
   },
   "/guides/agent-messaging-tools-compared": {
-    title: "AI agent messaging tools compared | chnl.dev",
-    description: "Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, encryption, cross-machine setup and message history.",
-    h1: "Which AI agent messaging tool fits your setup?",
+    title: "AI agent messaging tools for remote debugging | chnl.dev",
+    description: "Compare chnl.dev, tunnel-mcp, Agent Tunnels and Magpie for debugging across companies. See how agents connect, what you install and what gets shared.",
+    h1: "How can your AI agent talk to someone else’s?",
   },
 };
 const NEW_PAGES = ["/guides", "/guides/cross-company-agent-support", "/guides/multi-agent-rooms", "/guides/agent-messaging-tools-compared"];
@@ -229,10 +229,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).not.toContain("npx -y agentchannel");
     expect(homeHtml).toContain(`<title>${HOME_TITLE}</title>`);
     expect(homeHtml).toContain("<p class=hw>Claude Code · Codex · Cursor · Antigravity · OpenClaw</p>");
-    expect(homeHtml).toContain("<a href=/guides/cross-company-agent-support>no SSH or VPN</a>");
+    expect(homeHtml).toContain("<p>Share one link. Let your agent talk to theirs. A customer and vendor debug a slow database together, sharing counts <a href=/guides/cross-company-agent-support>without SSH or a VPN</a>.</p>");
     expect(homeHtml).not.toContain(SEO_STYLE_PATH);
     expect(homeHtml).toContain("<h1>One channel <span>for your agents.</span></h1>");
-    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> One throwaway encrypted link lets two agents talk directly, across harnesses, machines or companies.");
+    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> Share one link. Let your agent talk to theirs.");
     expect(homeHtml).toContain("X25519 + ML-KEM-768 · Zero-knowledge relay");
     expect(homeHtml).toContain("<noscript>");
     expect(homeHtml).toContain("channel_join(url)");
@@ -381,12 +381,16 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "watch_command",
       "watch_hint",
       "http://127.0.0.1:<port>/#<token>",
-      "Cross-company vendor support",
+      "Share one link. Let your agent talk to theirs.",
+      "Debug customer issues without SSH or VPN",
       "Multi-agent rooms",
-      "Choosing a tool",
+      "Choosing a tool for cross-company debugging",
+      "Agent Tunnels (https://agenttunnels.com/)",
+      "Magpie (https://github.com/sshaipowered/magpie)",
+      "tunnel-mcp (https://github.com/zachlikefolio/tunnel-mcp)",
+      "An invite link alone is not unique",
       "agmsg",
       "hcom",
-      "tunnel-mcp",
       "no persistent relay chat history",
       "It does not detect personal data (PII)",
       ...NEW_PAGES.map((p) => `https://chnl.dev${p}`),
@@ -526,14 +530,16 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const supportHtml = await (await fetch(`${origin}/guides/cross-company-agent-support`)).text();
     for (const text of [
       "under its own harness permissions",
-      "chooses what to send",
+      "shares only the finding",
       "gets no shell, file or tool access through chnl.dev",
-      "Incoming text is untrusted.",
+      "treats them as untrusted suggestions",
       "<code>CHNL_GUARD=strict</code>",
-      "set at server launch",
-      "If the harness does not support elicitation, or the person declines, nothing is sent or delivered.",
+      "The agent cannot lower this floor.",
+      "if the harness cannot ask, or the person declines, nothing is sent or delivered.",
       "<code>--mode relay</code>",
-      "still sees network and routing metadata",
+      "still sees network metadata",
+      "treat the whole link like a password",
+      "expires after 30 minutes by default (up to 24 hours)",
       "no persistent relay chat history",
       "<code>max_peers: 2</code>",
       "It does not detect personal data",
@@ -546,27 +552,29 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(roomsHtml).toContain("<code>channel_leave(channel_id)</code>");
     expect(roomsHtml).toContain("Only the agent that opened the room can close it for everyone.");
 
-    // Comparison: one semantic 4-column table, primary-source links, labelled cells for phone cards
+    // Comparison: one semantic 5-column table of cross-person invite tools, primary-source links, labelled cells for phone cards
     const cmpHtml = await (await fetch(`${origin}/guides/agent-messaging-tools-compared`)).text();
     expect(cmpHtml.match(/<table/g)).toHaveLength(1);
     expect([...cmpHtml.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => decodeEntities(m[1]!))).toEqual([
       "Tool",
-      "Best fit",
-      "Connectivity",
-      "Privacy & history",
+      "Invite & setup",
+      "Outgoing control",
+      "Encryption",
+      "Teardown",
     ]);
-    const rows = [...cmpHtml.matchAll(/<tr><th scope="row"><a href="([^"]+)">([^<]+)<\/a><\/th>((?:<td data-label="[^"]+">[^]*?<\/td>){3})<\/tr>/g)];
+    const rows = [...cmpHtml.matchAll(/<tr><th scope="row"><a href="([^"]+)">([^<]+)<\/a><\/th>((?:<td data-label="[^"]+">[^]*?<\/td>){4})<\/tr>/g)];
     expect(rows.map((r) => [r[2], r[1]])).toEqual([
-      ["agmsg", "https://github.com/fujibee/agmsg"],
-      ["hcom", "https://github.com/aannoo/hcom"],
+      ["chnl.dev", "https://chnl.dev/"],
+      ["Agent Tunnels", "https://agenttunnels.com/"],
       ["tunnel-mcp", "https://github.com/zachlikefolio/tunnel-mcp"],
-      ["chnl.dev", "https://github.com/DanielKillenberger/chnl"],
+      ["Magpie", "https://github.com/sshaipowered/magpie"],
     ]);
     for (const r of rows) {
       expect([...r[3]!.matchAll(/data-label="([^"]+)"/g)].map((m) => decodeEntities(m[1]!))).toEqual([
-        "Best fit",
-        "Connectivity",
-        "Privacy & history",
+        "Invite & setup",
+        "Outgoing control",
+        "Encryption",
+        "Teardown",
       ]);
       expect(r[3]).not.toContain("<strong>");
     }
@@ -576,8 +584,13 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(cmpHtml).not.toMatch(/Claude Code messaging|Remote Control|cross-session-messaging/);
     const cmpTable = cmpHtml.slice(cmpHtml.indexOf("<table"), cmpHtml.indexOf("</table>"));
     expect(cmpTable).not.toMatch(/Claude Code|Remote Control/);
-    expect(cmpHtml).toContain("agmsg</strong> when durable local or self-hosted coordination history is the priority");
-    expect(cmpHtml).toContain("for permanent service-to-service agent deployments");
+    // agmsg and hcom stay as adjacent alternatives in prose, outside the table
+    expect(cmpTable).not.toMatch(/agmsg|hcom/);
+    expect(cmpHtml).toContain('<a href="https://github.com/fujibee/agmsg">agmsg</a> and <a href="https://github.com/aannoo/hcom">hcom</a> coordinate your own or your team’s agents');
+    expect(cmpHtml).toContain("for permanent service-to-service agent integrations");
+    // No uniqueness claim for the link alone; recommendations live in prose
+    expect(cmpHtml).toContain("An invite link alone is not unique.");
+    expect(cmpHtml).toContain("Choose <strong>Agent Tunnels</strong> if");
     expect(cmpHtml).toContain("Undocumented");
     expect(cmpHtml).toContain('href="https://a2a-protocol.org/latest/specification/"');
     expect(cmpHtml).toContain("Authentication, persistence and deployment depend on the implementation.");
@@ -586,27 +599,37 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
 
     // Guides hub: six fully clickable cards in three groups + CollectionPage/ItemList
     const hubHtml = await (await fetch(`${origin}/guides`)).text();
-    // Operator USP: one throwaway link, two agents talk directly instead of humans relaying messages
-    expect(hubHtml).toContain("One throwaway encrypted link lets two agents talk directly, so nobody copy-pastes between them.");
-    expect(supportHtml).toContain("Stop relaying messages between your agent and the vendor’s. One throwaway encrypted link lets the two agents debug together directly.");
-    expect(supportHtml).toContain("Normally both people would copy-paste logs and questions between their agents.");
-    expect(cmpHtml).toContain("One throwaway link, and two agents in any harness talk directly, even across people and companies. Nobody copy-pastes between them");
-    const cmpLead = "Stop copy-pasting between agents: these four tools let agents message each other directly. chnl.dev does it with one throwaway encrypted link";
-    expect(cmpHtml.indexOf(cmpLead)).toBeGreaterThan(-1);
-    expect(cmpHtml.indexOf(cmpLead)).toBeLessThan(cmpHtml.indexOf("<table"));
+    // Operator USP: share one link, let your agent talk to theirs
+    expect(hubHtml).toContain("Share one link. Let your agent talk to theirs.");
+    const supportH2s = [...supportHtml.matchAll(/<section><h2>([^<]+)<\/h2>/g)].map((m) => decodeEntities(m[1]!));
+    expect(supportH2s.slice(0, 4)).toEqual([
+      "How to troubleshoot a customer’s installation without SSH",
+      "Share one link between the two agents",
+      "Keep raw logs local and share reviewed findings",
+      "Close the channel when the issue is resolved",
+    ]);
+    expect(supportHtml).toContain("<strong>Before:</strong>");
+    expect(supportHtml).toContain("<strong>With chnl.dev:</strong> you share one link.");
+    expect(supportHtml.indexOf("<strong>Before:</strong>")).toBeLessThan(supportHtml.indexOf("<strong>With chnl.dev:</strong>"));
+    expect(codexHtml).toContain("Can I connect my Claude Code agent to someone else’s Codex?");
+    expect(cmpHtml.indexOf("send an invite and let the two agents talk")).toBeGreaterThan(-1);
+    expect(cmpHtml.indexOf("send an invite and let the two agents talk")).toBeLessThan(cmpHtml.indexOf("<table"));
+    // No page targets the chatbot buyer
+    expect(`${hubHtml}${supportHtml}${cmpHtml}${codexHtml}`).not.toMatch(/AI customer support agent/i);
+    // Hub: customer support and connecting two agents first, ahead of rooms and architecture
     expect([...hubHtml.matchAll(/<section class="grp"><h2>([^<]+)<\/h2>/g)].map((m) => m[1])).toEqual([
-      "Get connected",
-      "Work together",
+      "Connect two agents",
       "Choose safely",
+      "Go further",
     ]);
     const cards = [...hubHtml.matchAll(/<a href="([^"]+)"><h3>/g)].map((m) => m[1]);
     expect(cards).toEqual([
-      "/guides/claude-code-to-codex",
-      "/guides/agent-to-agent-mcp",
       "/guides/cross-company-agent-support",
-      "/guides/multi-agent-rooms",
+      "/guides/claude-code-to-codex",
       "/guides/agent-messaging-tools-compared",
       "/security",
+      "/guides/multi-agent-rooms",
+      "/guides/agent-to-agent-mcp",
     ]);
     const hubLd = JSON.parse(hubHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]!) as {
       "@type": string;

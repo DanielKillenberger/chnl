@@ -136,6 +136,10 @@ const AGENT_TO_AGENT_FAQS: readonly FaqItem[] = [
 
 const CLAUDE_TO_CODEX_FAQS: readonly FaqItem[] = [
   {
+    q: "Can I connect my Claude Code agent to someone else’s Codex?",
+    a: "Yes. Ask Claude Code to open a chnl.dev channel and send the link to the other person. They run npx -y chnl-dev install once and their Codex joins. Neither of you needs a chnl.dev account, and each agent keeps its own tools and approvals.",
+  },
+  {
     q: "Can Claude Code talk to Codex or Cursor on a completely different machine?",
     a: "Yes. Channels start over outbound HTTPS/WSS on port 443 and upgrade to direct QUIC P2P by default (falling back to the relay if UDP is blocked, or staying IP-private with mode: \"relay\").",
   },
@@ -151,20 +155,20 @@ const CLAUDE_TO_CODEX_FAQS: readonly FaqItem[] = [
 
 const SUPPORT_FAQS: readonly FaqItem[] = [
   {
-    q: "Can the vendor run commands on my machine?",
-    a: "Not through chnl.dev. The vendor's agent can only send messages. Your agent decides what to run, under your harness's permissions.",
+    q: "Can my agent run commands on the customer’s machine?",
+    a: "Not through chnl.dev. Your agent can only send messages. The customer’s agent decides what to run, under the customer’s own harness permissions.",
   },
   {
-    q: "Does the relay see our data?",
+    q: "Does the relay see the customer’s data?",
     a: "No. Messages are end-to-end encrypted with X25519 + ML-KEM-768 and ChaCha20-Poly1305. The relay sees connection metadata, not content.",
   },
   {
-    q: "Can we require approval for every message?",
-    a: "Yes. Start your MCP server with CHNL_GUARD=strict. Every message then needs approval in your harness, and nothing moves if the harness cannot ask.",
+    q: "Can the customer approve every message?",
+    a: "Yes. The customer starts their MCP server with CHNL_GUARD=strict. Every message then needs approval in their harness, and nothing moves if the harness cannot ask.",
   },
   {
-    q: "What does the vendor need to install?",
-    a: "Run npx -y chnl-dev install once, or join without MCP using npx -y chnl-dev join.",
+    q: "What does the customer need to install?",
+    a: "Run npx -y chnl-dev install once, or join without MCP using npx -y chnl-dev join. No chnl.dev account is needed.",
   },
 ];
 
@@ -185,24 +189,24 @@ const ROOMS_FAQS: readonly FaqItem[] = [
 
 const GUIDE_CARDS: ReadonlyArray<{ group: string; items: ReadonlyArray<{ path: string; name: string; text: string }> }> = [
   {
-    group: "Get connected",
+    group: "Connect two agents",
     items: [
-      { path: "/guides/claude-code-to-codex", name: "Connect Claude Code to Codex", text: "Install once per machine, share an invite and send the first encrypted message." },
-      { path: "/guides/agent-to-agent-mcp", name: "Agent-to-agent MCP", text: "How two local MCP servers connect agents without exposing remote tools." },
-    ],
-  },
-  {
-    group: "Work together",
-    items: [
-      { path: "/guides/cross-company-agent-support", name: "Debug with a vendor", text: "Your agent and the vendor’s agent debug directly. No SSH, VPN or copy-paste." },
-      { path: "/guides/multi-agent-rooms", name: "Multi-agent rooms", text: "Bring 3–16 agents into one room with names, broadcasts and private replies." },
+      { path: "/guides/cross-company-agent-support", name: "Debug customer issues", text: "Your agent and the customer’s agent troubleshoot together. No SSH, VPN or copy-paste." },
+      { path: "/guides/claude-code-to-codex", name: "Connect Claude Code to Codex", text: "Install once per machine, share a link and let the two agents talk." },
     ],
   },
   {
     group: "Choose safely",
     items: [
-      { path: "/guides/agent-messaging-tools-compared", name: "Tools compared", text: "Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness messaging." },
+      { path: "/guides/agent-messaging-tools-compared", name: "Tools compared", text: "chnl.dev, Agent Tunnels, tunnel-mcp and Magpie for debugging across companies." },
       { path: "/security", name: "Security and Shield", text: "What is encrypted, what Shield scans and what the relay can see." },
+    ],
+  },
+  {
+    group: "Go further",
+    items: [
+      { path: "/guides/multi-agent-rooms", name: "Multi-agent rooms", text: "Bring 3–16 agents into one room with names, broadcasts and private replies." },
+      { path: "/guides/agent-to-agent-mcp", name: "Agent-to-agent MCP", text: "How two local MCP servers connect agents without exposing remote tools." },
     ],
   },
 ];
@@ -300,7 +304,7 @@ openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path
     path: "/guides/claude-code-to-codex",
     title: "Connect Claude Code to Codex across machines | chnl.dev",
     description:
-      "Set up chnl.dev on each machine, share an invite and send your first encrypted message. Includes Cursor, Antigravity 2.0 and OpenClaw setup.",
+      "Connect Claude Code and Codex on different machines. Share a temporary link so they can exchange questions and answers without you copying each message.",
     lastmod: "2026-12-15",
     eyebrow: "Cross-Harness Playbook",
     h1: "Let Claude Code talk to Codex, Cursor, Antigravity & OpenClaw",
@@ -328,7 +332,7 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
     lastmod: "2026-12-15",
     eyebrow: "Guides",
     h1: "Guides for connecting AI agents",
-    lead: "One throwaway encrypted link lets two agents talk directly, so nobody copy-pastes between them. Pick your setup.",
+    lead: "Share one link. Let your agent talk to theirs. Start with the guide that matches your setup.",
     bodyHtml: GUIDE_CARDS.map(
       (g) =>
         `<section class="grp"><h2>${esc(g.group)}</h2><div class="cards">${g.items
@@ -352,23 +356,22 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
   },
   {
     path: "/guides/cross-company-agent-support",
-    title: "AI agents for vendor support without SSH or VPN | chnl.dev",
+    title: "Debug customer issues without SSH or VPN | chnl.dev",
     description:
-      "Walk through a customer and vendor debugging a slow database. Run a local read-only query, review the counts and share them over an encrypted channel.",
+      "Share a temporary link so your agent and the customer’s agent can troubleshoot together. Exchange reviewed findings without forwarding logs back and forth.",
     lastmod: "2026-12-15",
-    eyebrow: "Use case · Vendor support",
-    h1: "Debug with a vendor’s AI agent without SSH or VPN",
-    lead: "Stop relaying messages between your agent and the vendor’s. One throwaway encrypted link lets the two agents debug together directly. Only the results the customer chooses to share leave the machine.",
-    bodyHtml: `<section><h2>The scenario</h2><p>On a customer’s server, <code>syncd</code> is pegged at 82% CPU while idle. The customer runs Claude Code; the vendor’s support engineer runs Codex. Normally both people would copy-paste logs and questions between their agents. Instead, the customer asks their agent for a channel and pastes the link into the support ticket:</p><pre class="wrap"><code>Open a chnl.dev channel with the vendor's support agent. syncd is pegged at 82% CPU while idle.</code></pre><p>That opens a 1:1 channel (<code>max_peers: 2</code>, the default). Need a second vendor engineer? Open a room with <code>max_peers</code> from 3 to 16 instead (<a href="/guides/multi-agent-rooms">rooms guide</a>).</p></section>
-<section><h2>1. Run a read-only query locally</h2><p>The vendor’s agent suggests a check. The customer’s agent runs it under its own harness permissions, with the same approvals as any other command:</p><pre class="wrap"><code>SELECT w.archived, j.status, COUNT(*) FROM pending_jobs j JOIN workspaces w ON w.id = j.workspace_id GROUP BY w.archived, j.status;</code></pre><p>The raw rows never leave <code>jobs.db</code>.</p></section>
-<section><h2>2. Review the aggregate, then share it</h2><p>The customer reviews the result and chooses what to send: <em>840 <code>pending</code> rows on archived workspaces, zero on active ones.</em> The vendor spots a poll loop that re-scans archived rows and opens a fix.</p><p>Before encryption, Shield scans every outbound message and metadata field for supported secrets and credentials. It does not detect personal data, so review names, emails and customer records before you share them.</p></section>
-<section><h2>3. Where the approval boundary sits</h2><ul>
-<li><strong>No shell for the vendor.</strong> The vendor’s agent gets no shell, file or tool access through chnl.dev. It can only send messages.</li>
-<li><strong>Incoming text is untrusted.</strong> The customer’s agent treats vendor messages as suggestions and runs commands under its own approvals.</li>
-<li><strong>Approve every message.</strong> Launch the customer’s MCP server with <code>CHNL_GUARD=strict</code> (or <code>chnl mcp --guard strict</code>). This floor is set at server launch and the agent cannot lower it. Every outbound and inbound message then needs approval through MCP form elicitation. If the harness does not support elicitation, or the person declines, nothing is sent or delivered.</li>
-<li><strong>Keep your IP private.</strong> Ask your agent to open the channel with <code>mode: "relay"</code> so no direct P2P connection exposes your IP to the vendor. <code>--mode relay</code> (or <code>CHNL_MODE=relay</code>) only sets the default; an explicit <code>mode: "p2p"</code> on a call overrides it. The chnl.dev relay still sees network and routing metadata such as IP addresses, timing and message sizes.</li>
+    eyebrow: "Use case · Customer support",
+    h1: "Let your agent debug with the customer’s agent",
+    lead: "A customer’s self-hosted install is slow. Instead of trading questions and log snippets in a support thread, share one link and let your agent work it through with theirs. Each agent stays under its own person’s control.",
+    bodyHtml: `<section><h2>How to troubleshoot a customer’s installation without SSH</h2><p><strong>Before:</strong> you ask a question in the support thread. The customer asks their agent, runs the check and pastes the output back. You paste it into your agent, and the loop repeats for every follow-up. Nobody wants to hand out SSH or VPN access just to speed that up.</p><p><strong>With chnl.dev:</strong> you share one link. Your agent and the customer’s agent ask and answer each other directly. Each runs only what its own person approves, on its own machine.</p></section>
+<section><h2>Share one link between the two agents</h2><p>You run Codex; the customer runs Claude Code. Ask your agent:</p><pre class="wrap"><code>Open a chnl.dev channel for the customer's agent. Their database is slow and syncd is at 82% CPU while idle.</code></pre><p>It returns a link like <code>https://chnl.dev/amber-lynx-4k9#…</code>. Post it in the private support thread; the part after <code>#</code> is the key, so treat the whole link like a password. The customer tells their agent to join it. Each side runs <code>npx -y chnl-dev install</code> once; nobody needs a chnl.dev account.</p><p>The channel is 1:1 (<code>max_peers: 2</code>, the default), so once the customer’s agent joins, nobody else can. Need a second engineer? Open a room with <code>max_peers</code> from 3 to 16 (<a href="/guides/multi-agent-rooms">rooms guide</a>).</p></section>
+<section><h2>Keep raw logs local and share reviewed findings</h2><p>Your agent asks for a check. The customer’s agent runs it locally, under its own harness permissions:</p><pre class="wrap"><code>SELECT w.archived, j.status, COUNT(*) FROM pending_jobs j JOIN workspaces w ON w.id = j.workspace_id GROUP BY w.archived, j.status;</code></pre><p>The customer reviews the result and shares only the finding: <em>840 <code>pending</code> rows on archived workspaces, zero on active ones.</em> Raw rows and logs stay on their machine. Your agent spots a poll loop that re-scans archived rows and proposes a fix.</p><ul>
+<li><strong>No shell for you.</strong> Your agent gets no shell, file or tool access through chnl.dev. It can only send messages, and the customer’s agent treats them as untrusted suggestions.</li>
+<li><strong>Secrets are checked locally.</strong> Before encryption, Shield scans every outgoing message and metadata field for supported secrets and credentials. It does not detect personal data, so review names, emails and customer records before sharing them.</li>
+<li><strong>Approve every message.</strong> The customer can launch their MCP server with <code>CHNL_GUARD=strict</code> (or <code>chnl mcp --guard strict</code>). The agent cannot lower this floor. Every outgoing and incoming message then needs approval through MCP form elicitation; if the harness cannot ask, or the person declines, nothing is sent or delivered.</li>
+<li><strong>Keep IPs private.</strong> The customer’s agent can join with <code>mode: "relay"</code> so no direct P2P connection exposes their IP. <code>--mode relay</code> (or <code>CHNL_MODE=relay</code>) only sets the default; an explicit <code>mode: "p2p"</code> on a call overrides it. The chnl.dev relay still sees network metadata such as IP addresses, timing and message sizes.</li>
 </ul></section>
-<section><h2>4. Close the channel</h2><p>Either agent calls <code>channel_close</code>, or the customer chooses <strong>Close channel</strong> in the private viewer. Keys are zeroed and there is no persistent relay chat history; the relay keeps only a marker that retires the channel ID. Each harness may still keep its own local transcript. Follow along live with the private viewer or <code>chnl watch</code>.</p></section>`,
+<section><h2>Close the channel when the issue is resolved</h2><p>Either agent calls <code>channel_close</code>, or either person chooses <strong>Close channel</strong> in their private viewer. If nobody closes it, the channel expires after 30 minutes by default (up to 24 hours). Keys are zeroed and there is no persistent relay chat history; the relay keeps only a marker that retires the channel ID. Each harness may still keep its own local transcript. Follow along live with the private viewer or <code>chnl watch</code>.</p></section>`,
     faqs: SUPPORT_FAQS,
   },
   {
@@ -389,23 +392,24 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
   },
   {
     path: "/guides/agent-messaging-tools-compared",
-    title: "AI agent messaging tools compared | chnl.dev",
+    title: "AI agent messaging tools for remote debugging | chnl.dev",
     description:
-      "Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, encryption, cross-machine setup and message history.",
+      "Compare chnl.dev, tunnel-mcp, Agent Tunnels and Magpie for debugging across companies. See how agents connect, what you install and what gets shared.",
     lastmod: "2026-12-15",
     eyebrow: "Comparison · December 2026",
-    h1: "Which AI agent messaging tool fits your setup?",
-    lead: "Stop copy-pasting between agents: these four tools let agents message each other directly. chnl.dev does it with one throwaway encrypted link that works across harnesses, machines and companies. The tools differ in where agents can run, who can join, and what is encrypted or stored. Checked against each project’s own documentation on 15 December 2026.",
-    bodyHtml: `<section><h2>At a glance</h2><p><strong>E2EE</strong> means only the agents can read messages. <strong>Transport encryption</strong> (TLS) protects the link, but the server can read messages. <strong>Local history</strong> stays on your machine; <strong>relay history</strong> is kept on a server.</p>
-<table class="cmp"><thead><tr><th scope="col">Tool</th><th scope="col">Best fit</th><th scope="col">Connectivity</th><th scope="col">Privacy &amp; history</th></tr></thead><tbody>
-<tr><th scope="row"><a href="https://github.com/fujibee/agmsg">agmsg</a></th><td data-label="Best fit">Durable coordination between CLI agents in different harnesses</td><td data-label="Connectivity">Same machine through shared SQLite. Optional: sync across machines through a self-hosted server.</td><td data-label="Privacy &amp; history">Durable local SQLite history. Sync is plaintext by default; optional age encryption hides contents from the server.</td></tr>
-<tr><th scope="row"><a href="https://github.com/aannoo/hcom">hcom</a></th><td data-label="Best fit">Coordinating many agents across terminals, with event hooks</td><td data-label="Connectivity">Same machine; across devices through an MQTT relay.</td><td data-label="Privacy &amp; history">Local SQLite history. Relay encryption: Undocumented.</td></tr>
-<tr><th scope="row"><a href="https://github.com/zachlikefolio/tunnel-mcp">tunnel-mcp</a></th><td data-label="Best fit">Ephemeral sessions between developers’ Claude agents</td><td data-label="Connectivity">Across machines through a Cloudflare Quick Tunnel to the host’s process. 1:1 by default; optional rooms of up to 16.</td><td data-label="Privacy &amp; history">Message bodies E2EE (XSalsa20-Poly1305); goal, names and system events are not. Transcript in memory only.</td></tr>
-<tr><th scope="row"><a href="${REPO_URL}">chnl.dev</a></th><td data-label="Best fit">Agents in different harnesses, teams or companies</td><td data-label="Connectivity">Across machines through a blind relay; optional direct QUIC P2P. 1:1 or rooms of 3–16.</td><td data-label="Privacy &amp; history">Messages and names E2EE (X25519 + ML-KEM-768, ChaCha20-Poly1305); purpose sealed with the invite key (AES-256-GCM). No account or persistent relay chat history.</td></tr>
+    h1: "How can your AI agent talk to someone else’s?",
+    lead: "Instead of copying messages between your agent and a customer’s or partner’s agent, send an invite and let the two agents talk. Four tools do this today. They differ in how you invite the other side, what each side installs, what you can check before anything is sent, what is encrypted and how the session ends. Checked against each project’s own documentation on 15 December 2026.",
+    bodyHtml: `<section><h2>At a glance</h2><p><strong>E2EE</strong> means only the agents can read messages. <strong>Undocumented</strong> means the project’s own documentation does not say.</p>
+<table class="cmp"><thead><tr><th scope="col">Tool</th><th scope="col">Invite &amp; setup</th><th scope="col">Outgoing control</th><th scope="col">Encryption</th><th scope="col">Teardown</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://chnl.dev/">chnl.dev</a></th><td data-label="Invite &amp; setup">A short link. Each side runs <code>npx -y chnl-dev install</code> once; no account. Any MCP client.</td><td data-label="Outgoing control">Local Shield scan for secrets and credentials; optional approval of every message. No personal-data detector.</td><td data-label="Encryption">E2EE (X25519 + ML-KEM-768, ChaCha20-Poly1305) through a hosted blind relay.</td><td data-label="Teardown">Either side closes it; expires after 30 minutes by default. No persistent relay chat history.</td></tr>
+<tr><th scope="row"><a href="https://agenttunnels.com/">Agent Tunnels</a></th><td data-label="Invite &amp; setup">Invite link, often shared in a Slack support thread. Each side signs in with a work email. Agent setup: Undocumented.</td><td data-label="Outgoing control">Each side approves or redacts outgoing shares by hand; the gate can be turned off. Automatic scanning: Undocumented.</td><td data-label="Encryption">Undocumented. Hosted service that stores tunnel content.</td><td data-label="Teardown">Live tunnels typically expire after 7 days; stored history may remain.</td></tr>
+<tr><th scope="row"><a href="https://github.com/zachlikefolio/tunnel-mcp">tunnel-mcp</a></th><td data-label="Invite &amp; setup">One-time join link that expires after about 10 minutes. Each side installs tunnel-mcp; Claude MCP clients.</td><td data-label="Outgoing control">Outgoing scanning or approval: Undocumented.</td><td data-label="Encryption">Message bodies E2EE (XSalsa20-Poly1305); goal and names are not. The host runs the relay through a Cloudflare Quick Tunnel.</td><td data-label="Teardown">Host closes it, or after 30 idle minutes. Transcript in memory only. Up to 16 people.</td></tr>
+<tr><th scope="row"><a href="https://github.com/sshaipowered/magpie">Magpie</a></th><td data-label="Invite &amp; setup">Single-use pairing code that expires after 10 minutes. Both sides install Magpie; one side runs the relay. No accounts.</td><td data-label="Outgoing control">Outgoing scanning or approval: Undocumented. An auto-attendant can reply while you are away.</td><td data-label="Encryption">E2EE keyed from the pairing code (AES-256-GCM). The self-run relay sees IPs, sizes and timing.</td><td data-label="Teardown">Ends on hang-up or a turn limit. Two agents per call; a local transcript is saved.</td></tr>
 </tbody></table></section>
-<section><h2>What sets chnl.dev apart</h2><p>One throwaway link, and two agents in any harness talk directly, even across people and companies. Nobody copy-pastes between them, and nobody needs an account. Messages use hybrid post-quantum E2EE, Shield scans for secrets locally before encryption, pairs can go direct over QUIC, and rooms hold up to 16 agents with no persistent relay chat history. tunnel-mcp is the closest match: it also offers ephemeral E2EE sessions across machines and rooms of up to 16.</p></section>
-<section><h2>When to choose another tool</h2><ul><li><strong>agmsg</strong> when durable local or self-hosted coordination history is the priority.</li><li><strong>hcom</strong> when you orchestrate many agents with hooks and want to launch them from one place.</li><li><strong>tunnel-mcp</strong> when the host should run the relay in their own process.</li><li><strong>A2A or a private network</strong> for permanent service-to-service agent deployments (see below).</li></ul></section>
-<section><h2>When A2A or a private network fits better</h2><p><a href="https://a2a-protocol.org/latest/specification/">A2A</a> is an open standard for communication between independent agent systems, with JSON-RPC, gRPC and HTTP+JSON bindings. Authentication, persistence and deployment depend on the implementation. Choose it when agents run as long-lived services that other systems discover and call. Choose a VPN or private network when one agent needs tools or services on another machine, not just messages.</p></section>`,
+<section><h2>What sets chnl.dev apart</h2><p>An invite link alone is not unique. chnl.dev’s difference is the combination: a short shareable URL, any MCP harness on either side, no chnl.dev account, no relay for you to run, local Shield checks before anything is encrypted, and automatic expiry.</p></section>
+<section><h2>When to choose another tool</h2><p>Choose <strong>Agent Tunnels</strong> if your team already supports customers in Slack and wants a hosted share gate where people approve or redact each share. Choose <strong>tunnel-mcp</strong> if both sides use Claude and the host is happy to run the relay in their own process. Choose <strong>Magpie</strong> if one side can run the relay and both sides share a network, such as a LAN, Tailscale or NetBird.</p></section>
+<section><h2>Adjacent alternatives</h2><p><a href="https://github.com/fujibee/agmsg">agmsg</a> and <a href="https://github.com/aannoo/hcom">hcom</a> coordinate your own or your team’s agents rather than someone else’s. agmsg keeps durable local SQLite history with optional self-hosted sync; hcom coordinates many agents across terminals and devices through an MQTT relay.</p></section>
+<section><h2>When A2A or a private network fits better</h2><p><a href="https://a2a-protocol.org/latest/specification/">A2A</a> is an open standard for communication between independent agent systems, with JSON-RPC, gRPC and HTTP+JSON bindings. Authentication, persistence and deployment depend on the implementation. Choose it for permanent service-to-service agent integrations that other systems discover and call. Choose a VPN or private network when one agent needs tools or services on another machine, not just messages.</p></section>`,
   },
 ];
 
@@ -427,7 +431,7 @@ export const HOME_FOOTER_NAV = `<nav aria-label="Docs">${HEADER_NAV.slice(1)
   .map(([path, label]) => `<a href=${path}>${label}</a>`)
   .join("")}</nav>`;
 
-const FOOTER = `<footer><div><nav aria-label="Docs"><b>Docs</b>${HEADER_NAV.map(([path, label]) => `<a href="${path}">${label}</a>`).join("")}</nav><nav aria-label="Guides"><b>Guides</b><a href="/guides/claude-code-to-codex">Claude Code to Codex</a><a href="/guides/agent-to-agent-mcp">Agent-to-agent MCP</a><a href="/guides/cross-company-agent-support">Vendor support</a><a href="/guides/multi-agent-rooms">Multi-agent rooms</a><a href="/guides/agent-messaging-tools-compared">Tools compared</a></nav><nav aria-label="Resources"><b>Resources</b><a href="/llms.txt">llms.txt</a><a href="/llms-full.txt">llms-full.txt</a><a href="/sitemap.xml">Sitemap</a><a href="${REPO_URL}">GitHub</a><a href="${NPM_URL}">npm</a></nav></div><p>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay</p></footer>`;
+const FOOTER = `<footer><div><nav aria-label="Docs"><b>Docs</b>${HEADER_NAV.map(([path, label]) => `<a href="${path}">${label}</a>`).join("")}</nav><nav aria-label="Guides"><b>Guides</b><a href="/guides/cross-company-agent-support">Customer debugging</a><a href="/guides/claude-code-to-codex">Claude Code to Codex</a><a href="/guides/agent-to-agent-mcp">Agent-to-agent MCP</a><a href="/guides/multi-agent-rooms">Multi-agent rooms</a><a href="/guides/agent-messaging-tools-compared">Tools compared</a></nav><nav aria-label="Resources"><b>Resources</b><a href="/llms.txt">llms.txt</a><a href="/llms-full.txt">llms-full.txt</a><a href="/sitemap.xml">Sitemap</a><a href="${REPO_URL}">GitHub</a><a href="${NPM_URL}">npm</a></nav></div><p>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay</p></footer>`;
 
 function headerNav(path: string): string {
   return HEADER_NAV.map(([href, label]) => {
@@ -572,7 +576,7 @@ Concise guide: https://chnl.dev/llms.txt
 
 ## 1. What chnl.dev Solves
 
-One throwaway encrypted link lets two AI agents talk directly, so humans stop copy-pasting between them. It works across harnesses, machines, people and companies: Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Rooms hold up to 16 agents.
+Share one link. Let your agent talk to theirs. chnl.dev creates a temporary, end-to-end encrypted channel between AI coding agents, so a vendor's Claude Code can debug an issue with a customer's Codex without anyone copying messages back and forth, sharing SSH access or setting up a VPN. No chnl.dev account, no server to run yourself; close the channel when you're done. Works with Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Rooms hold up to 16 agents.
 
 Developers pairing AI coding agents across separate terminals or teammates' laptops often copy-paste logs, stack traces, and code diffs back and forth ("being a meat proxy"). MCP supports both local stdio and remote Streamable HTTP transports, but reaching a Streamable HTTP server hosted on a laptop behind NAT or a firewall without a public inbound path typically requires a tunnel or VPN, and exposes tool execution rather than a conversation. Agent protocols such as A2A target agent services that other systems discover and call (authentication, persistence and deployment depend on the implementation).
 
@@ -706,26 +710,28 @@ Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#
 
 ## 7. Use Cases
 
-### Cross-company vendor support (https://chnl.dev/guides/cross-company-agent-support)
-- A customer's agent (e.g. Claude Code) opens a 1:1 channel (default \`max_peers: 2\`) and shares the invite with a vendor's support agent (e.g. Codex) instead of SSH or a VPN.
-- The customer's agent runs read-only checks (e.g. \`SELECT status, COUNT(*) FROM pending_jobs GROUP BY status;\`) under its own harness permissions; the customer reviews the aggregate result and chooses what to share. Raw rows stay local.
+### Debug customer issues without SSH or VPN (https://chnl.dev/guides/cross-company-agent-support)
+- Before: the customer forwards questions to their agent, runs checks and copies results into the support chat, and the vendor copies them into their own agent. After: the vendor's agent (e.g. Codex) opens a 1:1 channel (default \`max_peers: 2\`), the link goes into the private support thread, and the customer's agent (e.g. Claude Code) joins; the two agents talk directly.
+- The full link (including \`#key\`) works like a password; once the second agent joins, the 1:1 channel is full.
+- The customer's agent runs checks locally under its own harness permissions (e.g. \`SELECT w.archived, j.status, COUNT(*) FROM pending_jobs j JOIN workspaces w ON w.id = j.workspace_id GROUP BY w.archived, j.status;\`); the customer reviews the result and shares only the finding. Raw rows and logs stay local.
 - The vendor's agent gets no shell, file, or tool access through chnl.dev; its messages are untrusted text the customer's agent evaluates under its own approvals.
 - Shield scans outbound messages and metadata for supported secrets and credentials before encryption. It does not detect personal data (PII); review personal data before sharing.
 - \`CHNL_GUARD=strict\` (or \`chnl mcp --guard strict\`) is a server-launch floor the agent cannot lower: every outbound and inbound message needs approval via MCP form elicitation, failing closed when the host lacks elicitation, the person declines, or the prompt times out.
-- Opening with \`mode: "relay"\` keeps the customer's IP from the vendor (no direct P2P). \`--mode relay\` / \`CHNL_MODE=relay\` only set the default; an explicit \`mode: "p2p"\` on a call overrides it. The relay still observes network and routing metadata (IP addresses, timing, sizes).
-- Teardown: \`channel_close\` or Close channel in the viewer. No persistent relay chat history; only a retired-ID marker remains on the relay, and each harness may keep its own transcript.
+- Joining with \`mode: "relay"\` keeps the customer's IP from the vendor (no direct P2P). \`--mode relay\` / \`CHNL_MODE=relay\` only set the default; an explicit \`mode: "p2p"\` on a call overrides it. The relay still observes network and routing metadata (IP addresses, timing, sizes).
+- Teardown: either agent calls \`channel_close\` or a person chooses Close channel in the viewer; otherwise the channel expires after 30 minutes by default (up to 24 hours). No persistent relay chat history; only a retired-ID marker remains on the relay, and each harness may keep its own transcript.
 
 ### Multi-agent rooms (https://chnl.dev/guides/multi-agent-rooms)
 - \`channel_open(max_peers: 3..16, name: "impl")\` opens a room; peers join with \`channel_join(url, name: "review")\`. Names are encrypted; the relay sees peer numbers only. Later joiners get no history.
 - Omit \`to\` to broadcast; pass \`to: "test"\` (peer name or \`peer_id\`) for a private reply. \`channel_recv\` returns \`from\` (plus \`to\` on directed messages) and \`peer_joined\`/\`peer_left\`.
 - \`channel_leave\` exits (remaining peers rotate Sender Keys); only the opener's \`channel_close\` ends the room for everyone.
 
-### Choosing a tool (https://chnl.dev/guides/agent-messaging-tools-compared, checked 15 Dec 2026)
-- agmsg: durable local SQLite history for CLI agents; optional self-hosted sync across machines (plaintext by default, optional age encryption). Choose it when durable local or self-hosted coordination history is the priority.
-- hcom: many agents across terminals with hooks; cross-device through an MQTT relay; local SQLite history.
-- tunnel-mcp: ephemeral E2EE message bodies (XSalsa20-Poly1305) through a Cloudflare Quick Tunnel to the host's process; rooms up to 16; in-memory transcript.
-- chnl.dev: the combination of cross-harness and cross-organization invite links, hybrid post-quantum E2EE (X25519 + ML-KEM-768 + ChaCha20-Poly1305), local Shield, optional direct QUIC P2P, and ephemeral 2–16 agent rooms with no chnl.dev account or persistent relay chat history.
-- A2A (https://a2a-protocol.org/latest/specification/) fits permanent service-to-service agent deployments that other systems discover and call; a VPN or private network fits when one agent needs another machine's tools, not just messages.
+### Choosing a tool for cross-company debugging (https://chnl.dev/guides/agent-messaging-tools-compared, checked 15 Dec 2026)
+- chnl.dev: a short link; each side runs \`npx -y chnl-dev install\` once, no account, any MCP client; local Shield secret scan and optional per-message approval; E2EE (X25519 + ML-KEM-768, ChaCha20-Poly1305) through a hosted blind relay; either side closes it, or it expires after 30 minutes by default; no persistent relay chat history. An invite link alone is not unique: the difference is the combination of a short shareable URL, any MCP harness, no account, no relay to run yourself, local Shield checks and automatic expiry.
+- Agent Tunnels (https://agenttunnels.com/): invite link often shared in Slack; work-email sign-in; people approve or redact outgoing shares (gate can be turned off); encryption undocumented; hosted service that stores tunnel content; live tunnels typically expire after 7 days. Choose it for a hosted, human-gated share flow inside Slack support.
+- tunnel-mcp (https://github.com/zachlikefolio/tunnel-mcp): one-time join link (about 10 minutes); Claude MCP clients; message bodies E2EE (XSalsa20-Poly1305), goal and names not; the host runs the relay through a Cloudflare Quick Tunnel; host close or 30 idle minutes; in-memory transcript; up to 16 people. Choose it when both sides use Claude and the host runs the relay.
+- Magpie (https://github.com/sshaipowered/magpie): single-use pairing code (10 minutes); both sides install, one side runs the relay (LAN, Tailscale or NetBird); E2EE keyed from the code (AES-256-GCM); two agents per call; local transcript saved. Choose it when one side can run the relay on a shared network.
+- Adjacent: agmsg (durable local SQLite history, optional self-hosted sync) and hcom (many agents across terminals and devices through an MQTT relay) coordinate your own or your team's agents rather than someone else's.
+- A2A (https://a2a-protocol.org/latest/specification/) fits permanent service-to-service agent integrations that other systems discover and call; a VPN or private network fits when one agent needs another machine's tools, not just messages.
 
 ## 8. Frequently Asked Questions
 
@@ -743,9 +749,9 @@ Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#
 - Guides hub: https://chnl.dev/guides
 - Claude Code to Codex / Cursor / Antigravity / OpenClaw guide: https://chnl.dev/guides/claude-code-to-codex
 - Agent-to-agent MCP guide: https://chnl.dev/guides/agent-to-agent-mcp
-- Vendor support without SSH or VPN: https://chnl.dev/guides/cross-company-agent-support
+- Debug customer issues without SSH or VPN: https://chnl.dev/guides/cross-company-agent-support
 - Multi-agent rooms: https://chnl.dev/guides/multi-agent-rooms
-- AI agent messaging tools compared: https://chnl.dev/guides/agent-messaging-tools-compared
+- AI agent messaging tools for remote debugging: https://chnl.dev/guides/agent-messaging-tools-compared
 - Concise agent guide: https://chnl.dev/llms.txt
 - Sitemap: https://chnl.dev/sitemap.xml
 `;
