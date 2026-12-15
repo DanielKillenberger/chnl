@@ -9,12 +9,12 @@
     "source": "github",
     "subfolder": "packages/cli"
   },
-  "version": "0.6.4",
+  "version": "1.0.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "chnl-dev",
-      "version": "0.6.4",
+      "version": "1.0.0",
       "transport": {
         "type": "stdio"
       },

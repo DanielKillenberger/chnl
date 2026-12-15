@@ -634,10 +634,13 @@ export class ArtifactTransferManager {
   }
 
   private publish(channel: ChannelArtifacts, live: LiveRecord): void {
-    if (channel.events.length >= MAX_ARTIFACT_EVENTS) {
-      channel.events.shift();
+    // The sharing agent already holds its own "offered" view as the `channel_share` result.
+    if (!(live.direction === "outbound" && live.state === "offered")) {
+      if (channel.events.length >= MAX_ARTIFACT_EVENTS) {
+        channel.events.shift();
+      }
+      channel.events.push(toArtifactView(live));
     }
-    channel.events.push(toArtifactView(live));
     try {
       this.onChange(live);
     } catch {

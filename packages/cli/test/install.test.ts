@@ -563,9 +563,9 @@ describe("CLI install and config helpers", () => {
       version: string;
       mcpName?: string;
     };
-    expect(pkgJson.version).toBe("0.6.4");
+    expect(pkgJson.version).toBe("1.0.0");
     expect(pkgJson.mcpName).toBe("dev.chnl/chnl");
-    expect(PACKAGE_VERSION).toBe("0.6.4");
+    expect(PACKAGE_VERSION).toBe("1.0.0");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -598,7 +598,7 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("0.6.4");
+    expect(packedPkg.version).toBe("1.0.0");
     expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
@@ -624,11 +624,11 @@ describe("CLI install and config helpers", () => {
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "0.6.4",
-      "chnl-dev-linux-arm64": "0.6.4",
-      "chnl-dev-darwin-arm64": "0.6.4",
-      "chnl-dev-darwin-x64": "0.6.4",
-      "chnl-dev-windows-x64": "0.6.4",
+      "chnl-dev-linux-x64": "1.0.0",
+      "chnl-dev-linux-arm64": "1.0.0",
+      "chnl-dev-darwin-arm64": "1.0.0",
+      "chnl-dev-darwin-x64": "1.0.0",
+      "chnl-dev-windows-x64": "1.0.0",
     });
 
     const runtimeDeps = {
@@ -643,10 +643,10 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("0.6.4");
+    expect(cliVersion).toBe("1.0.0");
   }, 20_000);
 
-  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@0.6.4 and MCP registry metadata", () => {
+  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@1.0.0 and MCP registry metadata", () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const repoRoot = resolve(cliDir, "../..");
     const cliPkg = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
@@ -697,7 +697,7 @@ describe("CLI install and config helpers", () => {
     }
   });
 
-  it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 6 tools", async () => {
+  it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 8 tools", async () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -710,20 +710,103 @@ describe("CLI install and config helpers", () => {
     const client = new Client({ name: "smoke-test", version: "0.0.1" });
     try {
       await client.connect(transport);
-      expect(client.getServerVersion()?.version).toBe("0.6.4");
+      expect(client.getServerVersion()?.version).toBe("1.0.0");
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         "channel_close",
         "channel_join",
         "channel_leave",
         "channel_open",
+        "channel_receive",
         "channel_recv",
         "channel_send",
+        "channel_share",
       ]);
     } finally {
       await client.close();
     }
   }, 20_000);
+
+  it("keeps hand-configured file-transfer roots (--export-dir / --import-dir args and CHNL_*_DIR env) on re-install (R23)", () => {
+    const home = makeTempHome();
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const claudePath = join(home, ".claude.json");
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          agentchannel: {
+            command: "/old/node",
+            args: ["/old/bin.js", "mcp", "--export-dir", "/home/u/outbox", "--import-dir=/home/u/inbox", "--guard", "strict"],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const cursorPath = join(home, ".cursor", "mcp.json");
+    writeFileSync(
+      cursorPath,
+      JSON.stringify({
+        mcpServers: {
+          agentchannel: {
+            command: "/old/node",
+            args: ["/old/bin.js", "mcp"],
+            env: { CHNL_EXPORT_DIR: "/home/u/outbox", CHNL_IMPORT_DIR: "/home/u/inbox", OTHER: "dropped" },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const codexPath = join(home, ".codex", "config.toml");
+    writeFileSync(
+      codexPath,
+      [
+        "[mcp_servers.agentchannel]",
+        'command = "/old/node"',
+        'args = ["/old/bin.js", "mcp", "--import-dir", "/home/u/inbox"]',
+        "",
+        "[mcp_servers.agentchannel.env]",
+        'CHNL_EXPORT_DIR = "/home/u/outbox"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const prevNpmCmd = process.env.npm_command;
+    process.env.npm_command = "exec";
+    try {
+      // Twice: preservation must be idempotent, never duplicating a flag.
+      runInstall({ homeDir: home });
+      runInstall({ homeDir: home });
+      const launcherPath = getIsolatedLauncherPath(home);
+      type Entry = { mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } } };
+      const claude = (JSON.parse(readFileSync(claudePath, "utf8")) as Entry).mcpServers.agentchannel;
+      expect(claude.args).toEqual([
+        launcherPath,
+        "mcp",
+        "--guard",
+        "strict",
+        "--export-dir",
+        "/home/u/outbox",
+        "--import-dir",
+        "/home/u/inbox",
+      ]);
+      expect(claude.env).toBeUndefined();
+      const cursor = (JSON.parse(readFileSync(cursorPath, "utf8")) as Entry).mcpServers.agentchannel;
+      expect(cursor.args).toEqual([launcherPath]);
+      expect(cursor.env).toEqual({ CHNL_EXPORT_DIR: "/home/u/outbox", CHNL_IMPORT_DIR: "/home/u/inbox" });
+      const codex = readFileSync(codexPath, "utf8");
+      expect(codex).toContain('"mcp", "--import-dir", "/home/u/inbox"]');
+      expect(codex).toContain('CHNL_EXPORT_DIR = "/home/u/outbox"');
+    } finally {
+      if (prevNpmCmd === undefined) {
+        delete process.env.npm_command;
+      } else {
+        process.env.npm_command = prevNpmCmd;
+      }
+    }
+  });
 
   it("preserves existing strict --guard CLI arg and CHNL_GUARD env var across JSON and Codex TOML harnesses on re-install (B9)", () => {
     const home = makeTempHome();

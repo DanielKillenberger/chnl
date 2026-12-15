@@ -484,6 +484,11 @@ export class AgentChannelMcpRuntime {
     return this.guardFloor;
   }
 
+  /** File bytes currently retained in RAM for pending outbound offers (0 when idle). */
+  getRetainedArtifactBytes(): number {
+    return this.artifacts.heldBytes;
+  }
+
   getWatchHttpServer(): WatchHttpServer | null {
     return this.watchHttp;
   }

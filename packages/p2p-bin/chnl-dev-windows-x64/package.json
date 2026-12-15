@@ -1,6 +1,6 @@
 {
   "name": "chnl-dev-windows-x64",
-  "version": "0.6.4",
+  "version": "1.0.0",
   "description": "Prebuilt direct P2P QUIC helper binary (chnl-p2p) for chnl-dev on win32-x64",
   "license": "MIT",
   "homepage": "https://chnl.dev",

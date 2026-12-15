@@ -320,7 +320,14 @@ type RecognizedGuardMode = "standard" | "strict";
 interface PreservedGuardConfig {
   readonly guardArg?: RecognizedGuardMode;
   readonly guardEnv?: RecognizedGuardMode;
+  /** File-transfer roots the user configured by hand: `--export-dir` / `--import-dir` values. */
+  readonly dirArgs?: Readonly<Record<string, string>>;
+  /** `CHNL_EXPORT_DIR` / `CHNL_IMPORT_DIR` entries. */
+  readonly dirEnv?: Readonly<Record<string, string>>;
 }
+
+const DIR_FLAGS = ["--export-dir", "--import-dir"] as const;
+const DIR_ENV_KEYS = ["CHNL_EXPORT_DIR", "CHNL_IMPORT_DIR"] as const;
 
 function parseRecognizedGuard(value: unknown): RecognizedGuardMode | undefined {
   if (typeof value !== "string") return undefined;
@@ -345,12 +352,22 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
   }
   const record = existingEntry as Record<string, unknown>;
   let guardArg: RecognizedGuardMode | undefined;
+  const dirArgs: Record<string, string> = {};
+  const dirEnv: Record<string, string> = {};
 
   if (Array.isArray(record.args)) {
     const args = record.args;
     for (let i = 0; i < args.length; i++) {
       const item = args[i];
       if (typeof item !== "string") continue;
+      const dirFlag = DIR_FLAGS.find((flag) => item === flag || item.startsWith(`${flag}=`));
+      if (dirFlag) {
+        const value = item === dirFlag ? args[++i] : item.slice(dirFlag.length + 1);
+        if (typeof value === "string" && value !== "") {
+          dirArgs[dirFlag] = value;
+        }
+        continue;
+      }
       if (item === "--guard") {
         guardArg = pickStrongerGuard(guardArg, parseRecognizedGuard(args[i + 1]));
         i++;
@@ -366,7 +383,14 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
     record.env !== null &&
     !Array.isArray(record.env)
   ) {
-    guardEnv = parseRecognizedGuard((record.env as Record<string, unknown>).CHNL_GUARD);
+    const existingEnv = record.env as Record<string, unknown>;
+    guardEnv = parseRecognizedGuard(existingEnv.CHNL_GUARD);
+    for (const key of DIR_ENV_KEYS) {
+      const value = existingEnv[key];
+      if (typeof value === "string" && value !== "") {
+        dirEnv[key] = value;
+      }
+    }
   }
 
   // If both CLI arg and env exist and either is strict, keep both monotonic at strict so
@@ -375,6 +399,8 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
   return {
     ...(guardArg ? { guardArg: stronger ?? guardArg } : {}),
     ...(guardEnv ? { guardEnv: stronger ?? guardEnv } : {}),
+    ...(Object.keys(dirArgs).length > 0 ? { dirArgs } : {}),
+    ...(Object.keys(dirEnv).length > 0 ? { dirEnv } : {}),
   };
 }
 
@@ -392,6 +418,14 @@ function applyPreservedGuard(
     }
     args.push("--guard", preserved.guardArg);
   }
+  for (const [flag, value] of Object.entries(preserved.dirArgs ?? {})) {
+    if (!args.some((a) => a === flag || a.startsWith(`${flag}=`))) {
+      if (!args.includes("mcp")) {
+        args.push("mcp");
+      }
+      args.push(flag, value);
+    }
+  }
 
   const env: Record<string, string> = {};
   if (relayUrl) {
@@ -400,6 +434,7 @@ function applyPreservedGuard(
   if (preserved.guardEnv) {
     env.CHNL_GUARD = preserved.guardEnv;
   }
+  Object.assign(env, preserved.dirEnv);
 
   return {
     invocation: { command: invocation.command, args },

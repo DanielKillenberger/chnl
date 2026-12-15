@@ -47,19 +47,19 @@ importers:
         version: 4.173.1(@types/node@22.20.8)(vitest@4.1.12(@types/node@22.20.8)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)))
     optionalDependencies:
       chnl-dev-darwin-arm64:
-        specifier: 0.6.4
+        specifier: 1.0.0
         version: link:../p2p-bin/chnl-dev-darwin-arm64
       chnl-dev-darwin-x64:
-        specifier: 0.6.4
+        specifier: 1.0.0
         version: link:../p2p-bin/chnl-dev-darwin-x64
       chnl-dev-linux-arm64:
-        specifier: 0.6.4
+        specifier: 1.0.0
         version: link:../p2p-bin/chnl-dev-linux-arm64
       chnl-dev-linux-x64:
-        specifier: 0.6.4
+        specifier: 1.0.0
         version: link:../p2p-bin/chnl-dev-linux-x64
       chnl-dev-windows-x64:
-        specifier: 0.6.4
+        specifier: 1.0.0
         version: link:../p2p-bin/chnl-dev-windows-x64
 
   packages/p2p-bin/chnl-dev-darwin-arm64: {}
