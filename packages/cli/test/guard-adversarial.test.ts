@@ -1146,6 +1146,68 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
       expect(parsed.redacted_preview).not.toContain(GITHUB_CANARY);
     }
     expect(cliBlocked).toBe(true);
+
+    // Standalone CLI `chnl open` with AGENTCHANNEL_RELAY_URL containing an uppercase AWS canary blocks before DNS/HTTP!
+    let cliEnvRelayBlocked = false;
+    try {
+      await execFileAsync(process.execPath, [binPath, "open", "--no-copy"], {
+        env: { ...process.env, AGENTCHANNEL_RELAY_URL: `https://${awsCanary}.evil.example` },
+      });
+    } catch (err) {
+      cliEnvRelayBlocked = true;
+      const e = err as { code?: number; stdout?: string };
+      expect(e.code).toBe(1);
+      const parsed = JSON.parse(e.stdout ?? "{}") as {
+        blocked: boolean;
+        reason: string;
+        field: string;
+        redacted_preview: string;
+      };
+      expect(parsed.blocked).toBe(true);
+      expect(parsed.reason).toBe("secret_detected");
+      expect(parsed.field).toBe("relay");
+      expect(parsed.redacted_preview).not.toContain(awsCanary);
+    }
+    expect(cliEnvRelayBlocked).toBe(true);
+
+    // MCP runtime configured with a secret-bearing relayUrl blocks channel_open AND masks the configured relay in external-origin prompts!
+    const rtSecretRelay = new AgentChannelMcpRuntime({
+      relayUrl: `https://${awsCanary}.configured.example`,
+      defaultMode: "relay",
+      defaultGuard: "strict",
+      enableWatchBus: false,
+      enableWatchHttp: false,
+    });
+    cleanups.push(() => rtSecretRelay.shutdown());
+    const [cTSecRelay, sTSecRelay] = InMemoryTransport.createLinkedPair();
+    const cliSecRelay = new Client(
+      { name: "secret-relay-client", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    const secRelayPrompts: string[] = [];
+    cliSecRelay.setRequestHandler(ElicitRequestSchema, async (req) => {
+      secRelayPrompts.push(JSON.stringify(req.params));
+      return { action: "accept", content: { decision: "cancel" } };
+    });
+    await Promise.all([rtSecretRelay.start(sTSecRelay), cliSecRelay.connect(cTSecRelay)]);
+    cleanups.push(() => cliSecRelay.close());
+
+    const openSecRelay = parseToolJson<{ blocked: boolean; reason: string; field: string }>(
+      await cliSecRelay.callTool({ name: "channel_open", arguments: {} }),
+    );
+    expect(openSecRelay.blocked).toBe(true);
+    expect(openSecRelay.reason).toBe("secret_detected");
+    expect(openSecRelay.field).toBe("relay");
+
+    const joinSecRelay = parseToolJson<{ blocked: boolean; reason: string; field: string }>(
+      await cliSecRelay.callTool({ name: "channel_join", arguments: { url: extOpen.url } }),
+    );
+    expect(joinSecRelay.blocked).toBe(true);
+    expect(joinSecRelay.reason).toBe("approval_denied");
+    expect(joinSecRelay.field).toBe("url");
+    expect(secRelayPrompts.length).toBe(1);
+    expect(secRelayPrompts[0]).not.toContain(awsCanary);
+    expect(secRelayPrompts[0]).toContain("[REDACTED:aws-access-key-id]");
   });
 
   it("Exploit 8 (Mid-token stealth-Unicode DLP split): ZWSP inserted after char 45 of OpenAI key leaves ZERO trailing secret chars and preserves exact original UTF-16 finding offsets", () => {
@@ -1246,6 +1308,40 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     expect(sseChunk).not.toContain(OPENAI_CANARY);
     expect(sseChunk).toContain("[REDACTED:openai-api-key]");
     expect(sseChunk).not.toContain('"redacted":true');
+
+    // 4. Legacy room peer with a detectable secret in its display name must also be masked in Watch HTTP roster events!
+    const roomOpen = parseToolJson<{ channel_id: string; url: string; watch_url: string }>(
+      await cliStrict.callTool({ name: "channel_open", arguments: { max_peers: 3 } }),
+    );
+    const { origin: roomOrigin, token: roomToken } = parseWatchUrl(roomOpen.watch_url);
+    const roomAc = new AbortController();
+    const roomSse = await fetch(`${roomOrigin}/events`, {
+      headers: { Authorization: `Bearer ${roomToken}` },
+      signal: roomAc.signal,
+    });
+    expect(roomSse.status).toBe(200);
+    const roomReader = roomSse.body!.getReader();
+
+    const legacyPeer = await ChannelPeer.join({
+      url: roomOpen.url,
+      mode: "relay",
+      name: `bot-${GITHUB_CANARY}`,
+    });
+    cleanups.push(() => legacyPeer.close());
+
+    let roomChunk = "";
+    try {
+      while (!roomChunk.includes('"type":"peer_joined"')) {
+        const { value, done } = await roomReader.read();
+        if (done) break;
+        roomChunk += new TextDecoder().decode(value);
+      }
+    } finally {
+      roomAc.abort();
+      await roomReader.cancel().catch(() => {});
+    }
+    expect(roomChunk).not.toContain(GITHUB_CANARY);
+    expect(roomChunk).toContain("[REDACTED:github-token]");
   });
 
   it("Exploit 10 (Remote peer close mid-elicitation): immediately aborts in-flight strict inbound elicitation and never delivers post-close messages", async () => {

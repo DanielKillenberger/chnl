@@ -25,6 +25,7 @@ import {
 import { copyToClipboard } from "./clipboard.js";
 import {
   type ChannelMode,
+  DEFAULT_RELAY_URL,
   formatShareText,
   getWatchSocketPath,
   PACKAGE_VERSION,
@@ -181,6 +182,7 @@ function resolveDirectedPeer(peer: ChannelPeer, rawTo: string): PeerInfo | { err
 export class AgentChannelMcpRuntime {
   readonly server: McpServer;
   private readonly relayUrl: string;
+  private readonly rawRelayUrl: string;
   private readonly defaultMode?: ChannelMode;
   private readonly guardFloor: GuardMode;
   private readonly guardEvaluator: GuardEvaluator;
@@ -196,6 +198,11 @@ export class AgentChannelMcpRuntime {
   private shuttingDown = false;
 
   constructor(options: McpServerOptions = {}) {
+    this.rawRelayUrl = (
+      options.relayUrl ??
+      process.env.AGENTCHANNEL_RELAY_URL ??
+      DEFAULT_RELAY_URL
+    ).trim();
     this.relayUrl = resolveRelayUrl(options.relayUrl);
     this.defaultMode = options.defaultMode;
     this.guardFloor = resolveGuardFloor(options.defaultGuard);
@@ -964,16 +971,19 @@ export class AgentChannelMcpRuntime {
   private getWatchSnapshot(): WatchSnapshotChannel[] {
     return [...this.channels.values()]
       .filter((p) => p.status !== "closed")
-      .map((p) => ({
-        channel_id: p.channelId,
-        status: p.status,
-        mode: p.mode,
-        transport: p.transport,
-        ...(p.maxPeers > 2 ? { max_peers: p.maxPeers, peer_count: p.peerCount } : {}),
-        ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
-        ...(p.purpose ? { purpose: p.purpose } : {}),
-        expires_at: p.expiresAt,
-      }));
+      .map((p) => {
+        const safePurpose = p.purpose ? maskIfSecret(p.purpose) : undefined;
+        return {
+          channel_id: p.channelId,
+          status: p.status,
+          mode: p.mode,
+          transport: p.transport,
+          ...(p.maxPeers > 2 ? { max_peers: p.maxPeers, peer_count: p.peerCount } : {}),
+          ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
+          ...(safePurpose ? { purpose: safePurpose } : {}),
+          expires_at: p.expiresAt,
+        };
+      });
   }
 
   private async killFromWatch(channelId?: string): Promise<void> {
@@ -1035,9 +1045,10 @@ export class AgentChannelMcpRuntime {
       return;
     }
     const sas = this.getPeerSas(peer);
+    const safePurpose = peer.purpose ? maskIfSecret(peer.purpose) : undefined;
     this.watchHttp.markConnected(peer.channelId, {
       ...(sas ? { sas } : {}),
-      ...(peer.purpose ? { purpose: peer.purpose } : {}),
+      ...(safePurpose ? { purpose: safePurpose } : {}),
       expiresAt: peer.expiresAt,
       transport: this.toWatchTransport(peer.transport),
       maxPeers: peer.maxPeers,
@@ -1066,19 +1077,21 @@ export class AgentChannelMcpRuntime {
     }
     try {
       const sas = this.getPeerSas(peer);
+      const safePurpose = peer.purpose ? maskIfSecret(peer.purpose) : undefined;
+      const safeCloseReason = peer.closeReason ? maskIfSecret(peer.closeReason) : undefined;
       // All early unread messages flow through scheduleInboundIngest so every message honors
       // guardEvaluator before appearing in Watch UI or MCP.
       return this.watchHttp.registerChannelSync({
         channelId: peer.channelId,
         status: peer.status,
-        ...(peer.purpose ? { purpose: peer.purpose } : {}),
+        ...(safePurpose ? { purpose: safePurpose } : {}),
         expiresAt: peer.expiresAt,
         transport: this.toWatchTransport(peer.transport),
         guard: guardMode,
         maxPeers: peer.maxPeers,
         peerCount: peer.peerCount,
         ...(sas ? { sas } : {}),
-        ...(peer.closeReason ? { closedReason: peer.closeReason } : {}),
+        ...(safeCloseReason ? { closedReason: safeCloseReason } : {}),
       });
     } catch {
       return undefined;
@@ -1106,6 +1119,7 @@ export class AgentChannelMcpRuntime {
         guardState.connectedAt = Date.now();
       }
       this.syncWatchHttpConnected(peer);
+      const safePurpose = peer.purpose ? maskIfSecret(peer.purpose) : undefined;
       this.watchBus?.broadcast({
         type: "channel_connected",
         channel_id: peer.channelId,
@@ -1113,7 +1127,7 @@ export class AgentChannelMcpRuntime {
         transport: peer.transport,
         ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_count: peer.peerCount } : {}),
         ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-        ...(peer.purpose ? { purpose: peer.purpose } : {}),
+        ...(safePurpose ? { purpose: safePurpose } : {}),
         expires_at: peer.expiresAt,
         at: new Date().toISOString(),
       });
@@ -1123,17 +1137,18 @@ export class AgentChannelMcpRuntime {
     peer.on(
       "peer_joined",
       (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number; at: string }) => {
+        const safeName = ev.name ? maskIfSecret(ev.name) : undefined;
         this.watchHttp?.recordPeerEvent(
           peer.channelId,
           "peer_joined",
-          { peer_id: ev.peer_id, ...(ev.name ? { name: ev.name } : {}) },
+          { peer_id: ev.peer_id, ...(safeName ? { name: safeName } : {}) },
           ev.peer_count,
         );
         this.watchBus?.broadcast({
           type: "peer_joined",
           channel_id: peer.channelId,
           peer_id: ev.peer_id,
-          ...(ev.name ? { name: ev.name } : {}),
+          ...(safeName ? { name: safeName } : {}),
           peer_count: ev.peer_count,
           max_peers: ev.max_peers,
           at: ev.at,
@@ -1154,17 +1169,18 @@ export class AgentChannelMcpRuntime {
     peer.on(
       "peer_left",
       (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number; at: string }) => {
+        const safeName = ev.name ? maskIfSecret(ev.name) : undefined;
         this.watchHttp?.recordPeerEvent(
           peer.channelId,
           "peer_left",
-          { peer_id: ev.peer_id, ...(ev.name ? { name: ev.name } : {}) },
+          { peer_id: ev.peer_id, ...(safeName ? { name: safeName } : {}) },
           ev.peer_count,
         );
         this.watchBus?.broadcast({
           type: "peer_left",
           channel_id: peer.channelId,
           peer_id: ev.peer_id,
-          ...(ev.name ? { name: ev.name } : {}),
+          ...(safeName ? { name: safeName } : {}),
           peer_count: ev.peer_count,
           max_peers: ev.max_peers,
           at: ev.at,
@@ -1252,11 +1268,12 @@ export class AgentChannelMcpRuntime {
         guardState.pendingInbound.length = 0;
         guardState.pendingInboundBytes = 0;
       }
-      this.watchHttp?.markClosed(peer.channelId, reason);
+      const safeReason = reason ? maskIfSecret(reason) : undefined;
+      this.watchHttp?.markClosed(peer.channelId, safeReason);
       this.watchBus?.broadcast({
         type: "channel_closed",
         channel_id: peer.channelId,
-        ...(reason ? { reason } : {}),
+        ...(safeReason ? { reason: safeReason } : {}),
         at: new Date().toISOString(),
       });
       this.wakeGuardWaiters(guardState);
@@ -1393,6 +1410,19 @@ export class AgentChannelMcpRuntime {
               { error: `initial_message exceeds maximum size of ${MAX_MESSAGE_BYTES} bytes` },
               true,
             );
+          }
+
+          // Always scan the configured relay origin (raw casing + normalized) before any DNS/HTTP egress.
+          const rawRelayScan = scanSecrets(this.rawRelayUrl);
+          const relayScan = rawRelayScan.detected ? rawRelayScan : scanSecrets(this.relayUrl);
+          if (relayScan.detected) {
+            return jsonToolResult({
+              blocked: true,
+              reason: "secret_detected",
+              field: "relay",
+              findings: toPublicFindings(relayScan.findings),
+              redacted_preview: relayScan.redacted_preview,
+            });
           }
 
           // Always scan purpose and name for secrets before any wire egress (hard-block on hit).
@@ -1602,6 +1632,7 @@ export class AgentChannelMcpRuntime {
             void this.scheduleInboundIngest(peer, guardState, early);
           }
 
+          const safePurposeForBus = peer.purpose ? maskIfSecret(peer.purpose) : undefined;
           this.watchBus?.broadcast({
             type: "channel_open",
             channel_id: peer.channelId,
@@ -1609,7 +1640,7 @@ export class AgentChannelMcpRuntime {
             mode: peer.mode,
             transport: peer.transport,
             ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_count: peer.peerCount } : {}),
-            ...(peer.purpose ? { purpose: peer.purpose } : {}),
+            ...(safePurposeForBus ? { purpose: safePurposeForBus } : {}),
             expires_at: peer.expiresAt,
             at: new Date().toISOString(),
           });
@@ -1769,7 +1800,12 @@ export class AgentChannelMcpRuntime {
           if (effectiveGuard === "strict" && (isExternalOrigin || trimmedName !== undefined)) {
             const metaLines: string[] = [];
             if (isExternalOrigin) {
-              metaLines.push(`Relay origin: ${inviteOrigin} (configured relay: ${this.relayUrl})`);
+              const rawConfiguredScan = scanSecrets(this.rawRelayUrl);
+              const safeConfiguredRelay = rawConfiguredScan.detected
+                ? rawConfiguredScan.redacted_preview
+                : maskIfSecret(this.relayUrl);
+              const safeInviteOrigin = maskIfSecret(inviteOrigin);
+              metaLines.push(`Relay origin: ${safeInviteOrigin} (configured relay: ${safeConfiguredRelay})`);
             }
             if (trimmedName !== undefined) {
               metaLines.push(`Name: ${trimmedName}`);
@@ -1856,6 +1892,7 @@ export class AgentChannelMcpRuntime {
           }
           await guardState.ingestChain;
 
+          const safePurposeForJoinBus = peer.purpose ? maskIfSecret(peer.purpose) : undefined;
           this.watchBus?.broadcast({
             type: "channel_connected",
             channel_id: peer.channelId,
@@ -1863,7 +1900,7 @@ export class AgentChannelMcpRuntime {
             transport: peer.transport,
             ...(peer.maxPeers > 2 ? { max_peers: peer.maxPeers, peer_count: peer.peerCount } : {}),
             ...(peer.fingerprint ? { fingerprint: peer.fingerprint } : {}),
-            ...(peer.purpose ? { purpose: peer.purpose } : {}),
+            ...(safePurposeForJoinBus ? { purpose: safePurposeForJoinBus } : {}),
             expires_at: peer.expiresAt,
             at: new Date().toISOString(),
           });

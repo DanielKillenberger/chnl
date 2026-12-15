@@ -433,8 +433,9 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<numb
     }
   }
 
-  // Scan --relay / resolved relay origin for secrets before any DNS/HTTP egress.
-  const rawRelayCandidate = rawRelayFlag?.trim() ?? relayUrl;
+  // Scan --relay / AGENTCHANNEL_RELAY_URL (raw casing) and normalized relay origin for secrets
+  // before any DNS/HTTP egress.
+  const rawRelayCandidate = (rawRelayFlag ?? process.env.AGENTCHANNEL_RELAY_URL ?? relayUrl).trim();
   const relayScanRaw = scanSecrets(rawRelayCandidate);
   const relayScan = relayScanRaw.detected ? relayScanRaw : scanSecrets(relayUrl);
   if (relayScan.detected) {
