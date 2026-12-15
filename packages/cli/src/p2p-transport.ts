@@ -4,6 +4,8 @@ import type { Readable, Writable } from "node:stream";
 
 export const P2P_IPC_TAG_CONTROL = 0x01;
 export const P2P_IPC_TAG_DATA = 0x02;
+export const P2P_IPC_TAG_PEER_DATA = 0x03;
+export const P2P_IPC_TAG_BROADCAST_DATA = 0x04;
 export const P2P_MAX_FRAME_BYTES = 1_048_576;
 export const P2P_MAX_CONTROL_BYTES = 16_384;
 export const DEFAULT_P2P_TIMEOUT_MS = 4_000;
@@ -11,6 +13,9 @@ export const DEFAULT_P2P_TIMEOUT_MS = 4_000;
 type OutboundHelperControl =
   | { type: "ready"; endpoint_id: string; addrs: string[] }
   | { type: "connected"; remote_addr?: string }
+  | { type: "peer_connected"; peer_id: number; remote_addr?: string }
+  | { type: "peer_failed"; peer_id: number; message: string }
+  | { type: "peer_disconnected"; peer_id: number; reason: string }
   | { type: "closed"; reason: string }
   | { type: "error"; message: string };
 
@@ -317,6 +322,333 @@ export class P2pHelperProcess extends EventEmitter {
     }
     this.closed = true;
     this.failControlWaiter(new Error(reason));
+    try {
+      if (!this.child.stdin.destroyed) {
+        this.child.stdin.end();
+      }
+    } catch {
+      // Ignore
+    }
+    this.emit("closed", { reason });
+  }
+}
+
+export interface SpawnP2pMeshHelperOptions {
+  readonly binaryPath: string;
+  readonly alpn: string;
+  readonly maxPeers: number;
+  readonly stun?: boolean;
+  readonly timeoutMs?: number;
+}
+
+export interface ReadyP2pMeshHelper {
+  readonly helper: P2pMeshHelperProcess;
+  readonly endpointId: string;
+  readonly addrs: string[];
+}
+
+export class P2pMeshHelperProcess extends EventEmitter {
+  private readonly child: ChildProcessByStdio<Writable, Readable, Readable>;
+  private closed = false;
+  private readBuf: Buffer = Buffer.alloc(0);
+  private readyWaiter: ((msg: OutboundHelperControl | Error) => void) | null = null;
+  private killTimer: NodeJS.Timeout | null = null;
+
+  private constructor(child: ChildProcessByStdio<Writable, Readable, Readable>) {
+    super();
+    this.child = child;
+    this.attachListeners();
+  }
+
+  static async spawn(options: SpawnP2pMeshHelperOptions): Promise<ReadyP2pMeshHelper> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
+    const child = spawn(options.binaryPath, [], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: buildMinimalHelperEnv(),
+      shell: false,
+      windowsHide: true,
+    });
+
+    const helper = new P2pMeshHelperProcess(child);
+    try {
+      const readyPromise = helper.waitForReady(timeoutMs);
+      helper.sendControl({
+        type: "init_mesh",
+        alpn: options.alpn,
+        stun: options.stun ?? true,
+        timeout_ms: timeoutMs,
+        max_peers: options.maxPeers,
+      });
+
+      const msg = await readyPromise;
+      if (msg.type !== "ready") {
+        throw new Error(
+          msg.type === "error"
+            ? `p2p mesh helper error: ${msg.message}`
+            : `unexpected p2p mesh helper message: ${msg.type}`,
+        );
+      }
+      return {
+        helper,
+        endpointId: msg.endpoint_id,
+        addrs: msg.addrs,
+      };
+    } catch (err) {
+      helper.close();
+      throw err;
+    }
+  }
+
+  addPeer(params: {
+    peerId: number;
+    role: "initiator" | "responder";
+    peerEndpointId: string;
+    peerAddrs: readonly string[];
+    authToken: string;
+    timeoutMs?: number;
+  }): boolean {
+    if (this.closed || this.child.stdin.destroyed) {
+      return false;
+    }
+    try {
+      this.sendControl({
+        type: "add_peer",
+        peer_id: params.peerId,
+        role: params.role,
+        peer_endpoint_id: params.peerEndpointId,
+        peer_addrs: params.peerAddrs,
+        auth_token: params.authToken,
+        timeout_ms: params.timeoutMs ?? DEFAULT_P2P_TIMEOUT_MS,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  removePeer(peerId: number): void {
+    if (this.closed || this.child.stdin.destroyed) {
+      return;
+    }
+    try {
+      this.sendControl({ type: "remove_peer", peer_id: peerId });
+    } catch {
+      // Ignore write errors during cleanup
+    }
+  }
+
+  sendPeerFrame(peerId: number, frame: Uint8Array): boolean {
+    if (
+      this.closed ||
+      peerId < 1 ||
+      peerId > 65535 ||
+      frame.byteLength === 0 ||
+      frame.byteLength > P2P_MAX_FRAME_BYTES ||
+      this.child.stdin.destroyed
+    ) {
+      return false;
+    }
+    const payload = Buffer.allocUnsafe(2 + frame.byteLength);
+    payload.writeUInt16BE(peerId, 0);
+    payload.set(frame, 2);
+    try {
+      this.child.stdin.write(encodeIpcFrame(P2P_IPC_TAG_PEER_DATA, payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendBroadcastFrame(peerIds: readonly number[], frame: Uint8Array): boolean {
+    if (
+      this.closed ||
+      peerIds.length === 0 ||
+      peerIds.length > 15 ||
+      frame.byteLength === 0 ||
+      frame.byteLength > P2P_MAX_FRAME_BYTES ||
+      this.child.stdin.destroyed
+    ) {
+      return false;
+    }
+    const headerLen = 1 + peerIds.length * 2;
+    const payload = Buffer.allocUnsafe(headerLen + frame.byteLength);
+    payload[0] = peerIds.length;
+    for (let i = 0; i < peerIds.length; i++) {
+      const id = peerIds[i]!;
+      if (id < 1 || id > 65535) return false;
+      payload.writeUInt16BE(id, 1 + i * 2);
+    }
+    payload.set(frame, headerLen);
+    try {
+      this.child.stdin.write(encodeIpcFrame(P2P_IPC_TAG_BROADCAST_DATA, payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.failReadyWaiter(new Error("p2p mesh helper closed"));
+    try {
+      if (!this.child.stdin.destroyed) {
+        const closePayload = Buffer.from(JSON.stringify({ type: "close" }), "utf8");
+        this.child.stdin.write(encodeIpcFrame(P2P_IPC_TAG_CONTROL, closePayload));
+        this.child.stdin.end();
+      }
+    } catch {
+      // Ignore write errors during shutdown
+    }
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      this.killTimer = setTimeout(() => {
+        if (this.child.exitCode === null && this.child.signalCode === null) {
+          try {
+            this.child.kill("SIGKILL");
+          } catch {
+            // Ignore
+          }
+        }
+      }, 500);
+      this.killTimer.unref();
+    }
+  }
+
+  private sendControl(payload: Record<string, unknown>): void {
+    if (this.closed || this.child.stdin.destroyed) {
+      throw new Error("p2p mesh helper stdin closed");
+    }
+    const bytes = Buffer.from(JSON.stringify(payload), "utf8");
+    this.child.stdin.write(encodeIpcFrame(P2P_IPC_TAG_CONTROL, bytes));
+  }
+
+  private waitForReady(timeoutMs: number): Promise<OutboundHelperControl> {
+    if (this.closed) {
+      return Promise.reject(new Error("p2p mesh helper is closed"));
+    }
+    return new Promise<OutboundHelperControl>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.readyWaiter === onResult) {
+          this.readyWaiter = null;
+        }
+        reject(new Error("p2p mesh helper timed out"));
+      }, timeoutMs);
+      timer.unref();
+      const onResult = (msg: OutboundHelperControl | Error) => {
+        clearTimeout(timer);
+        if (msg instanceof Error) reject(msg);
+        else resolve(msg);
+      };
+      this.readyWaiter = onResult;
+    });
+  }
+
+  private failReadyWaiter(err: Error): void {
+    const waiter = this.readyWaiter;
+    if (waiter) {
+      this.readyWaiter = null;
+      waiter(err);
+    }
+  }
+
+  private attachListeners(): void {
+    this.child.stdin.on("error", () => {});
+    this.child.stderr.resume();
+
+    this.child.stdout.on("data", (chunk: Buffer) => {
+      if (this.closed) return;
+      this.readBuf = this.readBuf.length === 0 ? chunk : Buffer.concat([this.readBuf, chunk]);
+      this.drainReadBuffer();
+    });
+
+    this.child.on("error", (err) => {
+      this.handleUnexpectedClose(`p2p_mesh_spawn_error: ${err.message}`);
+    });
+
+    this.child.on("exit", (code, signal) => {
+      if (this.killTimer) {
+        clearTimeout(this.killTimer);
+        this.killTimer = null;
+      }
+      this.handleUnexpectedClose(
+        signal ? `p2p_mesh_signal_${signal}` : `p2p_mesh_exit_${code ?? "unknown"}`,
+      );
+    });
+  }
+
+  private drainReadBuffer(): void {
+    const maxTotal = 1 + 2 + P2P_MAX_FRAME_BYTES;
+    while (this.readBuf.length >= 4 && !this.closed) {
+      const totalLen = this.readBuf.readUInt32BE(0);
+      if (totalLen < 1 || totalLen > maxTotal) {
+        this.handleUnexpectedClose("p2p_mesh_ipc_frame_out_of_bounds");
+        return;
+      }
+      if (this.readBuf.length < 4 + totalLen) {
+        return;
+      }
+      const tag = this.readBuf[4]!;
+      const payload = this.readBuf.subarray(5, 4 + totalLen);
+      const copy = new Uint8Array(payload.byteLength);
+      copy.set(payload);
+      this.readBuf = this.readBuf.subarray(4 + totalLen);
+
+      if (tag === P2P_IPC_TAG_CONTROL) {
+        if (copy.byteLength > P2P_MAX_CONTROL_BYTES) {
+          this.handleUnexpectedClose("p2p_mesh_ipc_control_too_large");
+          return;
+        }
+        let parsed: OutboundHelperControl;
+        try {
+          parsed = JSON.parse(Buffer.from(copy).toString("utf8")) as OutboundHelperControl;
+        } catch {
+          this.handleUnexpectedClose("p2p_mesh_ipc_invalid_json");
+          return;
+        }
+        const waiter = this.readyWaiter;
+        if (waiter) {
+          this.readyWaiter = null;
+          waiter(parsed);
+          continue;
+        }
+        if (parsed.type === "peer_connected") {
+          this.emit("peer_connected", { peerId: parsed.peer_id, remoteAddr: parsed.remote_addr });
+        } else if (parsed.type === "peer_failed") {
+          this.emit("peer_failed", { peerId: parsed.peer_id, message: parsed.message });
+        } else if (parsed.type === "peer_disconnected") {
+          this.emit("peer_disconnected", { peerId: parsed.peer_id, reason: parsed.reason });
+        } else if (parsed.type === "closed") {
+          this.handleUnexpectedClose(parsed.reason || "p2p_mesh_closed");
+          return;
+        } else if (parsed.type === "error") {
+          this.handleUnexpectedClose(`p2p_mesh_error: ${parsed.message}`);
+          return;
+        }
+      } else if (tag === P2P_IPC_TAG_PEER_DATA) {
+        if (copy.byteLength < 3) {
+          this.handleUnexpectedClose("p2p_mesh_peer_data_too_short");
+          return;
+        }
+        const peerId = (copy[0]! << 8) | copy[1]!;
+        const frame = copy.subarray(2);
+        this.emit("peer_frame", { peerId, frame });
+      } else {
+        this.handleUnexpectedClose(`p2p_mesh_ipc_unknown_tag_${tag}`);
+        return;
+      }
+    }
+  }
+
+  private handleUnexpectedClose(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.failReadyWaiter(new Error(reason));
     try {
       if (!this.child.stdin.destroyed) {
         this.child.stdin.end();

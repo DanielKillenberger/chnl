@@ -17,6 +17,10 @@
     "./url": {
       "types": "./dist/url.d.ts",
       "import": "./dist/url.js"
+    },
+    "./room-wire": {
+      "types": "./dist/room-wire.d.ts",
+      "import": "./dist/room-wire.js"
     }
   },
   "scripts": {

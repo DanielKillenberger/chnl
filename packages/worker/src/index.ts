@@ -1,4 +1,10 @@
 import {
+  DEFAULT_MAX_PEERS,
+  isValidMaxPeers,
+  MAX_MAX_PEERS,
+  MIN_MAX_PEERS,
+} from "@agentchannel/protocol/room-wire";
+import {
   generateChannelId,
   generateLegacyChannelId,
   isValidChannelId,
@@ -360,7 +366,12 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     );
   }
 
-  let body: { ttl_seconds?: unknown; sealed_meta?: unknown; id_format?: unknown } = {};
+  let body: {
+    ttl_seconds?: unknown;
+    sealed_meta?: unknown;
+    id_format?: unknown;
+    max_peers?: unknown;
+  } = {};
   const bodyRead = await readRequestTextBounded(request, MAX_CREATE_BODY_BYTES);
   if (bodyRead.status === "too_large") {
     return jsonResponse({ error: `Request body exceeds ${MAX_CREATE_BODY_BYTES} byte limit` }, 413);
@@ -377,7 +388,12 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         return jsonResponse({ error: "Body must be a JSON object" }, 400);
       }
-      body = parsed as { ttl_seconds?: unknown; sealed_meta?: unknown; id_format?: unknown };
+      body = parsed as {
+        ttl_seconds?: unknown;
+        sealed_meta?: unknown;
+        id_format?: unknown;
+        max_peers?: unknown;
+      };
     } catch {
       return jsonResponse({ error: "Invalid JSON body" }, 400);
     }
@@ -420,6 +436,17 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     idFormat = body.id_format;
   }
 
+  let maxPeers = DEFAULT_MAX_PEERS;
+  if (body.max_peers !== undefined) {
+    if (!isValidMaxPeers(body.max_peers)) {
+      return jsonResponse(
+        { error: `max_peers must be an integer between ${MIN_MAX_PEERS} and ${MAX_MAX_PEERS}` },
+        400,
+      );
+    }
+    maxPeers = body.max_peers;
+  }
+
   // Try up to 3 fresh channel IDs in case of a 409 collision.
   for (let attempt = 0; attempt < 3; attempt++) {
     const channelId = idFormat === "friendly" ? generateChannelId() : generateLegacyChannelId();
@@ -429,6 +456,7 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         ttl_seconds: ttlSeconds,
+        max_peers: maxPeers,
         ...(sealedMeta ? { sealed_meta: sealedMeta } : {}),
       }),
     });
@@ -442,11 +470,12 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
       return new Response(errText, { status: res.status, headers: JSON_HEADERS });
     }
 
-    const data = (await res.json()) as { expires_at: string };
+    const data = (await res.json()) as { expires_at: string; max_peers?: number };
     return jsonResponse(
       {
         channel_id: channelId,
         expires_at: data.expires_at,
+        max_peers: data.max_peers ?? maxPeers,
       },
       201,
     );

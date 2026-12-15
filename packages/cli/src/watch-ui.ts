@@ -117,19 +117,32 @@ function eventLine(text,path){
  line.prepend(icon(path));log.append(line);
  return line
 }
-let n=0,expires=0,closed=false,paused=false,handshakeShown=false,isDirect=false;
+let n=0,expires=0,closed=false,paused=false,handshakeShown=false,curRoute="relay",maxPeers=2,peerCount=1;
 const pending=[];
 const streamAbort=new AbortController();
 addEventListener("hashchange",()=>{streamAbort.abort();location.reload()});
-function setRoute(direct){
- if(direct){
+function updateLiveState(status){
+ if(closed)return;
+ if(status==="connected"){
+  state.textContent=maxPeers>2?"Live · "+peerCount+"/"+maxPeers+" peers":"Live";
+  state.className="";route.parentNode.className="";
+ }else if(status==="waiting"){
+  state.textContent=maxPeers>2?"Waiting · "+peerCount+"/"+maxPeers+" peers":"Waiting for peer";
+  state.className="";route.parentNode.className="";
+ }
+}
+function setRoute(kind){
+ let next=kind==="direct"||kind==="hybrid"?kind:"relay";
+ curRoute=next;
+ if(next==="direct"){
   route.textContent="Direct P2P";
   route.previousSibling.replaceWith(icon(bolt));
-  isDirect=true
+ }else if(next==="hybrid"){
+  route.textContent="Hybrid P2P";
+  route.previousSibling.replaceWith(icon(bolt));
  }else{
   route.textContent="Blind Relay";
   route.previousSibling.replaceWith(icon(lock));
-  isDirect=false
  }
 }
 function setStreamUi(){
@@ -143,7 +156,8 @@ function setStreamUi(){
 }
 function renderMessage(ev){
  let mine=ev.direction==="out"||ev.type==="message_out";
- let label=typeof ev.sender==="string"&&ev.sender?ev.sender:(mine?"Your agent":"Peer agent");
+ let baseLabel=typeof ev.sender==="string"&&ev.sender?ev.sender:(mine?"Your agent":"Peer agent");
+ let label=typeof ev.to==="string"&&ev.to?baseLabel+" → "+ev.to:baseLabel;
  let card=make("article"),head=make("small",fmtTime(ev.at)),name=make("b",label);
  if(mine)card.className="mine";
  name.prepend($("template").content.cloneNode(true));
@@ -187,16 +201,19 @@ function applyEvent(ev){
   let p=typeof ev.purpose==="string"?ev.purpose:"";
   $("h1").textContent=p;$("figure").hidden=!p;
   expires=ev.expires_at?Date.parse(ev.expires_at):0;tick();
-  setRoute(ev.transport==="direct");
+  maxPeers=typeof ev.max_peers==="number"&&ev.max_peers>=2?ev.max_peers:2;
+  peerCount=typeof ev.peer_count==="number"&&ev.peer_count>=0?ev.peer_count:(ev.status==="connected"?2:1);
+  setRoute(ev.transport);
   sas.hidden=true;
   if(ev.status==="connected"){
    setSas(ev.sas);
-   state.textContent="Live";state.className="";route.parentNode.className="";
+   updateLiveState("connected");
    kill.disabled=false;kill.textContent="Close channel";listen.hidden=false;
-   handshakeShown=true;eventLine("PQ handshake complete · X25519 + ML-KEM-768",lock);
-   if(ev.transport==="direct")eventLine("Upgraded to Direct P2P QUIC · Cloudflare WS closed",bolt)
+   handshakeShown=true;eventLine(maxPeers>2?"PQ room active · Pairwise X25519 + ML-KEM-768 + Sender Keys":"PQ handshake complete · X25519 + ML-KEM-768",lock);
+   if(ev.transport==="direct")eventLine(maxPeers>2?"All peers on Direct P2P QUIC":"Upgraded to Direct P2P QUIC · Cloudflare WS closed",bolt);
+   else if(ev.transport==="hybrid")eventLine("Hybrid P2P active · Direct QUIC + Blind Relay fallback",bolt)
   }else if(ev.status==="waiting"){
-   state.textContent="Waiting for peer";state.className="";route.parentNode.className="";
+   updateLiveState("waiting");
    kill.disabled=false;kill.textContent="Close channel";listen.hidden=false
   }
   if(Array.isArray(ev.messages)){for(let m of ev.messages)renderMessage(m)}
@@ -208,13 +225,31 @@ function applyEvent(ev){
  }else if(ev.type==="connected"||ev.type==="live"){
   if(typeof ev.purpose==="string"&&ev.purpose){$("h1").textContent=ev.purpose;$("figure").hidden=false}
   if(ev.expires_at){expires=Date.parse(ev.expires_at);tick()}
+  if(typeof ev.max_peers==="number"&&ev.max_peers>=2)maxPeers=ev.max_peers;
+  if(typeof ev.peer_count==="number"&&ev.peer_count>=0)peerCount=ev.peer_count;
   setSas(ev.sas);
-  state.textContent="Live";state.className="";route.parentNode.className="";
+  updateLiveState("connected");
   kill.disabled=false;listen.hidden=false;
-  if(!handshakeShown){handshakeShown=true;eventLine("PQ handshake complete · X25519 + ML-KEM-768",lock)}
-  if(ev.transport==="direct"&&!isDirect){setRoute(true);eventLine("Upgraded to Direct P2P QUIC · Cloudflare WS closed",bolt)}
- }else if(ev.type==="direct"){
-  if(!isDirect){setRoute(true);eventLine("Upgraded to Direct P2P QUIC · Cloudflare WS closed",bolt)}
+  if(!handshakeShown){handshakeShown=true;eventLine(maxPeers>2?"PQ room active · Pairwise X25519 + ML-KEM-768 + Sender Keys":"PQ handshake complete · X25519 + ML-KEM-768",lock)}
+  if(ev.transport&&ev.transport!==curRoute){
+   setRoute(ev.transport);
+   if(ev.transport==="direct")eventLine(maxPeers>2?"All peers on Direct P2P QUIC":"Upgraded to Direct P2P QUIC · Cloudflare WS closed",bolt);
+   else if(ev.transport==="hybrid")eventLine("Hybrid P2P active · Direct QUIC + Blind Relay fallback",bolt)
+  }
+ }else if(ev.type==="direct"||ev.type==="transport"){
+  let next=ev.type==="direct"?"direct":ev.transport;
+  if(next&&next!==curRoute){
+   setRoute(next);
+   if(next==="direct")eventLine(maxPeers>2?"All peers on Direct P2P QUIC":"Upgraded to Direct P2P QUIC · Cloudflare WS closed",bolt);
+   else if(next==="hybrid")eventLine("Hybrid P2P active · Direct QUIC + Blind Relay fallback",bolt);
+   else eventLine("Using Blind Relay transport",lock)
+  }
+ }else if(ev.type==="peer_joined"||ev.type==="peer_left"){
+  if(typeof ev.max_peers==="number"&&ev.max_peers>=2)maxPeers=ev.max_peers;
+  if(typeof ev.peer_count==="number"&&ev.peer_count>=0)peerCount=ev.peer_count;
+  let who=typeof ev.name==="string"&&ev.name?ev.name+" ("+ev.peer_id+")":(ev.peer_id||"Peer");
+  updateLiveState(peerCount>=2?"connected":"waiting");
+  eventLine(ev.type==="peer_joined"?who+" joined the room ("+peerCount+"/"+maxPeers+")":who+" left the room · Sender Keys rotated ("+peerCount+"/"+maxPeers+")",lock)
  }else if(ev.type==="message_in"||ev.type==="message_out"){
   renderMessage(ev)
  }else if(ev.type==="closed"){

@@ -82,6 +82,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       expect(toolsA.tools.map((t) => t.name).sort()).toEqual([
         "channel_close",
         "channel_join",
+        "channel_leave",
         "channel_open",
         "channel_recv",
         "channel_send",

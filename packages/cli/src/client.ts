@@ -1,13 +1,18 @@
 import {
   type ChannelEnvelope,
   ChannelSession,
+  DEFAULT_MAX_PEERS,
   deriveRelayEndpoints,
   formatInviteUrl,
   generatePsk,
   InitiatorHandshake,
   isValidChannelId,
+  isValidMaxPeers,
+  MAX_MAX_PEERS,
   MAX_MESSAGE_BYTES,
   MAX_SEALED_META_CHARS,
+  MIN_MAX_PEERS,
+  normalizePeerName,
   normalizeRelayOrigin,
   P2P_CAP_ACK_ID,
   parseInviteUrl,
@@ -25,6 +30,7 @@ import { z } from "zod";
 import { type ChannelMode, resolveChannelMode, type TransportKind } from "./config.js";
 import { resolveP2pBinary } from "./p2p-binary.js";
 import { DEFAULT_P2P_TIMEOUT_MS, P2pHelperProcess } from "./p2p-transport.js";
+import { GroupRoomPeer } from "./room-client.js";
 
 export type PeerState = "waiting" | "connected" | "closed";
 
@@ -47,6 +53,7 @@ const CreateChannelResponseSchema = z.object({
   expires_at: z
     .string()
     .refine((value) => Number.isFinite(Date.parse(value)), "Invalid expires_at from relay"),
+  max_peers: z.number().int().min(MIN_MAX_PEERS).max(MAX_MAX_PEERS).optional(),
 });
 
 const ChannelStatusResponseSchema = z.object({
@@ -55,6 +62,8 @@ const ChannelStatusResponseSchema = z.object({
     .string()
     .refine((value) => Number.isFinite(Date.parse(value)), "Invalid expires_at from relay")
     .optional(),
+  max_peers: z.number().int().min(MIN_MAX_PEERS).max(MAX_MAX_PEERS).optional(),
+  peer_count: z.number().int().min(0).max(MAX_MAX_PEERS).optional(),
   sealed_meta: z
     .string()
     .min(1)
@@ -63,10 +72,30 @@ const ChannelStatusResponseSchema = z.object({
     .optional(),
 });
 
+export interface PeerInfo {
+  readonly peer_id: string;
+  readonly name?: string;
+  readonly transport?: "p2p" | "relay";
+}
+
+export interface RoomRosterEvent {
+  readonly type: "peer_joined" | "peer_left";
+  readonly peer_id: string;
+  readonly name?: string;
+  readonly at: string;
+}
+
 export interface ReceivedMessage {
   readonly id: string;
   readonly text: string;
   readonly sent_at: string;
+  readonly from?: PeerInfo;
+  readonly to?: PeerInfo;
+}
+
+export interface SendOptions {
+  readonly to?: string;
+  readonly ackTimeoutMs?: number;
 }
 
 export interface SendResult {
@@ -75,6 +104,8 @@ export interface SendResult {
   readonly status: "sent" | "queued_until_peer_joins";
   readonly queued_count?: number;
   readonly transport: TransportKind;
+  readonly to?: PeerInfo;
+  readonly recipient_count?: number;
 }
 
 export interface RecvOptions {
@@ -83,11 +114,15 @@ export interface RecvOptions {
 
 export interface RecvResult {
   readonly status: PeerState;
-  readonly event?: "peer_joined";
+  readonly event?: "peer_joined" | "peer_left";
+  readonly events?: RoomRosterEvent[];
   readonly peer_joined: boolean;
   readonly peer_connected: boolean;
   readonly mode: ChannelMode;
   readonly transport: TransportKind;
+  readonly max_peers?: number;
+  readonly peer_id?: string;
+  readonly peers?: PeerInfo[];
   readonly fingerprint?: string;
   readonly fingerprint_hex?: string;
   readonly messages: ReceivedMessage[];
@@ -100,6 +135,8 @@ export interface OpenChannelOptions {
   purpose?: string;
   initialMessage?: string;
   ttlMinutes?: number;
+  maxPeers?: number;
+  name?: string;
   timeoutMs?: number;
   mode?: ChannelMode;
   /** Explicit test-only binary override (`null` forces missing-binary fallback). */
@@ -110,6 +147,7 @@ export interface OpenChannelOptions {
 
 export interface JoinChannelOptions {
   url: string;
+  name?: string;
   handshakeTimeoutMs?: number;
   timeoutMs?: number;
   mode?: ChannelMode;
@@ -155,7 +193,7 @@ function safeTerminateSocket(ws: WebSocket): void {
   }
 }
 
-interface OpenedSocket {
+export interface OpenedSocket {
   readonly earlyMessages: Array<{ data: WebSocket.RawData; isBinary: boolean }>;
   readonly detachEarly: () => void;
 }
@@ -313,11 +351,14 @@ async function fetchBoundedResponse(
 export class ChannelPeer extends EventEmitter {
   readonly channelId: string;
   readonly role: "initiator" | "responder";
+  readonly maxPeers: number;
+  readonly name?: string;
   readonly mode: ChannelMode;
   readonly publicUrl: string;
   readonly expiresAt: string;
   readonly purpose?: string;
 
+  private readonly group: GroupRoomPeer | null;
   private inviteUrl: string | null;
   private ws: WebSocket;
   private psk: Uint8Array | null;
@@ -370,6 +411,8 @@ export class ChannelPeer extends EventEmitter {
   private constructor(params: {
     channelId: string;
     role: "initiator" | "responder";
+    maxPeers: number;
+    name?: string;
     mode: ChannelMode;
     p2pBinaryPath: string | null;
     p2pTimeoutMs: number;
@@ -379,16 +422,20 @@ export class ChannelPeer extends EventEmitter {
     expiresAt: string;
     purpose?: string;
     ws: WebSocket;
-    openedSocket: OpenedSocket;
+    openedSocket?: OpenedSocket;
     psk: Uint8Array;
     initiatorHs?: InitiatorHandshake;
     pendingClientHello?: Uint8Array;
     responderHs?: ResponderHandshake;
+    group?: GroupRoomPeer;
   }) {
     super();
     this.channelId = params.channelId;
     this.role = params.role;
+    this.maxPeers = params.maxPeers;
+    this.name = normalizePeerName(params.name);
     this.mode = params.mode;
+    this.group = params.group ?? null;
     this.p2pBinaryPath = params.p2pBinaryPath;
     this.p2pTimeoutMs = params.p2pTimeoutMs;
     this.p2pStun = params.p2pStun;
@@ -397,7 +444,7 @@ export class ChannelPeer extends EventEmitter {
     this.expiresAt = params.expiresAt;
     this.purpose = params.purpose;
     this.ws = params.ws;
-    this.psk = params.psk;
+    this.psk = this.group ? null : params.psk;
     this.initiatorHs = params.initiatorHs ?? null;
     this.pendingClientHello = params.pendingClientHello ?? null;
     this.responderHs = params.responderHs ?? null;
@@ -409,8 +456,25 @@ export class ChannelPeer extends EventEmitter {
     // Prevent unhandled rejections if initiator closes before anyone awaits connectedPromise.
     this.connectedPromise.catch(() => {});
 
+    if (this.group) {
+      for (const evName of [
+        "connected",
+        "transport",
+        "message",
+        "outgoing",
+        "closed",
+        "peer_joined",
+        "peer_left",
+      ] as const) {
+        this.group.on(evName, (payload: unknown) => {
+          this.emit(evName, payload);
+        });
+      }
+      return;
+    }
+
     this.scheduleLocalExpiryTimer();
-    this.attachSocketListeners(params.openedSocket);
+    this.attachSocketListeners(params.openedSocket!);
   }
 
   private scheduleLocalExpiryTimer(): void {
@@ -459,6 +523,12 @@ export class ChannelPeer extends EventEmitter {
       throw new Error("ttl_minutes must be between 1 and 1440");
     }
 
+    const maxPeers = options.maxPeers ?? DEFAULT_MAX_PEERS;
+    if (!isValidMaxPeers(maxPeers)) {
+      throw new Error(`max_peers must be an integer between ${MIN_MAX_PEERS} and ${MAX_MAX_PEERS}`);
+    }
+    const localName = normalizePeerName(options.name);
+
     if (options.initialMessage !== undefined) {
       if (options.initialMessage.length === 0) {
         throw new Error("initial_message must not be empty");
@@ -481,6 +551,7 @@ export class ChannelPeer extends EventEmitter {
             body: JSON.stringify({
               ttl_seconds: ttlSeconds,
               id_format: "friendly",
+              ...(maxPeers > 2 ? { max_peers: maxPeers } : {}),
               ...(sealedMeta ? { sealed_meta: sealedMeta } : {}),
             }),
           },
@@ -528,14 +599,60 @@ export class ChannelPeer extends EventEmitter {
       throw err;
     }
 
+    const effectiveMaxPeers = created.max_peers ?? maxPeers;
     let peer: ChannelPeer | undefined;
     try {
+      if (effectiveMaxPeers > 2) {
+        const group = new GroupRoomPeer({
+          channelId: created.channel_id,
+          role: "initiator",
+          maxPeers: effectiveMaxPeers,
+          ...(localName ? { name: localName } : {}),
+          mode,
+          p2pBinaryPath,
+          p2pTimeoutMs,
+          p2pStun,
+          inviteUrl,
+          publicUrl: endpoints.publicUrl,
+          expiresAt: created.expires_at,
+          purpose: trimmedPurpose,
+          ws,
+          openedSocket,
+          psk,
+        });
+        zeroBytes(psk);
+        peer = new ChannelPeer({
+          channelId: created.channel_id,
+          role: "initiator",
+          maxPeers: effectiveMaxPeers,
+          ...(localName ? { name: localName } : {}),
+          mode,
+          p2pBinaryPath,
+          p2pTimeoutMs,
+          p2pStun,
+          inviteUrl,
+          publicUrl: endpoints.publicUrl,
+          expiresAt: created.expires_at,
+          purpose: trimmedPurpose,
+          ws,
+          psk,
+          group,
+        });
+        await group.waitForWelcome(timeoutMs);
+        if (options.initialMessage !== undefined) {
+          group.enqueueInitialMessage(options.initialMessage);
+        }
+        return peer;
+      }
+
       const initiatorHs = new InitiatorHandshake({ channelId: created.channel_id, psk });
       const clientHello = initiatorHs.createClientHello();
 
       peer = new ChannelPeer({
         channelId: created.channel_id,
         role: "initiator",
+        maxPeers: DEFAULT_MAX_PEERS,
+        ...(localName ? { name: localName } : {}),
         mode,
         p2pBinaryPath,
         p2pTimeoutMs,
@@ -591,11 +708,13 @@ export class ChannelPeer extends EventEmitter {
     const p2pTimeoutMs = options.p2pTimeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
     const p2pStun = options.p2pStun ?? true;
     const parsed = parseInviteUrl(options.url);
+    const localName = normalizePeerName(options.name);
     const endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
     const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
 
     let purpose: string | undefined;
     let expiresAt = new Date(Date.now() + 1800_000).toISOString();
+    let maxPeers = DEFAULT_MAX_PEERS;
 
     // Fetch channel metadata strictly without the #fragment
     try {
@@ -629,9 +748,14 @@ export class ChannelPeer extends EventEmitter {
         zeroBytes(parsed.psk);
         throw new Error("Channel is already closed");
       }
-      if (meta.status === "active") {
+      maxPeers = meta.max_peers ?? DEFAULT_MAX_PEERS;
+      if (maxPeers === 2 && meta.status === "active") {
         zeroBytes(parsed.psk);
         throw new Error("Channel already has two peers connected");
+      }
+      if (maxPeers > 2 && meta.peer_count !== undefined && meta.peer_count >= maxPeers) {
+        zeroBytes(parsed.psk);
+        throw new Error(`Room is full (${meta.peer_count}/${maxPeers} peers connected)`);
       }
       if (meta.expires_at) {
         expiresAt = meta.expires_at;
@@ -658,6 +782,47 @@ export class ChannelPeer extends EventEmitter {
 
     let peer: ChannelPeer | undefined;
     try {
+      const handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
+      if (maxPeers > 2) {
+        const group = new GroupRoomPeer({
+          channelId: parsed.channelId,
+          role: "responder",
+          maxPeers,
+          ...(localName ? { name: localName } : {}),
+          mode,
+          p2pBinaryPath,
+          p2pTimeoutMs,
+          p2pStun,
+          inviteUrl: null,
+          publicUrl: endpoints.publicUrl,
+          expiresAt,
+          purpose,
+          ws,
+          openedSocket,
+          psk: parsed.psk,
+        });
+        zeroBytes(parsed.psk);
+        peer = new ChannelPeer({
+          channelId: parsed.channelId,
+          role: "responder",
+          maxPeers,
+          ...(localName ? { name: localName } : {}),
+          mode,
+          p2pBinaryPath,
+          p2pTimeoutMs,
+          p2pStun,
+          inviteUrl: null,
+          publicUrl: endpoints.publicUrl,
+          expiresAt,
+          purpose,
+          ws,
+          psk: parsed.psk,
+          group,
+        });
+        await peer.waitUntilConnected(handshakeTimeoutMs);
+        return peer;
+      }
+
       const responderHs = new ResponderHandshake({
         channelId: parsed.channelId,
         psk: parsed.psk,
@@ -666,6 +831,8 @@ export class ChannelPeer extends EventEmitter {
       peer = new ChannelPeer({
         channelId: parsed.channelId,
         role: "responder",
+        maxPeers: DEFAULT_MAX_PEERS,
+        ...(localName ? { name: localName } : {}),
         mode,
         p2pBinaryPath,
         p2pTimeoutMs,
@@ -681,7 +848,6 @@ export class ChannelPeer extends EventEmitter {
         responderHs,
       });
 
-      const handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
       await peer.waitUntilConnected(handshakeTimeoutMs);
       return peer;
     } catch (err) {
@@ -697,75 +863,114 @@ export class ChannelPeer extends EventEmitter {
   }
 
   get url(): string {
-    return this.inviteUrl ?? this.publicUrl;
+    return this.group ? this.group.url : (this.inviteUrl ?? this.publicUrl);
   }
 
   releaseInviteUrl(): void {
     this.inviteUrl = null;
+    this.group?.releaseInviteUrl();
+  }
+
+  get peerId(): string {
+    return this.group ? this.group.peerId : this.role === "initiator" ? "p1" : "p2";
+  }
+
+  get isOwner(): boolean {
+    return this.group ? this.group.isOwner : this.role === "initiator";
+  }
+
+  get peers(): PeerInfo[] {
+    if (this.group) {
+      return this.group.peers;
+    }
+    if (this.state === "connected") {
+      return [
+        {
+          peer_id: this.role === "initiator" ? "p2" : "p1",
+          transport: this.currentTransport === "p2p" ? "p2p" : "relay",
+        },
+      ];
+    }
+    return [];
+  }
+
+  get peerCount(): number {
+    if (this.group) {
+      return this.group.peerCount;
+    }
+    if (this.state === "closed") return 0;
+    return this.state === "connected" ? 2 : 1;
   }
 
   get status(): PeerState {
-    return this.state;
+    return this.group ? this.group.status : this.state;
   }
 
   get transport(): TransportKind {
-    return this.currentTransport;
+    return this.group ? this.group.transport : this.currentTransport;
   }
 
   get p2pUpgradeLatencyMs(): number | undefined {
-    return this.upgradeLatencyMs;
+    return this.group ? this.group.p2pUpgradeLatencyMs : this.upgradeLatencyMs;
   }
 
   get p2pHelperSpawned(): boolean {
-    return this.p2pState !== "idle";
+    return this.group ? this.group.p2pHelperSpawned : this.p2pState !== "idle";
   }
 
   get isRelaySocketOpen(): boolean {
-    return this.ws.readyState === WebSocket.OPEN;
+    return this.group ? this.group.isRelaySocketOpen : this.ws.readyState === WebSocket.OPEN;
   }
 
   get fingerprint(): string | undefined {
-    return this.session?.sas.display;
+    return this.group ? this.group.fingerprint : this.session?.sas.display;
   }
 
   get sasWords(): string | undefined {
-    return this.session?.sas.words;
+    return this.group ? this.group.sasWords : this.session?.sas.words;
   }
 
   get sasEmoji(): string | undefined {
-    return this.session?.sas.emoji;
+    return this.group ? this.group.sasEmoji : this.session?.sas.emoji;
   }
 
   get sasHex(): string | undefined {
-    return this.session?.sas.hex;
+    return this.group ? this.group.sasHex : this.session?.sas.hex;
   }
 
   peekUnread(): ReceivedMessage[] {
-    return this.unread.map((entry) => entry.message);
+    return this.group ? this.group.peekUnread() : this.unread.map((entry) => entry.message);
   }
 
   get closeReason(): string | undefined {
-    return this.closedReason;
+    return this.group ? this.group.closeReason : this.closedReason;
   }
 
   get queuedOutboundCount(): number {
-    return this.preJoinQueue.length;
+    return this.group ? this.group.queuedOutboundCount : this.preJoinQueue.length;
   }
 
   get unreadCount(): number {
-    return this.unread.length;
+    return this.group ? this.group.unreadCount : this.unread.length;
   }
 
   get unreadByteLength(): number {
-    return this.unreadBytes;
+    return this.group ? this.group.unreadByteLength : this.unreadBytes;
   }
 
   clearUnread(): void {
+    if (this.group) {
+      this.group.clearUnread();
+      return;
+    }
     this.unread.length = 0;
     this.unreadBytes = 0;
   }
 
   async waitUntilConnected(timeoutMs = DEFAULT_HTTP_TIMEOUT_MS): Promise<void> {
+    if (this.group) {
+      return this.group.waitUntilConnected(timeoutMs);
+    }
     if (this.state === "connected") {
       return;
     }
@@ -789,7 +994,14 @@ export class ChannelPeer extends EventEmitter {
     }
   }
 
-  async send(text: string, ackTimeoutMs = 5_000): Promise<SendResult> {
+  async send(text: string, ackTimeoutOrOptions?: number | SendOptions): Promise<SendResult> {
+    if (this.group) {
+      return this.group.send(text, ackTimeoutOrOptions);
+    }
+    const ackTimeoutMs =
+      typeof ackTimeoutOrOptions === "number"
+        ? ackTimeoutOrOptions
+        : (ackTimeoutOrOptions?.ackTimeoutMs ?? 5_000);
     validateMessageText(text);
 
     if (this.state === "waiting") {
@@ -849,6 +1061,9 @@ export class ChannelPeer extends EventEmitter {
   }
 
   drainUnread(): ReceivedMessage[] {
+    if (this.group) {
+      return this.group.drainUnread();
+    }
     const items = this.unread.splice(0, this.unread.length);
     this.unreadBytes = 0;
     return items.map((entry) => entry.message);
@@ -869,6 +1084,9 @@ export class ChannelPeer extends EventEmitter {
   }
 
   async recv(timeoutSeconds = 60, options: RecvOptions = {}): Promise<RecvResult> {
+    if (this.group) {
+      return this.group.recv(timeoutSeconds, options);
+    }
     const buildResult = (
       messages: ReceivedMessage[],
       timedOut: boolean,
@@ -965,7 +1183,17 @@ export class ChannelPeer extends EventEmitter {
     return buildResult([], true);
   }
 
+  async leave(reason?: string): Promise<void> {
+    if (this.group) {
+      return this.group.leave(reason);
+    }
+    return this.close(reason ?? "left_channel");
+  }
+
   async close(reason?: string): Promise<void> {
+    if (this.group) {
+      return this.group.close(reason);
+    }
     if (this.state === "closed") {
       this.clearUnread();
       return;

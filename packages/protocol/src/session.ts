@@ -1,6 +1,7 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import {
   concatBytes,
+  fromBase64Url,
   toBase64Url,
   u64BeDecode,
   u64BeEncode,
@@ -9,6 +10,7 @@ import {
   zeroBytes,
 } from "./encoding.js";
 import { ProtocolError } from "./errors.js";
+import { isValidPeerId, normalizePeerName } from "./room-wire.js";
 import type { SasFingerprint } from "./sas.js";
 
 export const FRAME_DATA = 0x10;
@@ -37,6 +39,7 @@ export interface MsgEnvelope {
   readonly id: string;
   readonly text: string;
   readonly sent_at: string;
+  readonly to?: string;
 }
 
 export interface AckEnvelope {
@@ -47,6 +50,19 @@ export interface AckEnvelope {
 export interface CloseEnvelope {
   readonly type: "close";
   readonly reason?: string;
+}
+
+export interface LeaveEnvelope {
+  readonly type: "leave";
+  readonly reason?: string;
+}
+
+export interface SenderKeyEnvelope {
+  readonly type: "sender_key";
+  readonly epoch: number;
+  readonly key: string;
+  readonly next_seq: string;
+  readonly name?: string;
 }
 
 export interface P2pOfferEnvelope {
@@ -72,6 +88,8 @@ export type ChannelEnvelope =
   | MsgEnvelope
   | AckEnvelope
   | CloseEnvelope
+  | LeaveEnvelope
+  | SenderKeyEnvelope
   | P2pOfferEnvelope
   | P2pReadyEnvelope
   | P2pCutoverEnvelope
@@ -145,11 +163,19 @@ function validateEnvelope(raw: unknown): ChannelEnvelope {
         `Message exceeds maximum size of ${MAX_MESSAGE_BYTES} bytes`,
       );
     }
+    let to: string | undefined;
+    if (obj.to !== undefined) {
+      if (!isValidPeerId(obj.to)) {
+        throw new ProtocolError("INVALID_ENVELOPE", "Invalid msg envelope target peer_id");
+      }
+      to = obj.to;
+    }
     return {
       type: "msg",
       id: obj.id,
       text: obj.text,
       sent_at: obj.sent_at,
+      ...(to !== undefined ? { to } : {}),
     };
   }
   if (obj.type === "ack") {
@@ -168,6 +194,53 @@ function validateEnvelope(raw: unknown): ChannelEnvelope {
     return obj.reason === undefined
       ? { type: "close" }
       : { type: "close", reason: obj.reason };
+  }
+  if (obj.type === "leave") {
+    if (
+      obj.reason !== undefined &&
+      (typeof obj.reason !== "string" || utf8Encode(obj.reason).length > 1024)
+    ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid leave envelope reason");
+    }
+    return obj.reason === undefined
+      ? { type: "leave" }
+      : { type: "leave", reason: obj.reason };
+  }
+  if (obj.type === "sender_key") {
+    if (
+      typeof obj.epoch !== "number" ||
+      !Number.isInteger(obj.epoch) ||
+      obj.epoch < 1 ||
+      obj.epoch > 0xffff_ffff ||
+      typeof obj.key !== "string" ||
+      obj.key.length !== 43 ||
+      typeof obj.next_seq !== "string" ||
+      !U64_DECIMAL_RE.test(obj.next_seq)
+    ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid sender_key envelope fields");
+    }
+    if (BigInt(obj.next_seq) > MAX_SEQ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "sender_key next_seq exceeds u64 max");
+    }
+    let decodedKey: Uint8Array;
+    try {
+      decodedKey = fromBase64Url(obj.key);
+    } catch {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid sender_key base64url key");
+    }
+    if (decodedKey.length !== 32) {
+      zeroBytes(decodedKey);
+      throw new ProtocolError("INVALID_ENVELOPE", "sender_key must decode to 32 bytes");
+    }
+    zeroBytes(decodedKey);
+    const name = obj.name === undefined ? undefined : normalizePeerName(obj.name);
+    return {
+      type: "sender_key",
+      epoch: obj.epoch,
+      key: obj.key,
+      next_seq: obj.next_seq,
+      ...(name !== undefined ? { name } : {}),
+    };
   }
   if (obj.type === "p2p_offer") {
     if (
@@ -227,6 +300,7 @@ export class ChannelSession {
 
   constructor(params: {
     channelId: string;
+    aadContext?: string;
     role: PeerRole;
     sendKey: Uint8Array;
     recvKey: Uint8Array;
@@ -240,7 +314,7 @@ export class ChannelSession {
       throw new ProtocolError("INVALID_PSK", "P2P key must be 32 bytes");
     }
     this.channelId = params.channelId;
-    this.channelIdBytes = utf8Encode(params.channelId);
+    this.channelIdBytes = utf8Encode(params.aadContext ?? params.channelId);
     this.role = params.role;
     this.sendKey = params.sendKey;
     this.recvKey = params.recvKey;
@@ -260,6 +334,16 @@ export class ChannelSession {
       throw new ProtocolError("HANDSHAKE_STATE", "Session has no derived P2P binding key");
     }
     return `${P2P_ALPN_PREFIX}${toBase64Url(this.p2pKey)}`;
+  }
+
+  getP2pAuthToken(): string {
+    if (this.closed) {
+      throw new ProtocolError("SESSION_CLOSED", "Cannot derive P2P auth token on a closed session");
+    }
+    if (!this.p2pKey) {
+      throw new ProtocolError("HANDSHAKE_STATE", "Session has no derived P2P binding key");
+    }
+    return toBase64Url(this.p2pKey);
   }
 
   isClosed(): boolean {

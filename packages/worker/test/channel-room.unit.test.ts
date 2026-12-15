@@ -11,7 +11,22 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
-import { ChannelRoom, FRAME_PEER_JOINED } from "../src/channel-room.js";
+import {
+  decodeRoomGroupFrom,
+  decodeRoomPeerEvent,
+  decodeRoomPeerFrame,
+  decodeRoomWelcome,
+  encodeRoomBroadcast,
+  encodeRoomMulticast,
+  encodeRoomPeerFrame,
+  MAX_GROUP_FRAME_BYTES,
+  ROOM_TAG_CLOSED,
+  ROOM_TAG_DESTROY,
+  ROOM_TAG_LEAVE,
+  ROOM_TAG_PEER_JOINED,
+  ROOM_TAG_PEER_LEFT,
+} from "@agentchannel/protocol/room-wire";
+import { ChannelRoom, FRAME_PEER_JOINED, WS_CLOSE_RATE_LIMITED } from "../src/channel-room.js";
 
 class MockSocket {
   attachment: unknown = null;
@@ -221,6 +236,162 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
       expect(slot0Server.sent).toHaveLength(0);
       expect((slot0Server.deserializeAttachment() as { hello?: unknown })?.hello).toBeUndefined();
       expect(putLog.every((entry) => entry.key === "meta")).toBe(true);
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = origWsp;
+      globalThis.Response = origResponse;
+    }
+  });
+
+  it("enforces multiplayer zero-SQLite peer data, 16-peer cap, anti-amplification limits, leave vs owner destroy", async () => {
+    const { ctx, putLog } = makeMockState();
+    const room = new ChannelRoom(ctx, {});
+
+    const createdPairs: Array<[MockSocket, MockSocket]> = [];
+    const origWsp = (globalThis as Record<string, unknown>).WebSocketPair;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0: MockSocket;
+      1: MockSocket;
+      constructor() {
+        const a = new MockSocket();
+        const b = new MockSocket();
+        this[0] = a;
+        this[1] = b;
+        createdPairs.push([a, b]);
+      }
+    };
+    const origResponse = globalThis.Response;
+    (globalThis as Record<string, unknown>).Response = class MockResponse extends origResponse {
+      webSocket?: unknown;
+      constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+        this.webSocket = init?.webSocket;
+      }
+    };
+
+    try {
+      const sealed = "opaqueRoomMetaCiphertext9876543210";
+      const initRes = await room.fetch(
+        new Request("https://channel/init", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ttl_seconds: 300, max_peers: 16, sealed_meta: sealed }),
+        }),
+      );
+      expect(initRes.status).toBe(201);
+
+      // Connect 16 peers
+      const servers: MockSocket[] = [];
+      for (let i = 0; i < 16; i++) {
+        const res = await room.fetch(
+          new Request("https://channel/ws", { headers: { upgrade: "websocket" } }),
+        );
+        expect(res.status).toBe(200);
+        const srv = createdPairs[i]![1];
+        servers.push(srv);
+        const welcome = decodeRoomWelcome(srv.sent[0] as Uint8Array);
+        expect(welcome.myPeerNum).toBe(i + 1);
+        expect(welcome.maxPeers).toBe(16);
+        expect(welcome.ownerPeerNum).toBe(1);
+        expect(welcome.peerNums).toHaveLength(i);
+      }
+
+      // 17th peer rejected with 4009 channel_full
+      await room.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
+      expect(createdPairs[16]![1].closed).toEqual({ code: 4009, reason: "channel_full" });
+
+      // Clear welcome/join frames so we inspect data frames cleanly
+      for (const s of servers) s.sent.length = 0;
+
+      // Targeted unicast p1 -> p2
+      const unicast = new Uint8Array([0x10, 1, 2, 3]);
+      await room.webSocketMessage(
+        servers[0] as unknown as WebSocket,
+        encodeRoomPeerFrame(2, unicast).buffer,
+      );
+      expect(servers[1]!.sent).toHaveLength(1);
+      expect(decodeRoomPeerFrame(servers[1]!.sent[0] as Uint8Array)).toEqual({
+        peerNum: 1,
+        peerId: "p1",
+        payload: unicast,
+      });
+      expect(servers[2]!.sent).toHaveLength(0);
+
+      // Multicast p1 -> [p2, p4] only
+      for (const s of servers) s.sent.length = 0;
+      const multiPayload = new Uint8Array([0x20, 9, 8, 7]);
+      await room.webSocketMessage(
+        servers[0] as unknown as WebSocket,
+        encodeRoomMulticast([2, 4], multiPayload).buffer,
+      );
+      expect(decodeRoomGroupFrom(servers[1]!.sent[0] as Uint8Array).payload).toEqual(multiPayload);
+      expect(decodeRoomGroupFrom(servers[3]!.sent[0] as Uint8Array).payload).toEqual(multiPayload);
+      expect(servers[2]!.sent).toHaveLength(0);
+
+      // Non-owner ROOM_DESTROY kicks ONLY the rogue peer (p16) without harming p1..p15
+      for (const s of servers) s.sent.length = 0;
+      await room.webSocketMessage(
+        servers[15] as unknown as WebSocket,
+        new Uint8Array([ROOM_TAG_DESTROY]).buffer,
+      );
+      expect(servers[15]!.closed).toEqual({ code: 4008, reason: "owner_only" });
+      expect(servers[0]!.closed).toBeNull();
+      expect(decodeRoomPeerEvent(servers[0]!.sent[0] as Uint8Array)).toEqual({
+        tag: ROOM_TAG_PEER_LEFT,
+        peerNum: 16,
+        peerId: "p16",
+      });
+
+      // Oversized group frame (> 256 KiB) kicks ONLY offender (p15)
+      for (const s of servers) s.sent.length = 0;
+      const huge = new Uint8Array(MAX_GROUP_FRAME_BYTES + 2);
+      huge[0] = 0x84;
+      await room.webSocketMessage(servers[14] as unknown as WebSocket, huge.buffer);
+      expect(servers[14]!.closed).toEqual({ code: 1009, reason: "frame_too_large" });
+      expect(servers[0]!.closed).toBeNull();
+
+      // Anti-amplification: p14 spamming 250 KiB broadcasts to 13 other peers exceeds 8 MiB room egress budget
+      for (const s of servers) s.sent.length = 0;
+      const bigPayload = new Uint8Array(250 * 1024);
+      bigPayload[0] = 0x20;
+      const bigBroadcast = encodeRoomBroadcast(bigPayload);
+      for (let i = 0; i < 4; i++) {
+        if (servers[13]!.closed) break;
+        await room.webSocketMessage(servers[13] as unknown as WebSocket, bigBroadcast.buffer);
+      }
+      expect(servers[13]!.closed).toEqual({
+        code: WS_CLOSE_RATE_LIMITED,
+        reason: "rate_limit_exceeded",
+      });
+      // Innocent peers stay connected!
+      expect(servers[0]!.closed).toBeNull();
+
+      // Graceful leave by p13 notifies remaining peers and keeps room active
+      for (const s of servers) s.sent.length = 0;
+      await room.webSocketMessage(
+        servers[12] as unknown as WebSocket,
+        new Uint8Array([ROOM_TAG_LEAVE]).buffer,
+      );
+      expect(servers[12]!.closed).toEqual({ code: 1000, reason: "peer_left" });
+      expect(decodeRoomPeerEvent(servers[0]!.sent[0] as Uint8Array)).toEqual({
+        tag: ROOM_TAG_PEER_LEFT,
+        peerNum: 13,
+        peerId: "p13",
+      });
+
+      // Owner ROOM_DESTROY sends ROOM_CLOSED, tears down remaining peers with 4010, and retires the room
+      for (const s of servers) s.sent.length = 0;
+      await room.webSocketMessage(
+        servers[0] as unknown as WebSocket,
+        new Uint8Array([ROOM_TAG_DESTROY]).buffer,
+      );
+      expect(new Uint8Array(servers[1]!.sent[0] as Uint8Array)).toEqual(
+        new Uint8Array([ROOM_TAG_CLOSED]),
+      );
+      expect(servers[1]!.closed).toEqual({ code: 4010, reason: "closed_by_owner" });
+
+      // Zero peer bytes ever touched DO SQLite storage
+      expect(putLog.every((entry) => entry.key === "meta")).toBe(true);
+      expect(JSON.stringify(putLog)).not.toContain(sealed);
     } finally {
       (globalThis as Record<string, unknown>).WebSocketPair = origWsp;
       globalThis.Response = origResponse;

@@ -25,17 +25,17 @@ import {
 
 const MAX_WATCH_CLIENT_LINE_BYTES = 1_048_576;
 
-const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE 1:1 pipe for AI agents
+const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quantum E2EE channels & rooms (2–16 AI agents)
 (CLI alias: agentchannel)
 
 Usage:
   chnl mcp [--relay <url>] [--mode p2p|relay]
-      Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_close)
+      Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_leave, channel_close)
 
-  chnl open [--purpose "<topic>"] [--send "<msg>"] [--ttl 30m] [--mode p2p|relay] [--relay <url>] [--no-copy]
-      Open a channel interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
+  chnl open [--purpose "<topic>"] [--max-peers 2..16] [--name "<label>"] [--send "<msg>"] [--ttl 30m] [--mode p2p|relay] [--relay <url>] [--no-copy]
+      Open a channel or multi-agent room interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
 
-  chnl join <url> [--mode p2p|relay] [--send "<msg>"] [--recv] [--timeout 60]
+  chnl join <url> [--name "<label>"] [--mode p2p|relay] [--send "<msg>"] [--to "<peer>"] [--recv] [--timeout 60]
       Join an invite link interactively, or send/receive once from a script or agent without MCP
 
   chnl watch [--socket <path>]
@@ -57,6 +57,9 @@ const VALUE_FLAGS = new Set([
   "socket",
   "target",
   "mode",
+  "max-peers",
+  "name",
+  "to",
 ]);
 
 const KNOWN_FLAGS = new Set([
@@ -132,7 +135,8 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
 function statusLine(peer: ChannelPeer): string {
   const fp = peer.fingerprint ?? "handshaking…";
   const ttl = formatTtlRemaining(peer.expiresAt);
-  return `PQ E2EE • ${peer.transport} (${peer.mode}) • ${fp} • TTL ${ttl}`;
+  const peersTag = peer.maxPeers > 2 ? ` • ${peer.peerCount}/${peer.maxPeers} peers` : "";
+  return `PQ E2EE • ${peer.transport} (${peer.mode})${peersTag} • ${fp} • TTL ${ttl}`;
 }
 
 async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
@@ -167,15 +171,35 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
 
   peer.on("transport", ({ transport, latency_ms }: { transport: TransportKind; latency_ms?: number }) => {
     const latency = latency_ms !== undefined ? ` in ${latency_ms}ms` : "";
-    process.stderr.write(
-      `\n⚡ Transport upgraded to direct QUIC (${sanitizeTerminalText(transport)})${latency} — Cloudflare WS closed\n`,
-    );
+    const desc =
+      transport === "p2p"
+        ? peer.maxPeers > 2
+          ? "Direct P2P QUIC (all peers)"
+          : "direct QUIC (p2p) — Cloudflare WS closed"
+        : transport === "hybrid"
+          ? "Hybrid P2P (direct QUIC + blind relay fallback)"
+          : "Blind Relay";
+    process.stderr.write(`\n⚡ Transport: ${sanitizeTerminalText(desc)}${latency}\n`);
+  });
+
+  peer.on("peer_joined", (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number }) => {
+    const who = ev.name ? `${sanitizeTerminalText(ev.name)} (${sanitizeTerminalText(ev.peer_id)})` : sanitizeTerminalText(ev.peer_id);
+    process.stderr.write(`\n[joined] ${who} (${ev.peer_count}/${ev.max_peers} peers)\n`);
+  });
+
+  peer.on("peer_left", (ev: { peer_id: string; name?: string; peer_count: number; max_peers: number }) => {
+    const who = ev.name ? `${sanitizeTerminalText(ev.name)} (${sanitizeTerminalText(ev.peer_id)})` : sanitizeTerminalText(ev.peer_id);
+    process.stderr.write(`\n[left] ${who} (${ev.peer_count}/${ev.max_peers} peers • Sender Keys rotated)\n`);
   });
 
   // Consume each message once from unread so interactive CLI never accumulates memory.
   const flushUnreadToStdout = () => {
     for (const msg of peer.drainUnread()) {
-      process.stdout.write(`peer> ${sanitizeTerminalText(msg.text)}\n`);
+      const sender = msg.from
+        ? `[${sanitizeTerminalText(msg.from.name ?? msg.from.peer_id)}]`
+        : "peer";
+      const toSuffix = msg.to ? ` (direct)` : "";
+      process.stdout.write(`${sender}${toSuffix}> ${sanitizeTerminalText(msg.text)}\n`);
     }
   };
 
@@ -203,7 +227,26 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
       void shutdown("user_exit");
       return;
     }
-    void peer.send(trimmed).then(
+    if (trimmed === "/leave") {
+      closing = true;
+      rl.close();
+      void peer.leave("user_leave").then(() => {
+        process.stderr.write("\nLeft room. Owned key buffers zeroed.\n");
+      });
+      return;
+    }
+    let to: string | undefined;
+    let body = trimmed;
+    if (trimmed.startsWith("/to ")) {
+      const rest = trimmed.slice(4).trim();
+      const sp = rest.indexOf(" ");
+      if (sp > 0) {
+        to = rest.slice(0, sp).trim();
+        body = rest.slice(sp + 1).trim();
+      }
+    }
+    if (!body) return;
+    void peer.send(body, to ? { to } : undefined).then(
       (res) => {
         if (res.status === "queued_until_peer_joins") {
           process.stderr.write(`  (queued #${res.queued_count} — will encrypt & send when peer joins)\n`);
@@ -233,12 +276,23 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   const initialMessage = typeof flags.send === "string" ? flags.send : undefined;
   const ttlMinutes = typeof flags.ttl === "string" ? parseDurationMinutes(flags.ttl) : 30;
   const noCopy = flags["no-copy"] === true;
+  const name = typeof flags.name === "string" ? flags.name : undefined;
+  let maxPeers: number | undefined;
+  if (typeof flags["max-peers"] === "string") {
+    const parsedMax = Number(flags["max-peers"]);
+    if (!Number.isInteger(parsedMax) || parsedMax < 2 || parsedMax > 16) {
+      throw new Error("--max-peers must be an integer between 2 and 16");
+    }
+    maxPeers = parsedMax;
+  }
 
   const peer = await ChannelPeer.open({
     relayUrl,
     mode,
     ...(purpose ? { purpose } : {}),
     ...(initialMessage !== undefined ? { initialMessage } : {}),
+    ...(maxPeers !== undefined ? { maxPeers } : {}),
+    ...(name ? { name } : {}),
     ttlMinutes,
   });
 
@@ -246,7 +300,8 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   peer.releaseInviteUrl();
   const copied = noCopy ? false : await copyToClipboard(inviteUrl);
 
-  process.stderr.write(`\nagentchannel open • ${peer.channelId} • mode ${peer.mode}\n`);
+  const roomTag = peer.maxPeers > 2 ? ` • room 1/${peer.maxPeers}` : "";
+  process.stderr.write(`\nagentchannel open • ${peer.channelId} • mode ${peer.mode}${roomTag}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
   }
@@ -272,6 +327,8 @@ async function handleJoin(
   }
 
   const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
+  const name = typeof flags.name === "string" ? flags.name : undefined;
+  const to = typeof flags.to === "string" ? flags.to : undefined;
   const sendMsg = typeof flags.send === "string" ? flags.send : undefined;
   const recvOnce = flags.recv === true;
   const timeoutSec =
@@ -286,7 +343,7 @@ async function handleJoin(
     );
   }
 
-  const peer = await ChannelPeer.join({ url, mode });
+  const peer = await ChannelPeer.join({ url, mode, ...(name ? { name } : {}) });
   process.stderr.write(`✓ Connected — ${statusLine(peer)}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
@@ -296,7 +353,7 @@ async function handleJoin(
   if (sendMsg !== undefined || recvOnce) {
     try {
       if (sendMsg !== undefined) {
-        const res = await peer.send(sendMsg);
+        const res = await peer.send(sendMsg, to ? { to } : undefined);
         if (!recvOnce) {
           process.stdout.write(`${JSON.stringify(res)}\n`);
         }
@@ -306,7 +363,7 @@ async function handleJoin(
         process.stdout.write(`${JSON.stringify(res)}\n`);
       }
     } finally {
-      await peer.close("cli_done");
+      await peer.leave("cli_done");
     }
     return;
   }
@@ -383,14 +440,19 @@ export function formatWatchLine(line: string): string | null {
           : ch.mode
             ? ` • ${sanitizeTerminalText(ch.mode)}`
             : "";
-        return `[active] ${sanitizeTerminalText(ch.channel_id)} • PQ E2EE${tr} • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}`;
+        const peersTag =
+          ch.max_peers && ch.max_peers > 2 && ch.peer_count !== undefined
+            ? ` • ${ch.peer_count}/${ch.max_peers} peers`
+            : "";
+        return `[active] ${sanitizeTerminalText(ch.channel_id)} • PQ E2EE${tr}${peersTag} • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}`;
       });
       return lines.length > 0 ? `${lines.join("\n")}\n` : null;
     }
     if (msg.type === "channel_open") {
       const purpose = msg.purpose ? ` (${sanitizeTerminalText(msg.purpose)})` : "";
       const modeTag = msg.mode ? ` [${sanitizeTerminalText(msg.mode)}]` : "";
-      return `[open] ${sanitizeTerminalText(msg.channel_id)} ${sanitizeTerminalText(msg.public_url)}${modeTag}${purpose}\n`;
+      const roomTag = msg.max_peers && msg.max_peers > 2 ? ` [room 1/${msg.max_peers}]` : "";
+      return `[open] ${sanitizeTerminalText(msg.channel_id)} ${sanitizeTerminalText(msg.public_url)}${modeTag}${roomTag}${purpose}\n`;
     }
     if (msg.type === "channel_connected") {
       const fp = sanitizeTerminalText(msg.fingerprint ?? "ready");
@@ -401,7 +463,18 @@ export function formatWatchLine(line: string): string | null {
         : msg.mode
           ? ` • ${sanitizeTerminalText(msg.mode)}`
           : "";
-      return `[connected] ${sanitizeTerminalText(msg.channel_id)} • PQ E2EE${tr} • ${fp} • TTL ${formatTtlRemaining(msg.expires_at)}\n`;
+      const peersTag =
+        msg.max_peers && msg.max_peers > 2 && msg.peer_count !== undefined
+          ? ` • ${msg.peer_count}/${msg.max_peers} peers`
+          : "";
+      return `[connected] ${sanitizeTerminalText(msg.channel_id)} • PQ E2EE${tr}${peersTag} • ${fp} • TTL ${formatTtlRemaining(msg.expires_at)}\n`;
+    }
+    if (msg.type === "peer_joined" || msg.type === "peer_left") {
+      const who = msg.name
+        ? `${sanitizeTerminalText(msg.name)} (${sanitizeTerminalText(msg.peer_id)})`
+        : sanitizeTerminalText(msg.peer_id);
+      const tag = msg.type === "peer_joined" ? "joined" : "left";
+      return `[${tag}] ${sanitizeTerminalText(msg.channel_id)} • ${who} (${msg.peer_count}/${msg.max_peers} peers)\n`;
     }
     if (msg.type === "transport_changed") {
       const latency =
@@ -412,10 +485,14 @@ export function formatWatchLine(line: string): string | null {
       return `[transport] ${sanitizeTerminalText(msg.channel_id)} • ${sanitizeTerminalText(msg.transport)}${modeTag}${latency}\n`;
     }
     if (msg.type === "message_in") {
-      return `[${sanitizeTerminalText(msg.channel_id)}] peer> ${sanitizeTerminalText(msg.text)}\n`;
+      const who = msg.sender ? `[${sanitizeTerminalText(msg.sender)}]` : "peer";
+      const toTag = msg.to ? ` -> [${sanitizeTerminalText(msg.to)}]` : "";
+      return `[${sanitizeTerminalText(msg.channel_id)}] ${who}${toTag}> ${sanitizeTerminalText(msg.text)}\n`;
     }
     if (msg.type === "message_out") {
-      return `[${sanitizeTerminalText(msg.channel_id)}] local> ${sanitizeTerminalText(msg.text)}\n`;
+      const who = msg.sender ? `[${sanitizeTerminalText(msg.sender)}]` : "local";
+      const toTag = msg.to ? ` -> [${sanitizeTerminalText(msg.to)}]` : "";
+      return `[${sanitizeTerminalText(msg.channel_id)}] ${who}${toTag}> ${sanitizeTerminalText(msg.text)}\n`;
     }
     if (msg.type === "channel_closed") {
       return `[closed] ${sanitizeTerminalText(msg.channel_id)} (${sanitizeTerminalText(msg.reason ?? "closed")})\n`;

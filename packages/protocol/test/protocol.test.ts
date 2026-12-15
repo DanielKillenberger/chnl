@@ -3,8 +3,23 @@ import {
   CHANNEL_ADJECTIVES,
   CHANNEL_NOUNS,
   ChannelSession,
+  comparePeerIds,
+  decodeRoomGroupFrom,
+  decodeRoomMulticast,
+  decodeRoomPeerEvent,
+  decodeRoomPeerFrame,
+  decodeRoomWelcome,
   deriveRelayEndpoints,
+  deriveRoomP2pAlpn,
+  deriveRoomSas,
+  encodeRoomBroadcast,
+  encodeRoomGroupFrom,
+  encodeRoomMulticast,
+  encodeRoomPeerEvent,
+  encodeRoomPeerFrame,
+  encodeRoomWelcome,
   formatInviteUrl,
+  formatPeerId,
   FRIENDLY_CHANNEL_ID_RE,
   fromBase64Url,
   generateChannelId,
@@ -13,19 +28,30 @@ import {
   InitiatorHandshake,
   isAllZero,
   isValidChannelId,
+  isValidMaxPeers,
+  isValidPeerId,
   LEGACY_CHANNEL_ID_RE,
   LEGACY_PSK_BYTES,
+  LocalSenderKey,
+  MAX_GROUP_ENVELOPE_BYTES,
+  MAX_GROUP_FRAME_BYTES,
   MAX_MESSAGE_BYTES,
   MAX_P2P_ADDRS,
   MAX_SEQ,
+  normalizePeerName,
   normalizeRelayOrigin,
   P2P_ALPN_PREFIX,
   P2P_CAP_ACK_ID,
   parseInviteUrl,
+  parsePeerId,
+  peekGroupFrameHeader,
   ProtocolError,
   PSK_BYTES,
   randomBytes,
+  RemoteSenderKey,
   ResponderHandshake,
+  ROOM_TAG_PEER_JOINED,
+  ROOM_TAG_PEER_LEFT,
   sealMeta,
   stripFragment,
   toBase64Url,
@@ -526,5 +552,282 @@ describe("hybrid X25519 + ML-KEM-768 handshake and ChaCha20-Poly1305 session", (
     // Closing session refuses further getP2pAlpn() calls
     initSession.close();
     expect(() => initSession.getP2pAlpn()).toThrow(ProtocolError);
+  });
+});
+
+describe("multiplayer pairwise PQ binding, Sender Keys, and room wire codecs", () => {
+  it("binds pairwise handshakes to channel_id || min(peer_a, peer_b) || max(peer_a, peer_b) and rejects cross-wiring", () => {
+    const channelId = generateChannelId();
+    const psk = generatePsk();
+
+    // Matching pairContext (regardless of argument order) succeeds and agrees on SAS & auth token
+    const init = new InitiatorHandshake({
+      channelId,
+      psk,
+      pairContext: { peerA: "p1", peerB: "p10" },
+    });
+    const resp = new ResponderHandshake({
+      channelId,
+      psk,
+      pairContext: { peerA: "p10", peerB: "p1" },
+    });
+    const ch = init.createClientHello();
+    const sh = resp.processClientHello(ch);
+    const { readyFrame, session: sInit } = init.processServerHello(sh);
+    const sResp = resp.processReady(readyFrame);
+
+    expect(sInit.sas).toEqual(sResp.sas);
+    expect(sInit.getP2pAuthToken()).toBe(sResp.getP2pAuthToken());
+    expect(sInit.getP2pAuthToken().length).toBe(43);
+
+    // Cross-wired pairContext (p1<->p2 ClientHello fed to p1<->p3 Responder) MUST fail PSK auth
+    const init12 = new InitiatorHandshake({
+      channelId,
+      psk,
+      pairContext: { peerA: "p1", peerB: "p2" },
+    });
+    const resp13 = new ResponderHandshake({
+      channelId,
+      psk,
+      pairContext: { peerA: "p1", peerB: "p3" },
+    });
+    expect(() => resp13.processClientHello(init12.createClientHello())).toThrow(ProtocolError);
+
+    // Pairwise session carries sender_key, leave, and directed msg envelopes
+    const skFrame = sInit.encrypt({
+      type: "sender_key",
+      epoch: 1,
+      key: toBase64Url(randomBytes(32)),
+      next_seq: "0",
+      name: "claude-api",
+    });
+    expect(sResp.decrypt(skFrame)).toMatchObject({
+      type: "sender_key",
+      epoch: 1,
+      next_seq: "0",
+      name: "claude-api",
+    });
+
+    const dmFrame = sInit.encrypt({
+      type: "msg",
+      id: "dm-1",
+      text: "private ping",
+      sent_at: "2026-12-15T00:00:00.000Z",
+      to: "p10",
+    });
+    expect(sResp.decrypt(dmFrame)).toMatchObject({
+      type: "msg",
+      id: "dm-1",
+      text: "private ping",
+      to: "p10",
+    });
+
+    const leaveFrame = sResp.encrypt({ type: "leave", reason: "done" });
+    expect(sInit.decrypt(leaveFrame)).toEqual({ type: "leave", reason: "done" });
+
+    sInit.close();
+    sResp.close();
+  });
+
+  it("encrypts broadcasts once with Sender Keys, enforces strict seq/sender/AAD, and isolates departed peers on rotation", () => {
+    const channelId = generateChannelId();
+    const sender = new LocalSenderKey({ channelId, senderPeerId: "p1" });
+    const dist1 = sender.getDistribution();
+
+    const receiverStay = new RemoteSenderKey({
+      channelId,
+      senderPeerId: "p1",
+      epoch: dist1.epoch,
+      key: dist1.key,
+      nextSeq: BigInt(dist1.next_seq),
+    });
+    const receiverDeparted = new RemoteSenderKey({
+      channelId,
+      senderPeerId: "p1",
+      epoch: dist1.epoch,
+      key: dist1.key,
+      nextSeq: BigInt(dist1.next_seq),
+    });
+
+    // O(1) single encrypt decrypted by both peers
+    const frame0 = sender.encryptBroadcast({
+      type: "msg",
+      id: "g0",
+      text: "hello room",
+      sent_at: "2026-12-15T00:00:00.000Z",
+    });
+    expect(peekGroupFrameHeader(frame0)).toEqual({
+      senderPeerNum: 1,
+      senderPeerId: "p1",
+      epoch: 1,
+      seq: 0n,
+    });
+    expect(receiverStay.decryptBroadcast(frame0, 1)).toMatchObject({ id: "g0", text: "hello room" });
+    expect(receiverDeparted.decryptBroadcast(frame0, 1)).toMatchObject({ id: "g0", text: "hello room" });
+
+    // Replay rejected
+    expect(() => receiverStay.decryptBroadcast(frame0, 1)).toThrow(ProtocolError);
+
+    // Spoofed outer sender peer number rejected
+    const frame1 = sender.encryptBroadcast({
+      type: "msg",
+      id: "g1",
+      text: "second",
+      sent_at: "2026-12-15T00:00:01.000Z",
+    });
+    expect(() => receiverStay.decryptBroadcast(frame1, 2)).toThrow(ProtocolError);
+
+    // Out-of-order rejected without advancing expectedSeq
+    const frame2 = sender.encryptBroadcast({
+      type: "msg",
+      id: "g2",
+      text: "third",
+      sent_at: "2026-12-15T00:00:02.000Z",
+    });
+    expect(() => receiverStay.decryptBroadcast(frame2, 1)).toThrow(ProtocolError);
+    expect(receiverStay.getExpectedSeq()).toBe(1n);
+    expect(receiverStay.decryptBroadcast(frame1, 1)).toMatchObject({ id: "g1" });
+    expect(receiverStay.decryptBroadcast(frame2, 1)).toMatchObject({ id: "g2" });
+
+    // Tampered ciphertext rejected
+    const frame3 = sender.encryptBroadcast({
+      type: "msg",
+      id: "g3",
+      text: "fourth",
+      sent_at: "2026-12-15T00:00:03.000Z",
+    });
+    const tampered = new Uint8Array(frame3);
+    tampered[tampered.length - 1]! ^= 0x42;
+    expect(() => receiverStay.decryptBroadcast(tampered, 1)).toThrow(ProtocolError);
+    expect(receiverStay.decryptBroadcast(frame3, 1)).toMatchObject({ id: "g3" });
+
+    // Peer leaves -> sender rotates Sender Key (epoch 2), distributing ONLY to remaining peer
+    const dist2 = sender.rotate();
+    expect(dist2.epoch).toBe(2);
+    expect(dist2.next_seq).toBe("0");
+    expect(dist2.key).not.toBe(dist1.key);
+
+    // Epoch downgrade rejected
+    receiverStay.updateKey({
+      epoch: dist2.epoch,
+      key: dist2.key,
+      nextSeq: BigInt(dist2.next_seq),
+    });
+    expect(() =>
+      receiverStay.updateKey({ epoch: 1, key: dist1.key, nextSeq: 0n }),
+    ).toThrow(ProtocolError);
+
+    const postLeaveFrame = sender.encryptBroadcast({
+      type: "msg",
+      id: "post-leave",
+      text: "secret after departure",
+      sent_at: "2026-12-15T00:01:00.000Z",
+    });
+    expect(receiverStay.decryptBroadcast(postLeaveFrame, 1)).toMatchObject({
+      id: "post-leave",
+      text: "secret after departure",
+    });
+
+    // Departed peer (still on epoch 1) CANNOT decrypt post-leave frame, even if header epoch were forged
+    expect(() => receiverDeparted.decryptBroadcast(postLeaveFrame, 1)).toThrow(ProtocolError);
+    const forgedEpoch = new Uint8Array(postLeaveFrame);
+    forgedEpoch[3] = 0;
+    forgedEpoch[4] = 0;
+    forgedEpoch[5] = 0;
+    forgedEpoch[6] = 1;
+    expect(() => receiverDeparted.decryptBroadcast(forgedEpoch, 1)).toThrow(ProtocolError);
+
+    // Oversized group envelope rejected
+    expect(() =>
+      sender.encryptBroadcast({
+        type: "msg",
+        id: "huge",
+        text: "x".repeat(MAX_GROUP_ENVELOPE_BYTES),
+        sent_at: "2026-12-15T00:01:01.000Z",
+      }),
+    ).toThrow(ProtocolError);
+
+    sender.close();
+    receiverStay.close();
+    receiverDeparted.close();
+    expect(() => sender.rotate()).toThrow(ProtocolError);
+    expect(() => receiverStay.decryptBroadcast(postLeaveFrame, 1)).toThrow(ProtocolError);
+  });
+
+  it("roundtrips room wire frames and derives deterministic room P2P ALPN and SAS", () => {
+    expect(isValidMaxPeers(2)).toBe(true);
+    expect(isValidMaxPeers(16)).toBe(true);
+    expect(isValidMaxPeers(1)).toBe(false);
+    expect(isValidMaxPeers(17)).toBe(false);
+    expect(isValidMaxPeers(2.5)).toBe(false);
+
+    expect(formatPeerId(1)).toBe("p1");
+    expect(parsePeerId("p16")).toBe(16);
+    expect(isValidPeerId("p0")).toBe(false);
+    expect(isValidPeerId("p65536")).toBe(false);
+    expect(comparePeerIds("p2", "p10")).toBeLessThan(0);
+    expect(normalizePeerName("  claude-api  ")).toBe("claude-api");
+    expect(normalizePeerName("   ")).toBeUndefined();
+    expect(() => normalizePeerName("a".repeat(65))).toThrow(ProtocolError);
+
+    const welcome = encodeRoomWelcome({
+      myPeerNum: 3,
+      maxPeers: 8,
+      ownerPeerNum: 1,
+      peerNums: [1, 2],
+    });
+    expect(decodeRoomWelcome(welcome)).toEqual({
+      myPeerNum: 3,
+      myPeerId: "p3",
+      maxPeers: 8,
+      ownerPeerNum: 1,
+      ownerPeerId: "p1",
+      peerNums: [1, 2],
+      peerIds: ["p1", "p2"],
+    });
+
+    const joined = encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 4);
+    expect(decodeRoomPeerEvent(joined)).toEqual({
+      tag: ROOM_TAG_PEER_JOINED,
+      peerNum: 4,
+      peerId: "p4",
+    });
+    const left = encodeRoomPeerEvent(ROOM_TAG_PEER_LEFT, 2);
+    expect(decodeRoomPeerEvent(left)).toEqual({
+      tag: ROOM_TAG_PEER_LEFT,
+      peerNum: 2,
+      peerId: "p2",
+    });
+
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    expect(decodeRoomPeerFrame(encodeRoomPeerFrame(5, payload))).toEqual({
+      peerNum: 5,
+      peerId: "p5",
+      payload,
+    });
+    expect(encodeRoomBroadcast(payload).subarray(1)).toEqual(payload);
+    expect(decodeRoomGroupFrom(encodeRoomGroupFrom(2, payload))).toEqual({
+      fromPeerNum: 2,
+      fromPeerId: "p2",
+      payload,
+    });
+    expect(decodeRoomMulticast(encodeRoomMulticast([2, 4, 4], payload))).toEqual({
+      targetPeerNums: [2, 4],
+      payload,
+    });
+
+    // Oversized room frame rejected
+    expect(() => encodeRoomBroadcast(new Uint8Array(MAX_GROUP_FRAME_BYTES + 1))).toThrow(
+      ProtocolError,
+    );
+
+    const channelId = generateChannelId();
+    const psk = generatePsk();
+    const alpn1 = deriveRoomP2pAlpn(channelId, psk);
+    const alpn2 = deriveRoomP2pAlpn(channelId, psk);
+    expect(alpn1).toBe(alpn2);
+    expect(alpn1.startsWith(P2P_ALPN_PREFIX)).toBe(true);
+    expect(alpn1).not.toBe(deriveRoomP2pAlpn(generateChannelId(), psk));
+    expect(deriveRoomSas(channelId, psk)).toEqual(deriveRoomSas(channelId, psk));
   });
 });

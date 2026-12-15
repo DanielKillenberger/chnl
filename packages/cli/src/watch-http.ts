@@ -16,7 +16,7 @@ export const DEFAULT_CLOSED_TOKEN_RETENTION_MS = 60_000;
 export const DEFAULT_WATCH_HEARTBEAT_MS = 15_000;
 const MAX_CLOSE_BODY_BYTES = 4096;
 
-export type WatchTransport = "relay" | "direct";
+export type WatchTransport = "relay" | "hybrid" | "direct";
 
 export interface WatchSasInfo {
   readonly words: string;
@@ -30,6 +30,7 @@ export interface WatchReplayMessage {
   readonly text: string;
   readonly at: string;
   readonly sender?: string;
+  readonly to?: string;
 }
 
 export interface RegisterWatchChannelParams {
@@ -38,6 +39,8 @@ export interface RegisterWatchChannelParams {
   readonly purpose?: string;
   readonly expiresAt: string;
   readonly transport?: WatchTransport;
+  readonly maxPeers?: number;
+  readonly peerCount?: number;
   readonly sas?: WatchSasInfo;
   readonly closedReason?: string;
   readonly initialMessages?: readonly WatchReplayMessage[];
@@ -74,6 +77,8 @@ interface WatchChannelRecord {
   purpose?: string;
   expiresAt: string;
   transport: WatchTransport;
+  maxPeers: number;
+  peerCount: number;
   sas?: WatchSasInfo;
   closedReason?: string;
   readonly messages: BufferedWatchMessage[];
@@ -103,6 +108,7 @@ function toMessageEvent(msg: WatchReplayMessage): Record<string, unknown> {
     text: msg.text,
     at: msg.at,
     ...(msg.sender ? { sender: msg.sender } : {}),
+    ...(msg.to ? { to: msg.to } : {}),
   };
 }
 
@@ -112,6 +118,7 @@ function measureMessageBytes(msg: WatchReplayMessage): number {
     Buffer.byteLength(msg.text, "utf8") +
     Buffer.byteLength(msg.at, "utf8") +
     (msg.sender ? Buffer.byteLength(msg.sender, "utf8") : 0) +
+    (msg.to ? Buffer.byteLength(msg.to, "utf8") : 0) +
     64
   );
 }
@@ -254,6 +261,8 @@ export class WatchHttpServer {
       ...(!isClosed && params.purpose ? { purpose: params.purpose } : {}),
       expiresAt: params.expiresAt,
       transport: params.transport ?? "relay",
+      maxPeers: params.maxPeers ?? 2,
+      peerCount: params.peerCount ?? (isClosed ? 0 : params.status === "connected" ? 2 : 1),
       ...(!isClosed && params.sas ? { sas: params.sas } : {}),
       ...(isClosed && params.closedReason ? { closedReason: params.closedReason } : {}),
       messages: [],
@@ -304,6 +313,8 @@ export class WatchHttpServer {
       purpose?: string;
       expiresAt?: string;
       transport?: WatchTransport;
+      peerCount?: number;
+      maxPeers?: number;
     } = {},
   ): void {
     const record = this.channelsById.get(channelId);
@@ -324,6 +335,14 @@ export class WatchHttpServer {
     if (params.transport) {
       record.transport = params.transport;
     }
+    if (params.maxPeers !== undefined) {
+      record.maxPeers = params.maxPeers;
+    }
+    if (params.peerCount !== undefined) {
+      record.peerCount = params.peerCount;
+    } else if (!wasConnected && record.peerCount < 2) {
+      record.peerCount = 2;
+    }
     if (!wasConnected) {
       this.broadcast(record, {
         type: "connected",
@@ -331,17 +350,47 @@ export class WatchHttpServer {
         ...(record.purpose ? { purpose: record.purpose } : {}),
         expires_at: record.expiresAt,
         transport: record.transport,
+        max_peers: record.maxPeers,
+        peer_count: record.peerCount,
       });
     }
   }
 
-  markDirect(channelId: string): void {
+  updateTransport(channelId: string, transport: WatchTransport): void {
     const record = this.channelsById.get(channelId);
-    if (!record || record.status === "closed" || record.transport === "direct") {
+    if (!record || record.status === "closed" || record.transport === transport) {
       return;
     }
-    record.transport = "direct";
-    this.broadcast(record, { type: "direct" });
+    record.transport = transport;
+    if (transport === "direct") {
+      this.broadcast(record, { type: "direct", transport: "direct" });
+    } else {
+      this.broadcast(record, { type: "transport", transport });
+    }
+  }
+
+  markDirect(channelId: string): void {
+    this.updateTransport(channelId, "direct");
+  }
+
+  recordPeerEvent(
+    channelId: string,
+    event: "peer_joined" | "peer_left",
+    peer: { peer_id: string; name?: string },
+    peerCount: number,
+  ): void {
+    const record = this.channelsById.get(channelId);
+    if (!record || record.status === "closed") {
+      return;
+    }
+    record.peerCount = peerCount;
+    this.broadcast(record, {
+      type: event,
+      peer_id: peer.peer_id,
+      ...(peer.name ? { name: peer.name } : {}),
+      peer_count: peerCount,
+      max_peers: record.maxPeers,
+    });
   }
 
   recordMessage(channelId: string, msg: WatchReplayMessage): void {
@@ -749,6 +798,8 @@ export class WatchHttpServer {
         ...(!isClosed && record.purpose ? { purpose: record.purpose } : {}),
         expires_at: record.expiresAt,
         transport: record.transport,
+        max_peers: record.maxPeers,
+        peer_count: record.peerCount,
         ...(!isClosed && record.sas ? { sas: record.sas } : {}),
         ...(record.closedReason ? { reason: record.closedReason } : {}),
         messages: [],
