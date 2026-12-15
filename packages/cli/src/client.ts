@@ -737,7 +737,6 @@ export class ChannelPeer extends EventEmitter {
       );
     }
     const mode = resolveChannelMode(options.mode);
-    const localName = normalizePeerName(options.name);
     const p2pBinaryPath =
       mode === "p2p"
         ? resolveP2pBinary(
@@ -748,9 +747,10 @@ export class ChannelPeer extends EventEmitter {
         : null;
     const p2pTimeoutMs = options.p2pTimeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
     const p2pStun = options.p2pStun ?? true;
-    const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
     const parsed = parseInviteUrl(options.url);
+    const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
 
+    let localName: string | undefined;
     let endpoints: ReturnType<typeof deriveRelayEndpoints>;
     let purpose: string | undefined;
     let expiresAt = new Date(Date.now() + 1800_000).toISOString();
@@ -758,6 +758,7 @@ export class ChannelPeer extends EventEmitter {
 
     // Fetch channel metadata strictly without the #fragment
     try {
+      localName = normalizePeerName(options.name);
       endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
       const statusRes = await fetchBoundedResponse(
         endpoints.apiChannelUrl,

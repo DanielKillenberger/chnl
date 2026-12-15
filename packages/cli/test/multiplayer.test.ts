@@ -1832,24 +1832,29 @@ describe("v0.6.4 ChannelPeer.join() expectedMaxPeers TOCTOU defense & lying-rela
     expect(relay.wsUpgradeAttempts).toBe(0);
   });
 
-  it("validates peer name before parsing invite URL so an oversized name never allocates a PSK (SEC2)", async () => {
+  it("preserves original URL-before-name error order when expectedMaxPeers is omitted while zeroing PSK on invalid name (S4/SEC2)", async () => {
     const relay = await startIsolatedMockRelay({});
     cleanups.push(() => relay.close());
 
-    const validUrl = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
-    let urlReads = 0;
+    // Combined invalid URL + oversized name with omitted expectedMaxPeers preserves INVALID_URL order
     await expect(
       ChannelPeer.join({
-        name: "x".repeat(65),
+        url: "invalid",
         mode: "relay",
-        expectedMaxPeers: 2,
-        get url() {
-          urlReads += 1;
-          return validUrl;
-        },
+        name: "x".repeat(65),
       }),
-    ).rejects.toThrow();
-    expect(urlReads).toBe(0);
+    ).rejects.toMatchObject({ code: "INVALID_URL" });
+
+    // Valid URL + oversized name rejects inside the PSK-zeroing try/catch before any network traffic
+    const validUrl = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
+    await expect(
+      ChannelPeer.join({
+        url: validUrl,
+        mode: "relay",
+        name: "x".repeat(65),
+        expectedMaxPeers: 2,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
     expect(relay.httpRequests).toBe(0);
     expect(relay.wsUpgradeAttempts).toBe(0);
   });
