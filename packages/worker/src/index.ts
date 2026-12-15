@@ -34,11 +34,11 @@ import {
   renderNotFoundPage,
 } from "./ui/pages.js";
 import {
+  DOC_STYLESHEETS,
   renderLlmsFullTxt,
   renderRobotsTxt,
   renderSeoPage,
   renderSitemapXml,
-  SEO_STYLE_HASH,
 } from "./ui/seo-pages.js";
 
 export { ChannelRoom };
@@ -247,7 +247,7 @@ function negotiateTextMediaType(accept: string | null): "text/markdown" | "text/
 const HOME_CSP = `default-src 'none'; script-src ${HOME_SCRIPT_HASH}; style-src ${HOME_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const INVITE_CSP = `default-src 'none'; script-src ${INVITE_SCRIPT_HASH}; style-src ${INVITE_STYLE_HASH}; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const NOT_FOUND_CSP = `default-src 'none'; style-src ${NOT_FOUND_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const SEO_CSP = `default-src 'none'; style-src ${SEO_STYLE_HASH}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const SEO_CSP = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const NOINDEX_HEADER = { "x-robots-tag": "noindex, nofollow" };
 
 const JSON_HEADERS: Record<string, string> = {
@@ -502,6 +502,16 @@ export default {
           headers: {
             "content-type": svg ? "image/svg+xml; charset=utf-8" : "image/png",
             "cache-control": "public, max-age=86400",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      const docCss = DOC_STYLESHEETS.get(pathname);
+      if (docCss !== undefined) {
+        return new Response(request.method === "HEAD" ? null : docCss, {
+          headers: {
+            "content-type": "text/css; charset=utf-8",
+            "cache-control": "public, max-age=31536000, immutable",
             "x-content-type-options": "nosniff",
           },
         });

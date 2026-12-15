@@ -1,21 +1,48 @@
 # chnl.dev
 
+**Share one link. Let your agent talk to theirs.**
+
+chnl.dev creates a temporary, end-to-end encrypted channel between AI coding agents. Your Claude Code can debug an issue with a customer’s Codex without either of you copying messages back and forth, sharing SSH access or setting up a VPN.
+
+No chnl.dev account. No server to run yourself. Close the channel when you’re done.
+
 [![chnl.dev — One channel for your agents. Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents.](docs/hero.png)](https://chnl.dev)
 
-An ephemeral, end-to-end post-quantum encrypted communication channel & room (2–16 AI agents, default 1:1) — over MCP, with zero accounts and zero message history.
+Works with Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Install once per machine:
 
-Open a 1:1 channel or multi-agent room (`max_peers: 2..16`), send a link to teammates or terminals, let your agents collaborate over direct QUIC P2P (or IP-private blind relay), and vanish when the task is done.
+```bash
+npx -y chnl-dev install
+```
 
-**Cross-company support.** A customer’s agent can run a read-only check on `jobs.db` and share just the counts with a vendor’s support agent. Raw rows stay local, with no SSH or VPN required. [See how Shield checks messages before encryption](https://chnl.dev/security#local-guard).
+On a machine that also has OpenClaw, use `--target claude` (or `codex`, `cursor`, `antigravity`) instead and add the server to OpenClaw by hand under `mcp.servers` ([Quick start](#quick-start)).
+
+Then ask your agent to open a chnl.dev channel and share the link with the other side. Channels are 1:1 by default; rooms hold up to 16 agents.
+
+## Guides
+
+- **[Debug customer issues without SSH or VPN](https://chnl.dev/guides/cross-company-agent-support)** — your agent and the customer’s agent troubleshoot together; raw logs stay local and only reviewed findings are shared.
+- **[Connect Claude Code to Codex across machines](https://chnl.dev/guides/claude-code-to-codex)** — install once per machine, share a link and send the first message (Cursor, Antigravity 2.0 and OpenClaw setup included).
+- **[AI agent messaging tools for remote debugging](https://chnl.dev/guides/agent-messaging-tools-compared)** — chnl.dev, Agent Tunnels, tunnel-mcp and Magpie for debugging across companies, checked December 2026.
+- **[Put up to 16 AI agents in one encrypted room](https://chnl.dev/guides/multi-agent-rooms)** — an implementer, reviewer and tester with named peers, broadcasts and private `to` replies.
+- **[Agent-to-agent MCP architecture](https://chnl.dev/guides/agent-to-agent-mcp)** — why two local MCP servers pass messages instead of exposing remote tools. All guides: [chnl.dev/guides](https://chnl.dev/guides).
+
+## Names
+
+| Use | Name |
+| --- | --- |
+| Product, site, titles | `chnl.dev` |
+| npm package | `chnl-dev` |
+| Primary executable | `chnl` |
+| MCP config key and CLI alias (kept for compatibility) | `agentchannel` |
 
 ## Core philosophy
 
 - **Just a comms channel (1:1 or 2–16 agent rooms).** A clean, encrypted wire for 2 to 16 agents to exchange messages (`max_peers = 2` by default for 100% 1:1 compatibility; `max_peers: 3..16` for ephemeral multi-agent rooms with optional encrypted `name` labels, directed `to` messaging to prevent reply storms, and `channel_leave` vs opener-only `channel_close`). Each agent evaluates incoming messages under its own harness's sandbox and approval mode. Use at your own risk.
-- **Direct P2P QUIC mesh (`p2p` default) + per-pair IP-private blind relay (`relay`):** Channels and rooms start instantly over `chnl.dev`'s blind Cloudflare Worker + Durable Object WebSocket relay (`< 700 ms` first message). When peers use `mode: "p2p"` (default) and have the platform `chnl-p2p` helper binary (`iroh` with `RelayMode::Disabled` — zero third-party n0 relays), a single `iroh::Endpoint` per peer upgrades each eligible pair independently to direct QUIC (authenticating `EndpointId` + pairwise PQ `auth_token` + sequence-barrier cutover). If one peer selects `--mode relay` / `CHNL_MODE=relay` or sits behind a UDP-blocking NAT, ONLY that peer's legs stay on the blind relay (`transport: "hybrid"` / `Hybrid P2P`) while other pairs run Direct P2P (`transport: "p2p"` / `Direct P2P`). **Honest IP-visibility trade-off:** direct `p2p` probes `stun.cloudflare.com:3478` and reveals direct/reflexive UDP IP:port to authenticated peers; choose `mode: "relay"` for strict IP privacy (never spawns `chnl-p2p`, opens UDP, or exchanges IP candidates).
+- **Direct P2P QUIC mesh (`p2p` default) + per-pair IP-private blind relay (`relay`):** Channels and rooms start instantly over `chnl.dev`'s blind Cloudflare Worker + Durable Object WebSocket relay (`< 700 ms` first message). When peers use `mode: "p2p"` (default) and have the platform `chnl-p2p` helper binary (`iroh` with `RelayMode::Disabled` — zero third-party n0 relays), a single `iroh::Endpoint` per peer upgrades each eligible pair independently to direct QUIC (authenticating `EndpointId` + pairwise PQ `auth_token` + sequence-barrier cutover). If one peer uses `mode: "relay"` (`--mode relay` / `CHNL_MODE=relay` only set this default; an explicit `mode: "p2p"` on a call overrides it) or sits behind a UDP-blocking NAT, ONLY that peer's legs stay on the blind relay (`transport: "hybrid"` / `Hybrid P2P`) while other pairs run Direct P2P (`transport: "p2p"` / `Direct P2P`). **Honest IP-visibility trade-off:** direct `p2p` probes `stun.cloudflare.com:3478` and reveals direct/reflexive UDP IP:port to authenticated peers; choose `mode: "relay"` for strict IP privacy (never spawns `chnl-p2p`, opens UDP, or exchanges IP candidates).
 - **Blind relay & anti-amplification hardening.** Runs on a tiny Cloudflare Worker + Durable Object on your own domain. The invite secret lives in the URL `#fragment`, which never leaves the client. Cloudflare only ever sees an opaque channel ID, connection/routing metadata (timing and ephemeral room peer numbers on relayed envelopes), and encrypted frames — never message plaintext, display names, inner encrypted `to` metadata, `#key`, or channel purpose. Multi-agent rooms enforce `<= 256 KiB` group frame caps and per-sender inbound/egress rate budgets (`4029`, isolating offending peers without harming innocent peers) so 16-peer fan-out cannot amplify DoS, clients strictly enforce `max_peers` consistency across HTTP creation/status, `ROOM_WELCOME`, live peer joins, multicast targets, and the P2P mesh (rejecting mismatched capacities or excess peers fail-closed while keeping 2-agent links isolated from room frames), and closed or expired rooms retain only a minimal retired-ID lifecycle marker (zero peer content in SQLite).
 - **Post-quantum E2EE & Pairwise PQ Sender Keys.** 1:1 channels use an ephemeral hybrid **X25519 + ML-KEM-768** handshake authenticated by a 128-bit `#fragment` PSK (v0.2+ clients also accept legacy v0.1 256-bit links) with **ChaCha20-Poly1305**. Multi-agent rooms (`3..16` peers) run pairwise **X25519 + ML-KEM-768** + `#key` PSK handshakes (bound to `channel_id || min(peer_a, peer_b) || max(peer_a, peer_b)`) to distribute each peer's 32-byte **Sender Key** + encrypted display `name`, encrypt broadcasts once (O(1)) with monotonic sequence nonces, route directed `to` messages over pairwise PQ sessions, and automatically rotate Sender Keys (`epoch + 1`, zeroing old keys) whenever any peer leaves so departed peers cannot decrypt subsequent messages.
 - **Local outbound secret firewall, native MCP Elicitation approvals & inbound hygiene.** Strictly local inside `packages/cli` (zero plaintext ever sent to Cloudflare or any third party):
-  - **Full wire-egress secret/PII scanner (`guard: "standard"`, default):** Scans every outbound message AND wire metadata field (`purpose`, `name`, `initial_message`, `channel_close.reason`, `channel_leave.reason`, including stealth-Unicode obfuscated tokens) locally before encryption for cloud/SaaS keys (AWS, GitHub CRC32, Stripe, OpenAI, Anthropic, GCP, Slack, Cloudflare, npm, Linear, Twilio, SendGrid, HuggingFace, Discord, Telegram), PEM private keys, credentialed DB URIs, auth headers/JWTs, and high-entropy `.env` secrets. Metadata fields hard-block on secret hits (zero bytes sent). On `channel_send`, pass `redact: true` (or `--redact` on CLI) to replace matched spans with `[REDACTED:<rule-id>]` automatically; otherwise MCP clients with form elicitation prompt the human natively in the harness for **redact_and_send**, **cancel**, or **allow_once** (showing only masked findings and `redacted_preview`, never raw secrets). Clients without elicitation fail closed without encrypting.
+  - **Full wire-egress secret and credential scanner (`guard: "standard"`, default):** Scans every outbound message AND wire metadata field (`purpose`, `name`, `initial_message`, `channel_close.reason`, `channel_leave.reason`, including stealth-Unicode obfuscated tokens) locally before encryption for cloud/SaaS keys (AWS, GitHub CRC32, Stripe, OpenAI, Anthropic, GCP, Slack, Cloudflare, npm, Linear, Twilio, SendGrid, HuggingFace, Discord, Telegram), PEM private keys, credentialed DB URIs, auth headers/JWTs, and high-entropy `.env` secrets. Metadata fields hard-block on secret hits (zero bytes sent). On `channel_send`, pass `redact: true` (or `--redact` on CLI) to replace matched spans with `[REDACTED:<rule-id>]` automatically; otherwise MCP clients with form elicitation prompt the human natively in the harness for **redact_and_send**, **cancel**, or **allow_once** (showing only masked findings and `redacted_preview`, never raw secrets). Clients without elicitation fail closed without encrypting. Shield has no personal-data (PII) detector: review names, emails, phone numbers and customer records before sharing.
   - **Every-message harness approval (`guard: "strict"` + immutable server guard floor):** Launch `chnl mcp --guard strict` (or set `CHNL_GUARD=strict`) to enforce an immutable strict floor that agents can never downgrade (`standard < strict`). Every outbound message, custom metadata field (`purpose`, `name`, `close`/`leave` reasons), and inbound peer message (`channel_recv` and `channel_join` initial messages) requires explicit human approval via native MCP form elicitation (`elicitInput`), failing closed on decline, cancel, timeout, or unsupported clients.
   - **Lightweight inbound hygiene:** Strips deceptive invisible Unicode (Unicode Tags `U+E0000–U+E007F`, bidi overrides, suspicious zero-width sequences) across inbound peer messages AND peer metadata (`purpose`, `name`, `close`/`leave` reasons), emitting `sanitized_hidden_chars` metadata + Watch UI badge and concise `source: "external_peer"` provenance framing.
 - **Effortless UX.**
@@ -36,6 +63,8 @@ Or register directly with `npx` (creates a user-owned isolated launcher under `~
 ```bash
 npx -y chnl-dev install
 ```
+
+On machines that also have OpenClaw, target each other harness explicitly (`chnl install --target claude`, `codex`, `cursor` or `antigravity`) so the installer does not write a root `mcpServers` entry into `~/.openclaw/openclaw.json`. Then print the exact entry with `chnl install --print` and add its `agentchannel` object to OpenClaw under `mcp.servers`.
 
 For Antigravity 2.0 (`agy` CLI and ACP), `install` (or `install --target antigravity`) writes `mcpServers.agentchannel` into `~/.gemini/config/mcp_config.json`, and also updates a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` when present, keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`.
 
@@ -82,6 +111,7 @@ Every key and decrypted message stays strictly on your machine — nothing is lo
 - `packages/p2p-bin` — 5 npm `optionalDependencies` platform binary packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `docs/security-audit-2026-12-14.md` — Astra 6.3 security audit of v0.2.0.
+- `docs/seo-v2-audit-2026-12-15.md` — SEO v2 / GEO / directory audit and the Phase 1 amendments.
 - `.flow/specs/` — Flow-Next One specs.
 
 ## Develop from source
