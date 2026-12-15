@@ -108,7 +108,7 @@ jobs:
             "chnl-dev-linux-arm64",
             "chnl-dev-darwin-arm64",
             "chnl-dev-darwin-x64",
-            "chnl-dev-win32-x64",
+            "chnl-dev-windows-x64",
           ];
           for (const optPkg of expectedOptional) {
             if (packedPkg.optionalDependencies?.[optPkg] !== srcPkg.version) {

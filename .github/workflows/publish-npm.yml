@@ -138,7 +138,7 @@ jobs:
             runner: macos-15-intel
             target: x86_64-apple-darwin
             bin: chnl-p2p
-          - pkg: chnl-dev-win32-x64
+          - pkg: chnl-dev-windows-x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             bin: chnl-p2p.exe
@@ -347,7 +347,7 @@ jobs:
             "chnl-dev-linux-arm64",
             "chnl-dev-darwin-arm64",
             "chnl-dev-darwin-x64",
-            "chnl-dev-win32-x64",
+            "chnl-dev-windows-x64",
           ]) {
             if (packedPkg.optionalDependencies?.[optPkg] !== srcPkg.version) {
               throw new Error(`Expected optionalDependencies.${optPkg}="${srcPkg.version}"`);
@@ -432,7 +432,7 @@ jobs:
             "chnl-dev-linux-arm64",
             "chnl-dev-darwin-arm64",
             "chnl-dev-darwin-x64",
-            "chnl-dev-win32-x64",
+            "chnl-dev-windows-x64",
           ];
 
           async function verifyExistingTrustedRelease(pkg, expectedVersion, expectedSha256) {

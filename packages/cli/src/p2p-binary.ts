@@ -14,7 +14,7 @@ export const PLATFORM_P2P_PACKAGES: Readonly<Record<string, PlatformP2pPackageSp
   "linux-arm64": { pkg: "chnl-dev-linux-arm64", bin: "bin/chnl-p2p" },
   "darwin-arm64": { pkg: "chnl-dev-darwin-arm64", bin: "bin/chnl-p2p" },
   "darwin-x64": { pkg: "chnl-dev-darwin-x64", bin: "bin/chnl-p2p" },
-  "win32-x64": { pkg: "chnl-dev-win32-x64", bin: "bin/chnl-p2p.exe" },
+  "win32-x64": { pkg: "chnl-dev-windows-x64", bin: "bin/chnl-p2p.exe" },
 };
 
 let testBinaryOverride: string | null = null;

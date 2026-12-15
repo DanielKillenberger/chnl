@@ -608,7 +608,7 @@ describe("CLI install and config helpers", () => {
       "chnl-dev-linux-arm64": "0.4.0",
       "chnl-dev-darwin-arm64": "0.4.0",
       "chnl-dev-darwin-x64": "0.4.0",
-      "chnl-dev-win32-x64": "0.4.0",
+      "chnl-dev-windows-x64": "0.4.0",
     });
 
     const runtimeDeps = {

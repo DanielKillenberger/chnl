@@ -58,9 +58,9 @@ importers:
       chnl-dev-linux-x64:
         specifier: 0.4.0
         version: link:../p2p-bin/chnl-dev-linux-x64
-      chnl-dev-win32-x64:
+      chnl-dev-windows-x64:
         specifier: 0.4.0
-        version: link:../p2p-bin/chnl-dev-win32-x64
+        version: link:../p2p-bin/chnl-dev-windows-x64
 
   packages/p2p-bin/chnl-dev-darwin-arm64: {}
 
@@ -70,7 +70,7 @@ importers:
 
   packages/p2p-bin/chnl-dev-linux-x64: {}
 
-  packages/p2p-bin/chnl-dev-win32-x64: {}
+  packages/p2p-bin/chnl-dev-windows-x64: {}
 
   packages/protocol:
     dependencies:
