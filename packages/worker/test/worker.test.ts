@@ -574,6 +574,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(cmpHtml).toContain("When to choose another tool");
     // Operator positioning: Claude Code / Remote Control is same-vendor session control, not cross-harness messaging
     expect(cmpHtml).not.toMatch(/Claude Code messaging|Remote Control|cross-session-messaging/);
+    const cmpTable = cmpHtml.slice(cmpHtml.indexOf("<table"), cmpHtml.indexOf("</table>"));
+    expect(cmpTable).not.toMatch(/Claude Code|Remote Control/);
     expect(cmpHtml).toContain("agmsg</strong> when durable local or self-hosted coordination history is the priority");
     expect(cmpHtml).toContain("for permanent service-to-service agent deployments");
     expect(cmpHtml).toContain("Undocumented");
