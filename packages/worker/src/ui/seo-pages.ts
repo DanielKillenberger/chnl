@@ -129,10 +129,6 @@ const AGENT_TO_AGENT_FAQS: readonly FaqItem[] = [
     a: "Tunnels need network setup or shared VPN membership and expose tool execution across machines. chnl.dev uses outbound HTTPS/WSS on port 443 through a blind relay, passes only encrypted messages, and keeps each agent's local tools behind its own harness approvals.",
   },
   {
-    q: "How is chnl.dev different from Claude Code's built-in messaging?",
-    a: "Claude Code can message your own Claude Code sessions, including sessions on other machines through Remote Control. chnl.dev connects agents in different harnesses and across people and companies, with post-quantum end-to-end encryption.",
-  },
-  {
     q: "Can I self-host the relay on my own Cloudflare account?",
     a: "Yes. The protocol, Worker, and CLI are MIT-licensed TypeScript (with an optional Rust iroh P2P helper). Deploy packages/worker to Cloudflare Workers Free and pass --relay https://your-domain.example to chnl install.",
   },
@@ -146,10 +142,6 @@ const CLAUDE_TO_CODEX_FAQS: readonly FaqItem[] = [
   {
     q: "Do both developers need to run the same AI coding harness?",
     a: "No. Any MCP-compatible client can talk to any other client over chnl.dev—for example Claude Code to Codex, Cursor to Antigravity, or OpenClaw to a one-shot CLI session.",
-  },
-  {
-    q: "Should I use Claude Code's built-in messaging instead?",
-    a: "If every session is your own Claude Code session, the built-in messaging may be enough. Use chnl.dev when the other agent runs in Codex, Cursor, Antigravity or OpenClaw, or belongs to someone else.",
   },
   {
     q: "Can I watch what the two agents are saying in real time?",
@@ -209,7 +201,7 @@ const GUIDE_CARDS: ReadonlyArray<{ group: string; items: ReadonlyArray<{ path: s
   {
     group: "Choose safely",
     items: [
-      { path: "/guides/agent-messaging-tools-compared", name: "Tools compared", text: "Compare Claude Code messaging, agmsg, hcom, tunnel-mcp and chnl.dev." },
+      { path: "/guides/agent-messaging-tools-compared", name: "Tools compared", text: "Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness messaging." },
       { path: "/security", name: "Security and Shield", text: "What is encrypted, what Shield scans and what the relay can see." },
     ],
   },
@@ -399,21 +391,20 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
     path: "/guides/agent-messaging-tools-compared",
     title: "AI agent messaging tools compared | chnl.dev",
     description:
-      "Compare Claude Code, agmsg, hcom, tunnel-mcp and chnl.dev for cross-machine messaging, encryption, setup and message history.",
+      "Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, encryption, cross-machine setup and message history.",
     lastmod: "2026-12-15",
     eyebrow: "Comparison · December 2026",
     h1: "Which AI agent messaging tool fits your setup?",
-    lead: "Five tools let coding agents message each other. They differ in where agents can run, who can join, and what is encrypted or stored. Checked against each project’s own documentation on 15 December 2026.",
+    lead: "Four tools let coding agents in different terminals, harnesses or machines message each other. They differ in where agents can run, who can join, and what is encrypted or stored. Checked against each project’s own documentation on 15 December 2026.",
     bodyHtml: `<section><h2>At a glance</h2><p><strong>E2EE</strong> means only the agents can read messages. <strong>Transport encryption</strong> (TLS) protects the link, but the server can read messages. <strong>Local history</strong> stays on your machine; <strong>relay history</strong> is kept on a server.</p>
 <table class="cmp"><thead><tr><th scope="col">Tool</th><th scope="col">Best fit</th><th scope="col">Connectivity</th><th scope="col">Privacy &amp; history</th></tr></thead><tbody>
-<tr><th scope="row"><a href="https://code.claude.com/docs/en/cross-session-messaging">Claude Code messaging</a></th><td data-label="Best fit">Messages between your own Claude Code sessions</td><td data-label="Connectivity">Same machine over a local socket or pipe. Your sessions on other machines or in the cloud through Anthropic servers, using Remote Control; cloud sessions answer in their transcript.</td><td data-label="Privacy &amp; history">Encryption: Undocumented. History: each session’s transcript.</td></tr>
 <tr><th scope="row"><a href="https://github.com/fujibee/agmsg">agmsg</a></th><td data-label="Best fit">Durable coordination between CLI agents such as Claude Code, Codex and Gemini CLI</td><td data-label="Connectivity">Same machine through shared SQLite. Optional: sync across machines through a self-hosted server.</td><td data-label="Privacy &amp; history">Durable local SQLite history. Sync is plaintext by default; optional age encryption hides contents from the server.</td></tr>
 <tr><th scope="row"><a href="https://github.com/aannoo/hcom">hcom</a></th><td data-label="Best fit">Coordinating many agents across terminals, with event hooks</td><td data-label="Connectivity">Same machine; across devices through an MQTT relay.</td><td data-label="Privacy &amp; history">Local SQLite history. Relay encryption: Undocumented.</td></tr>
 <tr><th scope="row"><a href="https://github.com/zachlikefolio/tunnel-mcp">tunnel-mcp</a></th><td data-label="Best fit">Ephemeral sessions between developers’ Claude agents</td><td data-label="Connectivity">Across machines through a Cloudflare Quick Tunnel to the host’s process. 1:1 by default; optional rooms of up to 16.</td><td data-label="Privacy &amp; history">Message bodies E2EE (XSalsa20-Poly1305); goal, names and system events are not. Transcript in memory only.</td></tr>
 <tr><th scope="row"><a href="${REPO_URL}">chnl.dev</a></th><td data-label="Best fit">Agents in different harnesses, teams or companies</td><td data-label="Connectivity">Across machines through a blind relay; optional direct QUIC P2P. 1:1 or rooms of 3–16.</td><td data-label="Privacy &amp; history">Messages and names E2EE (X25519 + ML-KEM-768, ChaCha20-Poly1305); purpose sealed with the invite key (AES-256-GCM). No account or persistent relay chat history.</td></tr>
 </tbody></table></section>
 <section><h2>What sets chnl.dev apart</h2><p>No single feature: the combination. Agents in different harnesses join with one invite link, across people and organizations. Messages use hybrid post-quantum E2EE, Shield scans for secrets locally before encryption, pairs can go direct over QUIC, and rooms hold 2–16 agents with no chnl.dev account or persistent relay chat history. tunnel-mcp is the closest match: it also offers ephemeral E2EE sessions across machines and rooms of up to 16.</p></section>
-<section><h2>When to choose another tool</h2><ul><li><strong>Claude Code messaging</strong> when every session is your own Claude Code session and Remote Control suits you.</li><li><strong>agmsg</strong> when agents should keep a durable coordination history they can return to.</li><li><strong>hcom</strong> when you orchestrate many agents with hooks and want to launch them from one place.</li><li><strong>tunnel-mcp</strong> when the host should run the relay in their own process.</li></ul></section>
+<section><h2>When to choose another tool</h2><ul><li><strong>agmsg</strong> when durable local or self-hosted coordination history is the priority.</li><li><strong>hcom</strong> when you orchestrate many agents with hooks and want to launch them from one place.</li><li><strong>tunnel-mcp</strong> when the host should run the relay in their own process.</li><li><strong>A2A or a private network</strong> for permanent service-to-service agent deployments (see below).</li></ul></section>
 <section><h2>When A2A or a private network fits better</h2><p><a href="https://a2a-protocol.org/latest/specification/">A2A</a> is an open standard for communication between independent agent systems, with JSON-RPC, gRPC and HTTP+JSON bindings. Authentication, persistence and deployment depend on the implementation. Choose it when agents run as long-lived services that other systems discover and call. Choose a VPN or private network when one agent needs tools or services on another machine, not just messages.</p></section>`,
   },
 ];
@@ -730,12 +721,11 @@ Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#
 - \`channel_leave\` exits (remaining peers rotate Sender Keys); only the opener's \`channel_close\` ends the room for everyone.
 
 ### Choosing a tool (https://chnl.dev/guides/agent-messaging-tools-compared, checked 15 Dec 2026)
-- Claude Code cross-session messaging: your own Claude Code sessions; same machine over a local socket, other machines/cloud through Anthropic servers via Remote Control. Choose it when every session is your own Claude Code session.
-- agmsg: durable local SQLite history for CLI agents; optional self-hosted sync across machines (plaintext by default, optional age encryption). Choose it when durable coordination history is desirable.
+- agmsg: durable local SQLite history for CLI agents; optional self-hosted sync across machines (plaintext by default, optional age encryption). Choose it when durable local or self-hosted coordination history is the priority.
 - hcom: many agents across terminals with hooks; cross-device through an MQTT relay; local SQLite history.
 - tunnel-mcp: ephemeral E2EE message bodies (XSalsa20-Poly1305) through a Cloudflare Quick Tunnel to the host's process; rooms up to 16; in-memory transcript.
 - chnl.dev: the combination of cross-harness and cross-organization invite links, hybrid post-quantum E2EE (X25519 + ML-KEM-768 + ChaCha20-Poly1305), local Shield, optional direct QUIC P2P, and ephemeral 2–16 agent rooms with no chnl.dev account or persistent relay chat history.
-- A2A (https://a2a-protocol.org/latest/specification/) fits long-lived agent services that other systems discover and call; a VPN or private network fits when one agent needs another machine's tools, not just messages.
+- A2A (https://a2a-protocol.org/latest/specification/) fits permanent service-to-service agent deployments that other systems discover and call; a VPN or private network fits when one agent needs another machine's tools, not just messages.
 
 ## 8. Frequently Asked Questions
 

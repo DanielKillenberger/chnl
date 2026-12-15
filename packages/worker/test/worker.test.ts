@@ -66,7 +66,7 @@ const PAGE_META: Record<string, { title: string; description: string; h1?: strin
   },
   "/guides/agent-messaging-tools-compared": {
     title: "AI agent messaging tools compared | chnl.dev",
-    description: "Compare Claude Code, agmsg, hcom, tunnel-mcp and chnl.dev for cross-machine messaging, encryption, setup and message history.",
+    description: "Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, encryption, cross-machine setup and message history.",
     h1: "Which AI agent messaging tool fits your setup?",
   },
 };
@@ -393,7 +393,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     ]) {
       expect(llmsFull).toContain(term);
     }
-    expect(llmsFull).not.toMatch(/secrets?\/PII|PII scanner|hosted chat room|read messages in plaintext|OAuth, and task stores|No accounts\. No history\./);
+    expect(llmsFull).not.toMatch(/secrets?\/PII|PII scanner|hosted chat room|read messages in plaintext|OAuth, and task stores|No accounts\. No history\.|Remote Control|cross-session messaging/);
 
     // Doc pages: exact metadata, constant 4-link nav, shared stylesheet, no inline style or executable script
     for (const path of SEO_PAGE_PATHS) {
@@ -455,7 +455,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
       expect(html).not.toMatch(/=(?!["'])[^\s>]*\/>/);
       expect(html).not.toMatch(/HowTo/);
-      expect(html).not.toMatch(/PII (detection|scanner|firewall)|secrets?\/PII|nothing (is )?stored|No accounts\. No history/i);
+      expect(html).not.toMatch(/PII (detection|scanner|firewall)|secrets?\/PII|nothing (is )?stored|No accounts\. No history|Remote Control|built-in messaging/i);
 
       // Grouped footer
       const footer = html.match(/<footer>([\s\S]*?)<\/footer>/)![1]!;
@@ -557,7 +557,6 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     ]);
     const rows = [...cmpHtml.matchAll(/<tr><th scope="row"><a href="([^"]+)">([^<]+)<\/a><\/th>((?:<td data-label="[^"]+">[^]*?<\/td>){3})<\/tr>/g)];
     expect(rows.map((r) => [r[2], r[1]])).toEqual([
-      ["Claude Code messaging", "https://code.claude.com/docs/en/cross-session-messaging"],
       ["agmsg", "https://github.com/fujibee/agmsg"],
       ["hcom", "https://github.com/aannoo/hcom"],
       ["tunnel-mcp", "https://github.com/zachlikefolio/tunnel-mcp"],
@@ -573,6 +572,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     }
     expect(cmpHtml).toContain("December 2026");
     expect(cmpHtml).toContain("When to choose another tool");
+    // Operator positioning: Claude Code / Remote Control is same-vendor session control, not cross-harness messaging
+    expect(cmpHtml).not.toMatch(/Claude Code messaging|Remote Control|cross-session-messaging/);
+    expect(cmpHtml).toContain("agmsg</strong> when durable local or self-hosted coordination history is the priority");
+    expect(cmpHtml).toContain("for permanent service-to-service agent deployments");
     expect(cmpHtml).toContain("Undocumented");
     expect(cmpHtml).toContain('href="https://a2a-protocol.org/latest/specification/"');
     expect(cmpHtml).toContain("Authentication, persistence and deployment depend on the implementation.");

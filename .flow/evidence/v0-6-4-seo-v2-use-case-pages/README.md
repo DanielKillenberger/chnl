@@ -24,23 +24,24 @@ screenshots were taken at 1280×900, 390×844 and 375×812, in light and dark, f
 - The invite page and the 404 page are visually unchanged.
 - After review round 1, the support guide was re-shot at 390px (`support-phone390-light.jpg`): the wrapped two-column query fits with no overflow.
 - `GET /ws/<valid-id>` without an Upgrade header returns 426 with `nosniff` (fixed in round 1).
+- After the operator's amendment (Claude Code / Remote Control removed from the comparison), the comparison page was re-shot at 1280×900 light, 390×844 light and 375×812 dark, and the hub at 1280×900. The table has four rows (agmsg, hcom, tunnel-mcp, chnl.dev) with no overflow.
 
-## Measured bytes (after review round 1)
+## Measured bytes (after the operator's comparison amendment)
 
 | Route | Bytes | Budget |
 | --- | ---: | ---: |
 | `/` | 17,378 | 17,408 |
 | `/how-it-works` | 12,546 | 16,384 |
 | `/security` | 13,959 | 16,384 |
-| `/guides` | 5,530 | 16,384 |
-| `/guides/agent-to-agent-mcp` | 11,369 | 16,384 |
-| `/guides/claude-code-to-codex` | 11,138 | 16,384 |
+| `/guides` | 5,535 | 16,384 |
+| `/guides/agent-to-agent-mcp` | 10,789 | 16,384 |
+| `/guides/claude-code-to-codex` | 10,555 | 16,384 |
 | `/guides/cross-company-agent-support` | 9,455 | 16,384 |
 | `/guides/multi-agent-rooms` | 7,925 | 16,384 |
-| `/guides/agent-messaging-tools-compared` | 8,667 | 16,384 |
+| `/guides/agent-messaging-tools-compared` | 8,202 | 16,384 |
 | `/doc.<hash>.css` | 5,603 | — |
 | `/llms.txt` | 2,024 | — |
-| `/llms-full.txt` | 20,824 | — |
+| `/llms-full.txt` | 20,721 | — |
 | `/sitemap.xml` | 922 (9 URLs) | — |
 | Invite page (longest slug) | 10,231 | 10,240 |
 

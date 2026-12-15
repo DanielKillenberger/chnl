@@ -104,11 +104,12 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
 - **R7 (comparison page):**
   - The page is dated December 2026.
   - One semantic `<table>` with columns `Tool`, `Best fit`, `Connectivity`, `Privacy & history`.
-  - Rows for Claude Code native messaging, agmsg, hcom, tunnel-mcp and chnl.dev, each tool name linking to its primary source.
+  - Rows only for cross-agent / cross-harness messaging tools: agmsg, hcom, tunnel-mcp and chnl.dev, each tool name linking to its primary source. No Claude Code / Remote Control row (operator amendment, 15 Dec 2026; see Decision Context).
+  - Meta description (132 chars): `Compare agmsg, hcom, tunnel-mcp and chnl.dev for cross-harness agent messaging, encryption, cross-machine setup and message history.`
   - Optional configurations are marked, and "Undocumented" is used where sources are silent.
   - The page separates transport encryption from E2EE, and local history from relay history.
   - It makes no claim that Claude Code is one-way, that agmsg or hcom are same-machine only, or that A2A universally requires OAuth or task storage.
-  - It has a "When to choose another tool" section and a short A2A / private-network section.
+  - It has a "When to choose another tool" section covering real agent-messaging trade-offs (agmsg when durable local or self-hosted coordination history is the priority; A2A or a private network for permanent service-to-service agent deployments), and a short A2A / private-network section.
   - chnl.dev gets the same visual weight as the other rows.
   - At `<= 680px`, each row reflows into a full-width stacked card with visible field labels, and there is no horizontal scroll.
 - **R8 (claims, I8):**
@@ -184,6 +185,10 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   `BASE_CSS` is left alone because the invite and 404 pages share it, and their hash CSPs must stay byte-identical.
 - **`server.json` includes positional `mcp`**, because `packages/cli/src/cli.ts` prints help and exits when no command is given. Without it, registry-driven launches would not start the MCP server.
 - **Competitor facts were checked against primary sources on 15 Dec 2026** (the Claude Code docs, the agmsg README and remote-setup doc, the hcom README, the tunnel-mcp README and the A2A spec). They override the stale claims in the audit, which said Claude Code is one-way cross-machine and agmsg/hcom are same-machine only.
+- **Operator amendment, 15 Dec 2026 (after PR #25 opened): Claude Code / Remote Control is out of the comparison.** It overrides blueprint §2A/2B. Claude Code cross-session messaging and Remote Control are human-to-agent, same-vendor session control, not cross-harness agent communication. So:
+  - the comparison table, its "When to choose another tool" list, its meta description, the `/guides` hub card, the README use-case line and `/llms-full.txt` name only agmsg, hcom, tunnel-mcp and chnl.dev (plus the A2A / private-network prose);
+  - the two "Claude Code built-in messaging" FAQs on `/guides/agent-to-agent-mcp` and `/guides/claude-code-to-codex` are removed for the same positioning;
+  - worker tests assert that no doc page or `/llms-full.txt` mentions Remote Control or built-in/cross-session messaging.
 - **Brand names:**
 
   | Use | Name |
