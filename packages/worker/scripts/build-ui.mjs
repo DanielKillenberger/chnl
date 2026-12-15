@@ -46,7 +46,7 @@ samp{border:1px solid var(--line)}
 time{color:var(--blue)}
 section button{height:36px;width:auto;font:600 14px system-ui;box-shadow:none;padding:0 10px}
 #stop{color:#b32c44;background:#fff4f6;border-color:#edc8cf}
-#demo #stop:hover{background:#b32c44;color:white}
+#demo:not(.closed) #stop:hover{background:#b32c44;color:white}
 .chat{max-width:828px;margin:auto;padding:22px 24px 12px;text-align:left}
 aside,.hint{color:var(--sub);font-size:14px}
 .hint{margin-top:16px}
@@ -63,7 +63,8 @@ article:last-child svg{filter:hue-rotate(48deg)}
 pre{background:#08182b;color:#edf8ff;border-radius:12px;padding:8px 14px 14px;margin:10px 0 0;font:14px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 pre span{color:#abc5df;justify-content:space-between;margin-bottom:6px}
 pre code{color:inherit;font:inherit;white-space:inherit}
-#clip{font-size:13px;height:34px;background:#0e243e;border-color:#30567d}
+#clip{font-size:13px;height:34px}
+#clip:not(.ok){background:#0e243e;border-color:#30567d}
 #clip:hover{border-color:#62bfff}
 .closed .chat,.closed .badges{visibility:hidden}
 .ended{display:none}

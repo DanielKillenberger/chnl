@@ -1,6 +1,6 @@
 # Live viewer preview checks
 
-On 15 December 2026 local Wrangler served 15,991 HTML bytes on / (5,986 with Node gzipSync). The Worker tests verify the hashes of the actual inline script and style against CSP and keep the separate invite, agent and guide budgets. Typecheck, build and all 78 workspace tests passed.
+On 15 December 2026 local Wrangler served 16,020 HTML bytes on / (5,990 with Node gzipSync). The Worker tests verify the hashes of the actual inline script and style against CSP and keep the separate invite, agent and guide budgets. Typecheck, build and all 78 workspace tests passed.
 
 - [Desktop](desktop.png) at 1280×900 and [phone](mobile.png) at 390×844 show the full scrollable page. The [showcase crop](showcase.png) shows the same desktop viewer at native resolution.
 - The first desktop draft clipped the channel ID. The final window fits one header row on desktop. The 390 and 375 px phone layouts stack the badges below the ID. Inspected light and dark phone layouts and checked for horizontal overflow from 320 to 1280 px.
