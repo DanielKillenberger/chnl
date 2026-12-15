@@ -23,6 +23,7 @@ export { formatWatchLine, runCli } from "./cli.js";
 export { copyToClipboard } from "./clipboard.js";
 export {
   DEFAULT_CHANNEL_MODE,
+  DEFAULT_GUARD_MODE,
   DEFAULT_RELAY_URL,
   formatShareText,
   formatTtlRemaining,
@@ -31,10 +32,41 @@ export {
   PACKAGE_VERSION,
   parseDurationMinutes,
   resolveChannelMode,
+  resolveGuardMode,
   resolveRelayUrl,
   type ChannelMode,
   type TransportKind,
 } from "./config.js";
+export {
+  computeGithubTokenChecksum,
+  isPlaceholderSecret,
+  maskSecret,
+  MAX_DLP_SCAN_CHARS,
+  redactSecrets,
+  scanSecrets,
+  shannonEntropy,
+  verifyGithubTokenChecksum,
+  type DlpCategory,
+  type DlpFinding,
+  type DlpScanResult,
+} from "./dlp.js";
+export {
+  defaultGuardEvaluator,
+  DefaultLocalGuardEvaluator,
+  type GuardAction,
+  type GuardDecision,
+  type GuardDirection,
+  type GuardEvaluationInput,
+  type GuardEvaluator,
+  type GuardMode,
+} from "./guard.js";
+export {
+  INBOUND_PROVENANCE_NOTE,
+  INBOUND_PROVENANCE_SOURCE,
+  sanitizeInboundText,
+  type HygieneCategory,
+  type InboundHygieneResult,
+} from "./hygiene.js";
 export {
   getP2pBinaryOverrideForTests,
   PLATFORM_P2P_PACKAGES,
@@ -89,13 +121,22 @@ export {
   type WatchSnapshotChannel,
 } from "./watch-bus.js";
 export {
+  DEFAULT_APPROVAL_TIMEOUT_MS,
   DEFAULT_CLOSED_TOKEN_RETENTION_MS,
   DEFAULT_MAX_WATCH_HTTP_CLIENTS,
   DEFAULT_MAX_WATCH_REPLAY_BYTES,
   DEFAULT_MAX_WATCH_REPLAY_MESSAGES,
   DEFAULT_WATCH_HEARTBEAT_MS,
+  MAX_PENDING_APPROVALS_PER_CHANNEL,
   WatchHttpServer,
+  type EnqueueApprovalParams,
+  type EnqueuedApproval,
   type RegisterWatchChannelParams,
+  type WatchApprovalAction,
+  type WatchApprovalDirection,
+  type WatchApprovalFinding,
+  type WatchApprovalPublicItem,
+  type WatchApprovalResolution,
   type WatchHttpServerOptions,
   type WatchReplayMessage,
   type WatchSasInfo,

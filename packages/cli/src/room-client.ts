@@ -197,6 +197,7 @@ export class GroupRoomPeer extends EventEmitter {
   private readonly preJoinQueue: ReceivedMessage[] = [];
   private readonly unread: BufferedInboundMessage[] = [];
   private unreadBytes = 0;
+  private externalUnreadStats: (() => { count: number; bytes: number }) | null = null;
   private readonly pendingRosterEvents: RoomRosterEvent[] = [];
   private readonly recvWaiters = new Set<() => void>();
   private readonly pendingAcks = new Map<string, (delivered: boolean) => void>();
@@ -362,6 +363,10 @@ export class GroupRoomPeer extends EventEmitter {
     return this.unread.map((e) => e.message);
   }
 
+  setExternalUnreadStats(fn: (() => { count: number; bytes: number }) | null): void {
+    this.externalUnreadStats = fn;
+  }
+
   clearUnread(): void {
     this.unread.length = 0;
     this.unreadBytes = 0;
@@ -503,6 +508,7 @@ export class GroupRoomPeer extends EventEmitter {
         ? { ackTimeoutMs: ackTimeoutOrOptions }
         : (ackTimeoutOrOptions ?? {});
     const ackTimeoutMs = opts.ackTimeoutMs ?? 5_000;
+    const redacted = opts.redacted === true;
 
     if (this.state === "closed") {
       throw new Error(this.closedReason ? `Channel closed: ${this.closedReason}` : "Channel is closed");
@@ -569,6 +575,7 @@ export class GroupRoomPeer extends EventEmitter {
         sent_at: sentAt,
         from: this.getSelfInfo(),
         to: targetInfo,
+        ...(redacted ? { redacted: true } : {}),
       } satisfies ReceivedMessage);
 
       const delivered = await ackPromise;
@@ -599,7 +606,7 @@ export class GroupRoomPeer extends EventEmitter {
     const broadcastRecipients = this.getBroadcastRecipients();
     if (broadcastRecipients.length === 0) {
       if (this.isOwner && this.state === "waiting") {
-        const queued = this.enqueuePreJoinMessage(text);
+        const queued = this.enqueuePreJoinMessage(text, redacted);
         return {
           message_id: queued.id,
           delivered: false,
@@ -651,6 +658,7 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: sentAt,
       from: this.getSelfInfo(),
+      ...(redacted ? { redacted: true } : {}),
     } satisfies ReceivedMessage);
 
     return {
@@ -864,7 +872,7 @@ export class GroupRoomPeer extends EventEmitter {
     this.finalizeClose(reason ?? "closed_by_local", true, true);
   }
 
-  private enqueuePreJoinMessage(text: string): ReceivedMessage {
+  private enqueuePreJoinMessage(text: string, redacted = false): ReceivedMessage {
     if (this.preJoinQueue.length >= MAX_PRE_JOIN_QUEUE) {
       throw new Error(
         `Pre-join outbound queue is full (max ${MAX_PRE_JOIN_QUEUE} messages). Wait for a peer to join before sending more.`,
@@ -875,6 +883,7 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: new Date().toISOString(),
       from: this.getSelfInfo(),
+      ...(redacted ? { redacted: true } : {}),
     };
     // Preflight encoded JSON + AEAD overhead BEFORE accepting into the pre-join queue!
     this.assertEnvelopeFitsGroupFrame(
@@ -1405,9 +1414,10 @@ export class GroupRoomPeer extends EventEmitter {
         return;
       }
       const msgBytes = utf8Encode(envelope.text).length;
+      const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
-        this.unread.length + 1 > MAX_UNREAD_MESSAGES ||
-        this.unreadBytes + msgBytes > MAX_UNREAD_BYTES
+        this.unread.length + ext.count + 1 > MAX_UNREAD_MESSAGES ||
+        this.unreadBytes + ext.bytes + msgBytes > MAX_UNREAD_BYTES
       ) {
         this.finalizeClose("inbound_queue_overflow", true);
         return;
@@ -1555,9 +1565,10 @@ export class GroupRoomPeer extends EventEmitter {
     try {
       const env = entry.remoteSenderKey.decryptBroadcast(payload, fromPeerNum);
       const msgBytes = utf8Encode(env.text).length;
+      const ext = this.externalUnreadStats?.() ?? { count: 0, bytes: 0 };
       if (
-        this.unread.length + 1 > MAX_UNREAD_MESSAGES ||
-        this.unreadBytes + msgBytes > MAX_UNREAD_BYTES
+        this.unread.length + ext.count + 1 > MAX_UNREAD_MESSAGES ||
+        this.unreadBytes + ext.bytes + msgBytes > MAX_UNREAD_BYTES
       ) {
         this.finalizeClose("inbound_queue_overflow", true);
         return;

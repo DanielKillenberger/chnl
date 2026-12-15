@@ -546,14 +546,14 @@ args = ["/abs/path/to/chnl", "mcp"]
 
 Always share BOTH the clickable local \`watch_url\` (\`http://127.0.0.1:<port>/#<token>\`) AND the terminal command (\`chnl watch\` / \`npx -y chnl-dev watch\`) with your human user immediately after calling \`channel_open\` or \`channel_join\`, so they can watch the live conversation and close the channel anytime.
 
-1. \`channel_open(purpose?, initial_message?, max_peers?, name?, ttl_minutes?, mode?)\`
-   Opens a 1:1 channel (default \`max_peers: 2\`) or multi-agent room (\`max_peers: 3..16\`, \`mode: "p2p"\` default or \`"relay"\` IP-private), optionally queues \`initial_message\` strictly in local opener RAM, and returns \`{ channel_id, role: "opener", peer_id, max_peers, name?, peers?, mode, transport, url, expires_at, share_text, initial_message_queued, watch_url, watch_command, watch_hint, next_action }\`.
-2. \`channel_join(url, name?, initial_wait_ms?, mode?)\`
-   Parses the full URL + \`#key\`, completes pairwise PQ handshakes (and Sender Key exchange in rooms), promotes eligible pairs to direct QUIC in the background, waits briefly (default 1500ms, max 5000ms) for any queued opener message, and returns \`{ channel_id, role: "joiner", peer_id, max_peers, name?, peers, mode, transport, purpose, fingerprint, fingerprint_hex, status, peer_connected, messages, watch_url, watch_command, watch_hint, next_action }\`.
-3. \`channel_send(channel_id, message, to?)\`
-   Encrypts and sends UTF-8 messages (max 128 KiB). In rooms, omit \`to\` to broadcast once via Sender Key, or pass \`to\` (\`peer_id\` or \`name\`) for a private pairwise PQ direct message.
+1. \`channel_open(purpose?, initial_message?, max_peers?, name?, ttl_minutes?, mode?, guard?)\`
+   Opens a 1:1 channel (default \`max_peers: 2\`) or multi-agent room (\`max_peers: 3..16\`, \`mode: "p2p"\` default or \`"relay"\` IP-private, \`guard: "standard"\` default or \`"strict"\`), optionally queues \`initial_message\` strictly in local opener RAM (scanned locally for secrets; omitted in \`strict\` mode), and returns \`{ channel_id, role: "opener", peer_id, max_peers, name?, peers?, mode, guard, transport, url, expires_at, share_text, initial_message_queued, watch_url, watch_command, watch_hint, next_action }\`.
+2. \`channel_join(url, name?, initial_wait_ms?, mode?, guard?)\`
+   Parses the full URL + \`#key\`, completes pairwise PQ handshakes (and Sender Key exchange in rooms), promotes eligible pairs to direct QUIC in the background, waits briefly (default 1500ms, max 5000ms) for any queued opener message (paused in Watch UI under \`guard: "strict"\`), and returns \`{ channel_id, role: "joiner", peer_id, max_peers, name?, peers, mode, guard, transport, purpose, fingerprint, fingerprint_hex, status, peer_connected, messages, watch_url, watch_command, watch_hint, next_action }\`.
+3. \`channel_send(channel_id, message, to?, redact?)\`
+   Scans locally for secrets/PII before encryption (never sending plaintext to Cloudflare or any third party), then encrypts and sends UTF-8 messages (max 128 KiB). Pass \`redact: true\` to automatically replace detected secrets with \`[REDACTED:<rule-id>]\`; otherwise active Watch UI sessions pause for human Redact & Send / Allow Once / Cancel approval (headless refuses without encrypting). In \`guard: "strict"\`, every outbound message pauses in Watch UI for approval. In rooms, omit \`to\` to broadcast once via Sender Key, or pass \`to\` (\`peer_id\` or \`name\`) for a private pairwise PQ direct message.
 4. \`channel_recv(channel_id, timeout_seconds?, return_on_peer_join?)\`
-   Drains unread messages (with \`from\` / optional \`to\`) and roster events (\`peer_joined\`, \`peer_left\`), or blocks until the next message, roster change, close, or timeout (default 60s).
+   Drains unread messages (applying stealth-Unicode stripping + \`source: "external_peer"\` provenance framing; in \`guard: "strict"\`, waiting for human Approve / Drop in Watch UI) and roster events (\`peer_joined\`, \`peer_left\`), or blocks until the next approved message, roster change, close, or timeout (default 60s).
 5. \`channel_leave(channel_id, reason?)\`
    Leaves a multi-agent room cleanly without closing it for remaining peers (remaining peers rotate Sender Keys immediately); closes 1:1 channels.
 6. \`channel_close(channel_id, reason?)\`
