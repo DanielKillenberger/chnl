@@ -282,6 +282,39 @@ export function resolveMcpInvocation(
   return buildIsolatedLauncherInvocation(home);
 }
 
+/**
+ * Returns the safest terminal watch command for the current installation:
+ * `"chnl watch"` only when running from a real global `chnl-dev` install whose `chnl`
+ * binary on `PATH` points to this installation (never shadowed by a local `node_modules/.bin`),
+ * otherwise `"npx -y chnl-dev watch"`.
+ */
+export function resolveWatchCommand(runtime?: {
+  moduleDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): "chnl watch" | "npx -y chnl-dev watch" {
+  const env = runtime?.env ?? process.env;
+  const rawDir = runtime?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const normalizedDir = rawDir.replace(/\\/g, "/");
+
+  if (
+    env.npm_command === "exec" ||
+    env.npm_lifecycle_event === "npx" ||
+    EPHEMERAL_EXEC_PATH_RE.test(normalizedDir)
+  ) {
+    return "npx -y chnl-dev watch";
+  }
+
+  const candidateBin = resolve(rawDir, "bin.js");
+  if (GLOBAL_PKG_PATH_RE.test(normalizedDir)) {
+    const globalBin = findGlobalBinOnPath(candidateBin, normalizedDir, env);
+    if (globalBin) {
+      return "chnl watch";
+    }
+  }
+
+  return "npx -y chnl-dev watch";
+}
+
 function buildJsonMcpEntry(
   invocation: { command: string; args: string[] },
   relayUrl?: string,

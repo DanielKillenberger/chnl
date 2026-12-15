@@ -1,7 +1,11 @@
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname, resolve } from "node:path";
-import { getWatchSocketDir } from "./config.js";
+import {
+  type ChannelMode,
+  getWatchSocketDir,
+  type TransportKind,
+} from "./config.js";
 
 export const MAX_WATCH_CONTROL_LINE_BYTES = 4096;
 // 1 MiB accommodates one worst-case 128 KiB JSON-escaped message (~787 KiB) on a healthy
@@ -13,6 +17,8 @@ export type WatchEvent =
       type: "channel_open";
       channel_id: string;
       public_url: string;
+      mode?: ChannelMode;
+      transport?: TransportKind;
       purpose?: string;
       expires_at: string;
       at: string;
@@ -20,9 +26,19 @@ export type WatchEvent =
   | {
       type: "channel_connected";
       channel_id: string;
+      mode?: ChannelMode;
+      transport?: TransportKind;
       fingerprint?: string;
       purpose?: string;
       expires_at: string;
+      at: string;
+    }
+  | {
+      type: "transport_changed";
+      channel_id: string;
+      mode: ChannelMode;
+      transport: TransportKind;
+      latency_ms?: number;
       at: string;
     }
   | {
@@ -42,6 +58,8 @@ export type WatchEvent =
 export interface WatchSnapshotChannel {
   channel_id: string;
   status: string;
+  mode?: ChannelMode;
+  transport?: TransportKind;
   fingerprint?: string;
   purpose?: string;
   expires_at: string;

@@ -34,11 +34,18 @@ export {
   MAX_DATA_FRAME_BYTES,
   MAX_ENVELOPE_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_P2P_ADDRS,
   MAX_SEQ,
+  P2P_ALPN_PREFIX,
+  P2P_CAP_ACK_ID,
   type AckEnvelope,
   type ChannelEnvelope,
   type CloseEnvelope,
   type MsgEnvelope,
+  type P2pCutoverAckEnvelope,
+  type P2pCutoverEnvelope,
+  type P2pOfferEnvelope,
+  type P2pReadyEnvelope,
   type PeerRole,
 } from "./session.js";
 export {

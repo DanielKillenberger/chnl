@@ -9,7 +9,9 @@ import {
   getWatchSocketDir,
   PACKAGE_VERSION,
   parseDurationMinutes,
+  resolveChannelMode,
   resolveRelayUrl,
+  type TransportKind,
 } from "./config.js";
 import { runInstall } from "./install.js";
 import { runMcpServer } from "./mcp-server.js";
@@ -27,13 +29,13 @@ const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quant
 (CLI alias: agentchannel)
 
 Usage:
-  chnl mcp [--relay <url>]
+  chnl mcp [--relay <url>] [--mode p2p|relay]
       Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_close)
 
-  chnl open [--purpose "<topic>"] [--send "<msg>"] [--ttl 30m] [--relay <url>] [--no-copy]
+  chnl open [--purpose "<topic>"] [--send "<msg>"] [--ttl 30m] [--mode p2p|relay] [--relay <url>] [--no-copy]
       Open a channel interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
 
-  chnl join <url> [--send "<msg>"] [--recv] [--timeout 60]
+  chnl join <url> [--mode p2p|relay] [--send "<msg>"] [--recv] [--timeout 60]
       Join an invite link interactively, or send/receive once from a script or agent without MCP
 
   chnl watch [--socket <path>]
@@ -41,6 +43,9 @@ Usage:
 
   chnl install [--print] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
       Register agentchannel in installed agent harnesses (or --print config snippets)
+
+Environment:
+  CHNL_MODE=p2p|relay    Default transport mode (default: p2p; relay never spawns P2P helper)
 `;
 
 const VALUE_FLAGS = new Set([
@@ -51,6 +56,7 @@ const VALUE_FLAGS = new Set([
   "timeout",
   "socket",
   "target",
+  "mode",
 ]);
 
 const KNOWN_FLAGS = new Set([
@@ -126,7 +132,7 @@ function parseFlags(args: string[]): { flags: Record<string, string | boolean>; 
 function statusLine(peer: ChannelPeer): string {
   const fp = peer.fingerprint ?? "handshaking…";
   const ttl = formatTtlRemaining(peer.expiresAt);
-  return `PQ E2EE • ${fp} • TTL ${ttl}`;
+  return `PQ E2EE • ${peer.transport} (${peer.mode}) • ${fp} • TTL ${ttl}`;
 }
 
 async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
@@ -157,6 +163,13 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
     if (process.stdin.isTTY) {
       process.stderr.write("Type a message and press Enter (Ctrl-C to close):\n");
     }
+  });
+
+  peer.on("transport", ({ transport, latency_ms }: { transport: TransportKind; latency_ms?: number }) => {
+    const latency = latency_ms !== undefined ? ` in ${latency_ms}ms` : "";
+    process.stderr.write(
+      `\n⚡ Transport upgraded to direct QUIC (${sanitizeTerminalText(transport)})${latency} — Cloudflare WS closed\n`,
+    );
   });
 
   // Consume each message once from unread so interactive CLI never accumulates memory.
@@ -215,6 +228,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
 
 async function handleOpen(flags: Record<string, string | boolean>): Promise<void> {
   const relayUrl = resolveRelayUrl(typeof flags.relay === "string" ? flags.relay : undefined);
+  const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
   const purpose = typeof flags.purpose === "string" ? flags.purpose : undefined;
   const initialMessage = typeof flags.send === "string" ? flags.send : undefined;
   const ttlMinutes = typeof flags.ttl === "string" ? parseDurationMinutes(flags.ttl) : 30;
@@ -222,6 +236,7 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
 
   const peer = await ChannelPeer.open({
     relayUrl,
+    mode,
     ...(purpose ? { purpose } : {}),
     ...(initialMessage !== undefined ? { initialMessage } : {}),
     ttlMinutes,
@@ -231,7 +246,7 @@ async function handleOpen(flags: Record<string, string | boolean>): Promise<void
   peer.releaseInviteUrl();
   const copied = noCopy ? false : await copyToClipboard(inviteUrl);
 
-  process.stderr.write(`\nagentchannel open • ${peer.channelId}\n`);
+  process.stderr.write(`\nagentchannel open • ${peer.channelId} • mode ${peer.mode}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
   }
@@ -256,6 +271,7 @@ async function handleJoin(
     throw new Error("Missing invite URL. Usage: chnl join <url>");
   }
 
+  const mode = resolveChannelMode(typeof flags.mode === "string" ? flags.mode : undefined);
   const sendMsg = typeof flags.send === "string" ? flags.send : undefined;
   const recvOnce = flags.recv === true;
   const timeoutSec =
@@ -270,7 +286,7 @@ async function handleJoin(
     );
   }
 
-  const peer = await ChannelPeer.join({ url });
+  const peer = await ChannelPeer.join({ url, mode });
   process.stderr.write(`✓ Connected — ${statusLine(peer)}\n`);
   if (peer.purpose) {
     process.stderr.write(`Purpose: ${sanitizeTerminalText(peer.purpose)}\n`);
@@ -360,17 +376,40 @@ export function formatWatchLine(line: string): string | null {
     if (msg.type === "snapshot") {
       const lines = msg.channels.map((ch) => {
         const fp = sanitizeTerminalText(ch.fingerprint ?? ch.status);
-        return `[active] ${sanitizeTerminalText(ch.channel_id)} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}`;
+        const tr = ch.transport
+          ? ch.mode
+            ? ` • ${sanitizeTerminalText(ch.transport)} (${sanitizeTerminalText(ch.mode)})`
+            : ` • ${sanitizeTerminalText(ch.transport)}`
+          : ch.mode
+            ? ` • ${sanitizeTerminalText(ch.mode)}`
+            : "";
+        return `[active] ${sanitizeTerminalText(ch.channel_id)} • PQ E2EE${tr} • ${fp} • TTL ${formatTtlRemaining(ch.expires_at)}`;
       });
       return lines.length > 0 ? `${lines.join("\n")}\n` : null;
     }
     if (msg.type === "channel_open") {
       const purpose = msg.purpose ? ` (${sanitizeTerminalText(msg.purpose)})` : "";
-      return `[open] ${sanitizeTerminalText(msg.channel_id)} ${sanitizeTerminalText(msg.public_url)}${purpose}\n`;
+      const modeTag = msg.mode ? ` [${sanitizeTerminalText(msg.mode)}]` : "";
+      return `[open] ${sanitizeTerminalText(msg.channel_id)} ${sanitizeTerminalText(msg.public_url)}${modeTag}${purpose}\n`;
     }
     if (msg.type === "channel_connected") {
       const fp = sanitizeTerminalText(msg.fingerprint ?? "ready");
-      return `[connected] ${sanitizeTerminalText(msg.channel_id)} • PQ E2EE • ${fp} • TTL ${formatTtlRemaining(msg.expires_at)}\n`;
+      const tr = msg.transport
+        ? msg.mode
+          ? ` • ${sanitizeTerminalText(msg.transport)} (${sanitizeTerminalText(msg.mode)})`
+          : ` • ${sanitizeTerminalText(msg.transport)}`
+        : msg.mode
+          ? ` • ${sanitizeTerminalText(msg.mode)}`
+          : "";
+      return `[connected] ${sanitizeTerminalText(msg.channel_id)} • PQ E2EE${tr} • ${fp} • TTL ${formatTtlRemaining(msg.expires_at)}\n`;
+    }
+    if (msg.type === "transport_changed") {
+      const latency =
+        typeof msg.latency_ms === "number" && Number.isFinite(msg.latency_ms) && msg.latency_ms >= 0
+          ? ` (${Math.round(msg.latency_ms)}ms)`
+          : "";
+      const modeTag = msg.mode ? ` (${sanitizeTerminalText(msg.mode)})` : "";
+      return `[transport] ${sanitizeTerminalText(msg.channel_id)} • ${sanitizeTerminalText(msg.transport)}${modeTag}${latency}\n`;
     }
     if (msg.type === "message_in") {
       return `[${sanitizeTerminalText(msg.channel_id)}] peer> ${sanitizeTerminalText(msg.text)}\n`;
@@ -494,7 +533,12 @@ export async function runCli(argv: string[]): Promise<number> {
     switch (command) {
       case "mcp": {
         const relayUrl = typeof flags.relay === "string" ? flags.relay : undefined;
-        await runMcpServer({ ...(relayUrl ? { relayUrl } : {}) });
+        const defaultMode =
+          typeof flags.mode === "string" ? resolveChannelMode(flags.mode) : undefined;
+        await runMcpServer({
+          ...(relayUrl ? { relayUrl } : {}),
+          ...(defaultMode ? { defaultMode } : {}),
+        });
         return 0;
       }
       case "open": {

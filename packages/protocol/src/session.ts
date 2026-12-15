@@ -1,6 +1,7 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import {
   concatBytes,
+  toBase64Url,
   u64BeDecode,
   u64BeEncode,
   utf8Decode,
@@ -21,6 +22,13 @@ export const MAX_DATA_FRAME_BYTES = 1 + 8 + MAX_ENVELOPE_BYTES + 16;
 const HEADER_BYTES = 1 + 8; // frame_type + u64_be(seq)
 const AEAD_TAG_BYTES = 16;
 export const MAX_SEQ = 0xffff_ffff_ffff_ffffn; // exact u64 max to prevent wraparound
+export const P2P_CAP_ACK_ID = "__chnl_v3_p2p__";
+export const P2P_ALPN_PREFIX = "chnl-p2p-v1/";
+export const MAX_P2P_ADDRS = 16;
+
+const P2P_ENDPOINT_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const P2P_SOCKET_ADDR_RE = /^(?:(\d{1,3}(?:\.\d{1,3}){3})|\[([0-9a-fA-F:]+)\]):(\d{1,5})$/;
+const U64_DECIMAL_RE = /^(?:0|[1-9]\d{0,19})$/;
 
 export type PeerRole = "initiator" | "responder";
 
@@ -41,7 +49,63 @@ export interface CloseEnvelope {
   readonly reason?: string;
 }
 
-export type ChannelEnvelope = MsgEnvelope | AckEnvelope | CloseEnvelope;
+export interface P2pOfferEnvelope {
+  readonly type: "p2p_offer";
+  readonly endpoint_id: string;
+  readonly addrs: readonly string[];
+}
+
+export interface P2pReadyEnvelope {
+  readonly type: "p2p_ready";
+}
+
+export interface P2pCutoverEnvelope {
+  readonly type: "p2p_cutover";
+  readonly last_ws_seq: string;
+}
+
+export interface P2pCutoverAckEnvelope {
+  readonly type: "p2p_cutover_ack";
+}
+
+export type ChannelEnvelope =
+  | MsgEnvelope
+  | AckEnvelope
+  | CloseEnvelope
+  | P2pOfferEnvelope
+  | P2pReadyEnvelope
+  | P2pCutoverEnvelope
+  | P2pCutoverAckEnvelope;
+
+function isValidSocketAddrString(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 128) {
+    return false;
+  }
+  const match = P2P_SOCKET_ADDR_RE.exec(value);
+  if (!match) {
+    return false;
+  }
+  const port = Number(match[3]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return false;
+  }
+  if (match[1] !== undefined) {
+    const octets = match[1].split(".");
+    if (octets.length !== 4) {
+      return false;
+    }
+    for (const part of octets) {
+      if (part.length > 1 && part.startsWith("0")) {
+        return false;
+      }
+      const n = Number(part);
+      if (!Number.isInteger(n) || n < 0 || n > 255) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 function makeNonce(seqBytes: Uint8Array): Uint8Array {
   const nonce = new Uint8Array(12);
@@ -105,6 +169,44 @@ function validateEnvelope(raw: unknown): ChannelEnvelope {
       ? { type: "close" }
       : { type: "close", reason: obj.reason };
   }
+  if (obj.type === "p2p_offer") {
+    if (
+      typeof obj.endpoint_id !== "string" ||
+      !P2P_ENDPOINT_ID_RE.test(obj.endpoint_id) ||
+      !Array.isArray(obj.addrs) ||
+      obj.addrs.length === 0 ||
+      obj.addrs.length > MAX_P2P_ADDRS
+    ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid p2p_offer envelope fields");
+    }
+    const cleanAddrs: string[] = [];
+    for (const addr of obj.addrs) {
+      if (!isValidSocketAddrString(addr)) {
+        throw new ProtocolError("INVALID_ENVELOPE", "Invalid socket address in p2p_offer");
+      }
+      cleanAddrs.push(addr);
+    }
+    return {
+      type: "p2p_offer",
+      endpoint_id: obj.endpoint_id,
+      addrs: cleanAddrs,
+    };
+  }
+  if (obj.type === "p2p_ready") {
+    return { type: "p2p_ready" };
+  }
+  if (obj.type === "p2p_cutover") {
+    if (typeof obj.last_ws_seq !== "string" || !U64_DECIMAL_RE.test(obj.last_ws_seq)) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid p2p_cutover last_ws_seq");
+    }
+    if (BigInt(obj.last_ws_seq) > MAX_SEQ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "p2p_cutover last_ws_seq exceeds u64 max");
+    }
+    return { type: "p2p_cutover", last_ws_seq: obj.last_ws_seq };
+  }
+  if (obj.type === "p2p_cutover_ack") {
+    return { type: "p2p_cutover_ack" };
+  }
   throw new ProtocolError("INVALID_ENVELOPE", `Unknown envelope type: ${String(obj.type)}`);
 }
 
@@ -116,6 +218,7 @@ export class ChannelSession {
   private readonly channelIdBytes: Uint8Array;
   private readonly sendKey: Uint8Array;
   private readonly recvKey: Uint8Array;
+  private readonly p2pKey: Uint8Array | null;
   private readonly sendDirByte: number;
   private readonly recvDirByte: number;
   private sendSeq = 0n;
@@ -127,21 +230,36 @@ export class ChannelSession {
     role: PeerRole;
     sendKey: Uint8Array;
     recvKey: Uint8Array;
+    p2pKey?: Uint8Array;
     sas: SasFingerprint;
   }) {
     if (params.sendKey.length !== 32 || params.recvKey.length !== 32) {
       throw new ProtocolError("INVALID_PSK", "Session keys must be 32 bytes");
+    }
+    if (params.p2pKey !== undefined && params.p2pKey.length !== 32) {
+      throw new ProtocolError("INVALID_PSK", "P2P key must be 32 bytes");
     }
     this.channelId = params.channelId;
     this.channelIdBytes = utf8Encode(params.channelId);
     this.role = params.role;
     this.sendKey = params.sendKey;
     this.recvKey = params.recvKey;
+    this.p2pKey = params.p2pKey ?? null;
     this.sas = params.sas;
     this.sendDirByte =
       params.role === "initiator" ? DIR_INITIATOR_TO_RESPONDER : DIR_RESPONDER_TO_INITIATOR;
     this.recvDirByte =
       params.role === "initiator" ? DIR_RESPONDER_TO_INITIATOR : DIR_INITIATOR_TO_RESPONDER;
+  }
+
+  getP2pAlpn(): string {
+    if (this.closed) {
+      throw new ProtocolError("SESSION_CLOSED", "Cannot derive P2P ALPN on a closed session");
+    }
+    if (!this.p2pKey) {
+      throw new ProtocolError("HANDSHAKE_STATE", "Session has no derived P2P binding key");
+    }
+    return `${P2P_ALPN_PREFIX}${toBase64Url(this.p2pKey)}`;
   }
 
   isClosed(): boolean {
@@ -239,7 +357,7 @@ export class ChannelSession {
       return;
     }
     this.closed = true;
-    zeroBytes(this.sendKey, this.recvKey);
+    zeroBytes(this.sendKey, this.recvKey, this.p2pKey);
   }
 
   destroy(): void {

@@ -1,0 +1,25 @@
+{
+  "name": "chnl-dev-linux-arm64",
+  "version": "0.4.0",
+  "description": "Prebuilt direct P2P QUIC helper binary (chnl-p2p) for chnl-dev on linux-arm64",
+  "license": "MIT",
+  "homepage": "https://chnl.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DanielKillenberger/chnl.git",
+    "directory": "packages/p2p-bin/chnl-dev-linux-arm64"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin",
+    "LICENSE"
+  ]
+}

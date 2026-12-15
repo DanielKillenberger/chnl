@@ -37,12 +37,14 @@ const INFO_R2I = utf8Encode("ac-v1-r2i");
 const INFO_CONFIRM_R = utf8Encode("ac-v1-confirm-r");
 const INFO_CONFIRM_I = utf8Encode("ac-v1-confirm-i");
 const INFO_SAS = utf8Encode("ac-v1-sas");
+const INFO_P2P_ALPN = utf8Encode("ac-v1-p2p-alpn");
 
 interface DerivedHandshakeKeys {
   kI2r: Uint8Array;
   kR2i: Uint8Array;
   kConfirmR: Uint8Array;
   kConfirmI: Uint8Array;
+  p2pKey: Uint8Array;
   sas: SasFingerprint;
 }
 
@@ -95,10 +97,11 @@ function deriveHandshakeKeys(
     const kR2i = hkdf(sha256, ikm, transcriptHash, INFO_R2I, 32);
     const kConfirmR = hkdf(sha256, ikm, transcriptHash, INFO_CONFIRM_R, 32);
     const kConfirmI = hkdf(sha256, ikm, transcriptHash, INFO_CONFIRM_I, 32);
+    const p2pKey = hkdf(sha256, ikm, transcriptHash, INFO_P2P_ALPN, 32);
     const sasBytes = hkdf(sha256, ikm, transcriptHash, INFO_SAS, 8);
     const sas = formatSas(sasBytes);
     zeroBytes(sasBytes);
-    return { kI2r, kR2i, kConfirmR, kConfirmI, sas };
+    return { kI2r, kR2i, kConfirmR, kConfirmI, p2pKey, sas };
   } finally {
     zeroBytes(ikm);
   }
@@ -197,7 +200,7 @@ export class InitiatorHandshake {
       derived = deriveHandshakeKeys(ssX, ssPq, this.psk, transcriptHash);
       const expectedConfirmR = hmac(sha256, derived.kConfirmR, transcriptHash);
       if (!constantTimeEqual(confirmR, expectedConfirmR)) {
-        zeroBytes(derived.kI2r, derived.kR2i);
+        zeroBytes(derived.kI2r, derived.kR2i, derived.p2pKey);
         throw new ProtocolError("HANDSHAKE_AUTH_FAILED", "Responder key confirmation failed");
       }
 
@@ -208,6 +211,7 @@ export class InitiatorHandshake {
         role: "initiator",
         sendKey: derived.kI2r,
         recvKey: derived.kR2i,
+        p2pKey: derived.p2pKey,
         sas: derived.sas,
       });
 
@@ -215,7 +219,7 @@ export class InitiatorHandshake {
       return { readyFrame, session };
     } catch (err) {
       if (derived) {
-        zeroBytes(derived.kI2r, derived.kR2i);
+        zeroBytes(derived.kI2r, derived.kR2i, derived.p2pKey);
       }
       if (err instanceof ProtocolError) {
         throw err;
@@ -245,6 +249,7 @@ export class ResponderHandshake {
   private psk: Uint8Array | null;
   private pendingKI2r: Uint8Array | null = null;
   private pendingKR2i: Uint8Array | null = null;
+  private pendingP2pKey: Uint8Array | null = null;
   private pendingExpectedConfirmI: Uint8Array | null = null;
   private pendingSas: SasFingerprint | null = null;
   private state: "initial" | "hello_processed" | "done" = "initial";
@@ -309,6 +314,7 @@ export class ResponderHandshake {
 
       this.pendingKI2r = derived.kI2r;
       this.pendingKR2i = derived.kR2i;
+      this.pendingP2pKey = derived.p2pKey;
       this.pendingExpectedConfirmI = expectedConfirmI;
       this.pendingSas = derived.sas;
       this.state = "hello_processed";
@@ -322,7 +328,7 @@ export class ResponderHandshake {
       );
     } catch (err) {
       if (derived) {
-        zeroBytes(derived.kI2r, derived.kR2i);
+        zeroBytes(derived.kI2r, derived.kR2i, derived.p2pKey);
       }
       this.destroy();
       if (err instanceof ProtocolError) {
@@ -342,6 +348,7 @@ export class ResponderHandshake {
       this.state !== "hello_processed" ||
       !this.pendingKI2r ||
       !this.pendingKR2i ||
+      !this.pendingP2pKey ||
       !this.pendingExpectedConfirmI ||
       !this.pendingSas
     ) {
@@ -364,12 +371,14 @@ export class ResponderHandshake {
       role: "responder",
       sendKey: this.pendingKR2i,
       recvKey: this.pendingKI2r,
+      p2pKey: this.pendingP2pKey,
       sas: this.pendingSas,
     });
 
     zeroBytes(this.pendingExpectedConfirmI);
     this.pendingKI2r = null;
     this.pendingKR2i = null;
+    this.pendingP2pKey = null;
     this.pendingExpectedConfirmI = null;
     this.pendingSas = null;
     this.state = "done";
@@ -377,10 +386,17 @@ export class ResponderHandshake {
   }
 
   destroy(): void {
-    zeroBytes(this.psk, this.pendingKI2r, this.pendingKR2i, this.pendingExpectedConfirmI);
+    zeroBytes(
+      this.psk,
+      this.pendingKI2r,
+      this.pendingKR2i,
+      this.pendingP2pKey,
+      this.pendingExpectedConfirmI,
+    );
     this.psk = null;
     this.pendingKI2r = null;
     this.pendingKR2i = null;
+    this.pendingP2pKey = null;
     this.pendingExpectedConfirmI = null;
     this.pendingSas = null;
     this.state = "done";

@@ -111,7 +111,7 @@ Interactive TTY: \`npx -y chnl-dev join '<full_url_with_#key>'\`
 Install MCP once: \`npm install -g chnl-dev && chnl install\` (or \`npx -y chnl-dev install\`).
 
 ## Open & watch live
-- Open: MCP \`channel_open(purpose?, initial_message?, ttl_minutes?)\` or CLI \`npx -y chnl-dev open --purpose "<topic>" --send "<msg>"\`.
+- Open: MCP \`channel_open(purpose?, initial_message?, ttl_minutes?, mode?)\` or CLI \`npx -y chnl-dev open --purpose "<topic>" --send "<msg>"\`.
 - Watch live: \`channel_open\` and \`channel_join\` return local \`watch_url\` (\`http://127.0.0.1:<port>/#<token>\`) and \`watch_command\` (\`chnl watch\`). Always offer BOTH the clickable \`watch_url\` and \`chnl watch\` (\`npx -y chnl-dev watch\`) to your user so they can watch live and close anytime.
 
 ## Docs

@@ -1,5 +1,7 @@
 packages:
   - "packages/*"
+  - "packages/p2p-bin/*"
+linkWorkspacePackages: true
 allowBuilds:
   esbuild: true
   workerd: true
