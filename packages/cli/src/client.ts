@@ -748,10 +748,10 @@ export class ChannelPeer extends EventEmitter {
     const p2pTimeoutMs = options.p2pTimeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
     const p2pStun = options.p2pStun ?? true;
     const parsed = parseInviteUrl(options.url);
-    const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
 
     let localName: string | undefined;
     let endpoints: ReturnType<typeof deriveRelayEndpoints>;
+    let timeoutMs = DEFAULT_HTTP_TIMEOUT_MS;
     let purpose: string | undefined;
     let expiresAt = new Date(Date.now() + 1800_000).toISOString();
     let maxPeers = DEFAULT_MAX_PEERS;
@@ -760,6 +760,7 @@ export class ChannelPeer extends EventEmitter {
     try {
       localName = normalizePeerName(options.name);
       endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
+      timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
       const statusRes = await fetchBoundedResponse(
         endpoints.apiChannelUrl,
         {
