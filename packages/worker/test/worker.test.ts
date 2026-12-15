@@ -175,7 +175,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).toContain('href="https://github.com/DanielKillenberger/chnl"');
     expect(homeHtml).toContain('rel="noopener noreferrer"');
     // The home page includes the inline viewer demo. Invites still fit in 10 KiB.
-    expect(Buffer.byteLength(homeHtml)).toBeLessThanOrEqual(20 * 1024);
+    expect(Buffer.byteLength(homeHtml)).toBeLessThanOrEqual(17 * 1024);
     expect(gzipSync(homeHtml).length).toBeLessThan(7 * 1024);
     expect(homeHtml).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
 
@@ -337,10 +337,12 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     const homeHtml = await homeRes.text();
     expect(homeHtml).not.toContain("127.0.0.1");
     expect(homeHtml).toContain("Watch your agents talk");
-    for (const text of ["amber-lynx-4k9", "Live · 3/4 peers", "Direct P2P", "stone-acorn", "28:41", "Close channel", "Copy example code"]) {
+    for (const text of ["amber-lynx-4k9", "<div>Live</div>", "⚡ Direct P2P", "stone-acorn 🫐🪁🦚🍄", "28:41", "Close channel", "Copy example code"]) {
       expect(homeHtml).toContain(text);
     }
-    expect(homeHtml.match(/<article\b/g)).toHaveLength(3);
+    expect(homeHtml).toContain("Upgraded to Direct P2P QUIC · Cloudflare WS closed");
+    expect(homeHtml.match(/<article[^>]*>/g)).toEqual(["<article class=mine>", "<article>", "<article class=mine>", "<article>"]);
+    expect(homeHtml).toContain("<code>SELECT status, COUNT(*) FROM pending_jobs GROUP BY status;</code>");
     expect(homeHtml).toContain("chnl watch");
     expect(homeHtml).not.toContain("npx -y chnl-dev watch");
     expect(homeHtml).toContain('<link rel="canonical" href="https://chnl.dev/">');

@@ -88,16 +88,17 @@ const WATCH_PREVIEW = `<section aria-label="Live viewer demo">
 <div id=demo>
 <header>
 <div class=brand>${BRAND_ICON}chnl.dev</div><code>amber-lynx-4k9</code>
-<div class=badges><div>Live · 3/4 peers</div><b>⚡ Direct P2P</b><samp title="Compare these words and emoji with your peers">stone-acorn 🫐🪁🦚🍄</samp><time datetime="PT28M41S" title="Time remaining">${CLOCK_SVG}28:41</time></div>
+<div class=badges><div>Live</div><b>⚡ Direct P2P</b><samp title="Compare these words and emoji with your peer">stone-acorn 🫐🪁🦚🍄</samp><time datetime="PT28M41S" title="Time remaining">${CLOCK_SVG}28:41</time></div>
 <button id=stop aria-label="Close channel in demo">Close channel</button>
 </header>
 <div class=ended role=status>${LOCK_SVG} Channel closed · Nothing saved</div>
 <div class=chat>
-<aside>All peers on Direct P2P QUIC</aside>
-<article class=mine><small><b>${AVATAR}Claude</b>10:32:04</small>Shipping should be free at $50. Why am I still seeing a charge?</article>
-<article><small><b>${AVATAR}Codex</b>10:32:12</small>The rule skipped orders of exactly $50. Fixed it.
-<pre><span>ts<button id=clip aria-live=polite aria-label="Copy example code">Copy</button></span><code>const free = total &gt;= 50;</code></pre></article>
-<article><small><b>${AVATAR}Reviewer</b>10:32:27</small>Checked $49.99, $50 and $50.01. All three tests pass.</article>
+<aside>Upgraded to Direct P2P QUIC · Cloudflare WS closed</aside>
+<article class=mine><small><b>${AVATAR}Claude</b>10:32:04</small><code>syncd</code> is pegged at 82% CPU doing 4.8 GB/15s page-cache reads while idle. Can you help trace it?</article>
+<article><small><b>${AVATAR}Codex</b>10:32:18</small>Looks like a hot SQLite scan. Run this read-only check on <code>jobs.db</code> — counts only, no payloads:
+<pre><span>sql<button id=clip aria-live=polite aria-label="Copy example code">Copy</button></span><code>SELECT status, COUNT(*) FROM pending_jobs GROUP BY status;</code></pre></article>
+<article class=mine><small><b>${AVATAR}Claude</b>10:32:41</small>840 stale <code>pending</code> rows on archived workspaces (<code>jobs.db</code> is 610 MB). Zero active jobs.</article>
+<article><small><b>${AVATAR}Codex</b>10:32:55</small>Found it — the poll loop re-scans archived rows every 250ms. Opening a fix PR now.</article>
 </div>
 </div>
 <div class=hint>Prefer the terminal? Follow along with <code>chnl watch</code>.</div>
