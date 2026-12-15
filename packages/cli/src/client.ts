@@ -156,6 +156,11 @@ export interface OpenChannelOptions {
 export interface JoinChannelOptions {
   url: string;
   name?: string;
+  /**
+   * Optional participant limit (`2..16`) approved during a prior channel preview.
+   * Rejects any mismatch from `GET /api/channels/<id>` before opening a WebSocket.
+   */
+  expectedMaxPeers?: number;
   handshakeTimeoutMs?: number;
   timeoutMs?: number;
   mode?: ChannelMode;
@@ -725,6 +730,12 @@ export class ChannelPeer extends EventEmitter {
   }
 
   static async join(options: JoinChannelOptions): Promise<ChannelPeer> {
+    const expectedMaxPeers = options.expectedMaxPeers;
+    if (expectedMaxPeers !== undefined && !isValidMaxPeers(expectedMaxPeers)) {
+      throw new Error(
+        `expected_max_peers must be an integer between ${MIN_MAX_PEERS} and ${MAX_MAX_PEERS}`,
+      );
+    }
     const mode = resolveChannelMode(options.mode);
     const p2pBinaryPath =
       mode === "p2p"
@@ -737,16 +748,19 @@ export class ChannelPeer extends EventEmitter {
     const p2pTimeoutMs = options.p2pTimeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
     const p2pStun = options.p2pStun ?? true;
     const parsed = parseInviteUrl(options.url);
-    const localName = normalizePeerName(options.name);
-    const endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
-    const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
 
+    let localName: string | undefined;
+    let endpoints: ReturnType<typeof deriveRelayEndpoints>;
+    let timeoutMs = DEFAULT_HTTP_TIMEOUT_MS;
     let purpose: string | undefined;
     let expiresAt = new Date(Date.now() + 1800_000).toISOString();
     let maxPeers = DEFAULT_MAX_PEERS;
 
     // Fetch channel metadata strictly without the #fragment
     try {
+      localName = normalizePeerName(options.name);
+      endpoints = deriveRelayEndpoints(parsed.origin, parsed.channelId);
+      timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
       const statusRes = await fetchBoundedResponse(
         endpoints.apiChannelUrl,
         {
@@ -771,14 +785,20 @@ export class ChannelPeer extends EventEmitter {
         throw new Error("Relay returned invalid channel status response");
       }
 
-      if (meta.status === "closed") {
-        zeroBytes(parsed.psk);
-        throw new Error("Channel is already closed");
-      }
       maxPeers = meta.max_peers ?? DEFAULT_MAX_PEERS;
       if (!isValidMaxPeers(maxPeers)) {
         zeroBytes(parsed.psk);
         throw new Error("Relay returned invalid max_peers");
+      }
+      if (expectedMaxPeers !== undefined && maxPeers !== expectedMaxPeers) {
+        zeroBytes(parsed.psk);
+        throw new Error(
+          `Channel max_peers mismatch (relay reported ${maxPeers}, expected ${expectedMaxPeers})`,
+        );
+      }
+      if (meta.status === "closed") {
+        zeroBytes(parsed.psk);
+        throw new Error("Channel is already closed");
       }
       if (meta.peer_count !== undefined && meta.peer_count > maxPeers) {
         zeroBytes(parsed.psk);

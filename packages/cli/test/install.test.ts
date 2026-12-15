@@ -559,9 +559,13 @@ describe("CLI install and config helpers", () => {
     const outDir = makeTempHome();
     execFileSync("pnpm", ["pack", "--pack-destination", outDir], { cwd: cliDir, stdio: "pipe" });
 
-    const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as { version: string };
-    expect(pkgJson.version).toBe("0.6.3");
-    expect(PACKAGE_VERSION).toBe("0.6.3");
+    const pkgJson = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
+      version: string;
+      mcpName?: string;
+    };
+    expect(pkgJson.version).toBe("0.6.4");
+    expect(pkgJson.mcpName).toBe("dev.chnl/chnl");
+    expect(PACKAGE_VERSION).toBe("0.6.4");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -583,6 +587,7 @@ describe("CLI install and config helpers", () => {
     ) as {
       name: string;
       version: string;
+      mcpName?: string;
       repository?: { type?: string; url?: string };
       publishConfig?: { access?: string };
       files?: string[];
@@ -593,22 +598,37 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("0.6.3");
+    expect(packedPkg.version).toBe("0.6.4");
+    expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
     expect(packedPkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "LICENSE"]));
-    expect(packedPkg.keywords?.length).toBeGreaterThan(0);
+    expect(packedPkg.keywords).toEqual(
+      expect.arrayContaining([
+        "mcp",
+        "multi-agent",
+        "cross-machine",
+        "p2p",
+        "quic",
+        "antigravity",
+        "openclaw",
+        "a2a",
+        "agent-communication",
+        "remote-debugging",
+      ]),
+    );
+    expect(new Set(packedPkg.keywords).size).toBe(packedPkg.keywords?.length);
     expect(packedPkg.bin).toEqual({
       "chnl-dev": "dist/bin.js",
       chnl: "dist/bin.js",
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "0.6.3",
-      "chnl-dev-linux-arm64": "0.6.3",
-      "chnl-dev-darwin-arm64": "0.6.3",
-      "chnl-dev-darwin-x64": "0.6.3",
-      "chnl-dev-windows-x64": "0.6.3",
+      "chnl-dev-linux-x64": "0.6.4",
+      "chnl-dev-linux-arm64": "0.6.4",
+      "chnl-dev-darwin-arm64": "0.6.4",
+      "chnl-dev-darwin-x64": "0.6.4",
+      "chnl-dev-windows-x64": "0.6.4",
     });
 
     const runtimeDeps = {
@@ -623,7 +643,86 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("0.6.3");
+    expect(cliVersion).toBe("0.6.4");
+  }, 20_000);
+
+  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@0.6.4 and MCP registry metadata", () => {
+    const cliDir = resolve(import.meta.dirname, "..");
+    const repoRoot = resolve(cliDir, "../..");
+    const cliPkg = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
+      name: string;
+      version: string;
+      mcpName?: string;
+    };
+    const serverJson = JSON.parse(readFileSync(join(repoRoot, "server.json"), "utf8")) as {
+      $schema: string;
+      name: string;
+      version: string;
+      packages: Array<{
+        registryType: string;
+        identifier: string;
+        version: string;
+        transport: { type: string };
+        packageArguments?: Array<{ type: string; value: string }>;
+      }>;
+    };
+
+    expect(serverJson.$schema).toBe(
+      "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    );
+    expect(cliPkg.mcpName).toBe("dev.chnl/chnl");
+    expect(serverJson.name).toBe(cliPkg.mcpName);
+    expect(serverJson.version).toBe(cliPkg.version);
+    expect(serverJson.packages).toHaveLength(1);
+    expect(serverJson.packages[0]).toEqual({
+      registryType: "npm",
+      identifier: "chnl-dev",
+      version: cliPkg.version,
+      transport: { type: "stdio" },
+      packageArguments: [{ type: "positional", value: "mcp" }],
+    });
+
+    for (const pkgName of [
+      "chnl-dev-darwin-arm64",
+      "chnl-dev-darwin-x64",
+      "chnl-dev-linux-arm64",
+      "chnl-dev-linux-x64",
+      "chnl-dev-windows-x64",
+    ]) {
+      const binPkg = JSON.parse(
+        readFileSync(join(repoRoot, "packages/p2p-bin", pkgName, "package.json"), "utf8"),
+      ) as { name: string; version: string };
+      expect(binPkg.name).toBe(pkgName);
+      expect(binPkg.version).toBe(cliPkg.version);
+    }
+  });
+
+  it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 6 tools", async () => {
+    const cliDir = resolve(import.meta.dirname, "..");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(cliDir, "dist/bin.js"), "mcp"],
+      env: { ...process.env, AGENTCHANNEL_WATCH_SOCK: join(makeTempHome(), "mcp-smoke.sock") },
+    });
+    const client = new Client({ name: "smoke-test", version: "0.0.1" });
+    try {
+      await client.connect(transport);
+      expect(client.getServerVersion()?.version).toBe("0.6.4");
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual([
+        "channel_close",
+        "channel_join",
+        "channel_leave",
+        "channel_open",
+        "channel_recv",
+        "channel_send",
+      ]);
+    } finally {
+      await client.close();
+    }
   }, 20_000);
 
   it("preserves existing strict --guard CLI arg and CHNL_GUARD env var across JSON and Codex TOML harnesses on re-install (B9)", () => {
