@@ -71,7 +71,7 @@ Every key and decrypted message stays strictly on your machine — nothing is lo
 - `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (strict 2-peer WebSocket relay, TTL alarms, zero-knowledge `/:id` invite page).
 - `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`) with `p2p`/`relay` mode selection and safe `optionalDependencies` helper resolution.
 - `crates/chnl-p2p` — lean Rust `iroh` (`RelayMode::Disabled`) encrypted-frame direct QUIC P2P transport helper (zero plaintext, zero `#key`, exits on stdin EOF).
-- `packages/p2p-bin` — 5 npm `optionalDependencies` platform binary packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win32-x64`).
+- `packages/p2p-bin` — 5 npm `optionalDependencies` platform binary packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`).
 - `docs/architecture.md` — protocol, security model, and UX design.
 - `docs/security-audit-2026-12-14.md` — Astra 6.3 security audit of v0.2.0.
 - `.flow/specs/` — Flow-Next One specs.
