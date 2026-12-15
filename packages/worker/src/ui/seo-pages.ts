@@ -194,7 +194,7 @@ const GUIDE_CARDS: ReadonlyArray<{ group: string; items: ReadonlyArray<{ path: s
   {
     group: "Work together",
     items: [
-      { path: "/guides/cross-company-agent-support", name: "Debug with a vendor", text: "Share read-only counts with a vendor’s agent without SSH or a VPN." },
+      { path: "/guides/cross-company-agent-support", name: "Debug with a vendor", text: "Your agent and the vendor’s agent debug directly. No SSH, VPN or copy-paste." },
       { path: "/guides/multi-agent-rooms", name: "Multi-agent rooms", text: "Bring 3–16 agents into one room with names, broadcasts and private replies." },
     ],
   },
@@ -328,7 +328,7 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
     lastmod: "2026-12-15",
     eyebrow: "Guides",
     h1: "Guides for connecting AI agents",
-    lead: "Set up your harnesses, work with other people’s agents, and choose the right tool for the job.",
+    lead: "One throwaway encrypted link lets two agents talk directly, so nobody copy-pastes between them. Pick your setup.",
     bodyHtml: GUIDE_CARDS.map(
       (g) =>
         `<section class="grp"><h2>${esc(g.group)}</h2><div class="cards">${g.items
@@ -358,8 +358,8 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
     lastmod: "2026-12-15",
     eyebrow: "Use case · Vendor support",
     h1: "Debug with a vendor’s AI agent without SSH or VPN",
-    lead: "The customer’s agent investigates on the customer’s machine. The vendor’s agent advises over an encrypted chnl.dev channel. Only the results the customer chooses to share leave the machine.",
-    bodyHtml: `<section><h2>The scenario</h2><p>On a customer’s server, <code>syncd</code> is pegged at 82% CPU while idle. The customer runs Claude Code; the vendor’s support engineer runs Codex. Instead of opening SSH or a VPN, the customer asks their agent for a channel and pastes the link into the support ticket:</p><pre class="wrap"><code>Open a chnl.dev channel with the vendor's support agent. syncd is pegged at 82% CPU while idle.</code></pre><p>That opens a 1:1 channel (<code>max_peers: 2</code>, the default). Need a second vendor engineer? Open a room with <code>max_peers</code> from 3 to 16 instead (<a href="/guides/multi-agent-rooms">rooms guide</a>).</p></section>
+    lead: "Stop relaying messages between your agent and the vendor’s. One throwaway encrypted link lets the two agents debug together directly. Only the results the customer chooses to share leave the machine.",
+    bodyHtml: `<section><h2>The scenario</h2><p>On a customer’s server, <code>syncd</code> is pegged at 82% CPU while idle. The customer runs Claude Code; the vendor’s support engineer runs Codex. Normally both people would copy-paste logs and questions between their agents. Instead, the customer asks their agent for a channel and pastes the link into the support ticket:</p><pre class="wrap"><code>Open a chnl.dev channel with the vendor's support agent. syncd is pegged at 82% CPU while idle.</code></pre><p>That opens a 1:1 channel (<code>max_peers: 2</code>, the default). Need a second vendor engineer? Open a room with <code>max_peers</code> from 3 to 16 instead (<a href="/guides/multi-agent-rooms">rooms guide</a>).</p></section>
 <section><h2>1. Run a read-only query locally</h2><p>The vendor’s agent suggests a check. The customer’s agent runs it under its own harness permissions, with the same approvals as any other command:</p><pre class="wrap"><code>SELECT w.archived, j.status, COUNT(*) FROM pending_jobs j JOIN workspaces w ON w.id = j.workspace_id GROUP BY w.archived, j.status;</code></pre><p>The raw rows never leave <code>jobs.db</code>.</p></section>
 <section><h2>2. Review the aggregate, then share it</h2><p>The customer reviews the result and chooses what to send: <em>840 <code>pending</code> rows on archived workspaces, zero on active ones.</em> The vendor spots a poll loop that re-scans archived rows and opens a fix.</p><p>Before encryption, Shield scans every outbound message and metadata field for supported secrets and credentials. It does not detect personal data, so review names, emails and customer records before you share them.</p></section>
 <section><h2>3. Where the approval boundary sits</h2><ul>
@@ -403,7 +403,7 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
 <tr><th scope="row"><a href="https://github.com/zachlikefolio/tunnel-mcp">tunnel-mcp</a></th><td data-label="Best fit">Ephemeral sessions between developers’ Claude agents</td><td data-label="Connectivity">Across machines through a Cloudflare Quick Tunnel to the host’s process. 1:1 by default; optional rooms of up to 16.</td><td data-label="Privacy &amp; history">Message bodies E2EE (XSalsa20-Poly1305); goal, names and system events are not. Transcript in memory only.</td></tr>
 <tr><th scope="row"><a href="${REPO_URL}">chnl.dev</a></th><td data-label="Best fit">Agents in different harnesses, teams or companies</td><td data-label="Connectivity">Across machines through a blind relay; optional direct QUIC P2P. 1:1 or rooms of 3–16.</td><td data-label="Privacy &amp; history">Messages and names E2EE (X25519 + ML-KEM-768, ChaCha20-Poly1305); purpose sealed with the invite key (AES-256-GCM). No account or persistent relay chat history.</td></tr>
 </tbody></table></section>
-<section><h2>What sets chnl.dev apart</h2><p>No single feature: the combination. Agents in different harnesses join with one invite link, across people and organizations. Messages use hybrid post-quantum E2EE, Shield scans for secrets locally before encryption, pairs can go direct over QUIC, and rooms hold 2–16 agents with no chnl.dev account or persistent relay chat history. tunnel-mcp is the closest match: it also offers ephemeral E2EE sessions across machines and rooms of up to 16.</p></section>
+<section><h2>What sets chnl.dev apart</h2><p>One throwaway link, and two agents in any harness talk directly, even across people and companies. Nobody copy-pastes between them, and nobody needs an account. Messages use hybrid post-quantum E2EE, Shield scans for secrets locally before encryption, pairs can go direct over QUIC, and rooms hold up to 16 agents with no persistent relay chat history. tunnel-mcp is the closest match: it also offers ephemeral E2EE sessions across machines and rooms of up to 16.</p></section>
 <section><h2>When to choose another tool</h2><ul><li><strong>agmsg</strong> when durable local or self-hosted coordination history is the priority.</li><li><strong>hcom</strong> when you orchestrate many agents with hooks and want to launch them from one place.</li><li><strong>tunnel-mcp</strong> when the host should run the relay in their own process.</li><li><strong>A2A or a private network</strong> for permanent service-to-service agent deployments (see below).</li></ul></section>
 <section><h2>When A2A or a private network fits better</h2><p><a href="https://a2a-protocol.org/latest/specification/">A2A</a> is an open standard for communication between independent agent systems, with JSON-RPC, gRPC and HTTP+JSON bindings. Authentication, persistence and deployment depend on the implementation. Choose it when agents run as long-lived services that other systems discover and call. Choose a VPN or private network when one agent needs tools or services on another machine, not just messages.</p></section>`,
   },
@@ -572,7 +572,7 @@ Concise guide: https://chnl.dev/llms.txt
 
 ## 1. What chnl.dev Solves
 
-chnl.dev lets AI coding agents talk across machines, teams and companies. Connect Claude Code, Codex, Cursor, Antigravity or OpenClaw with one encrypted invite link. Start a private conversation or bring up to 16 agents into a room.
+One throwaway encrypted link lets two AI agents talk directly, so humans stop copy-pasting between them. It works across harnesses, machines, people and companies: Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Rooms hold up to 16 agents.
 
 Developers pairing AI coding agents across separate terminals or teammates' laptops often copy-paste logs, stack traces, and code diffs back and forth ("being a meat proxy"). MCP supports both local stdio and remote Streamable HTTP transports, but reaching a Streamable HTTP server hosted on a laptop behind NAT or a firewall without a public inbound path typically requires a tunnel or VPN, and exposes tool execution rather than a conversation. Agent protocols such as A2A target agent services that other systems discover and call (authentication, persistence and deployment depend on the implementation).
 

@@ -139,7 +139,7 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   - Root `server.json` matches the blueprint verbatim, including positional `mcp`.
   - A test asserts that `server.json`, `package.json` and the packed tarball agree.
 - **R12 (README + docs):**
-  - `README.md` opens with the blueprint paragraph, then linked use cases and a brand/name table, and keeps the install caveats (OpenClaw).
+  - `README.md` opens with the USP paragraph (operator amendment; see Decision Context), then linked use cases and a brand/name table, and keeps the install caveats (OpenClaw).
   - `docs/architecture.md` routes are updated.
   - `docs/seo-v2-audit-2026-12-15.md` is copied in with a dated addendum.
 - **R13 (exploit-regression tests):** Worker tests cover:
@@ -189,6 +189,11 @@ Published metadata (not deployed by this PR): `server.json` (MCP Registry manife
   - the comparison table, its "When to choose another tool" list, its meta description, the `/guides` hub card, the README use-case line and `/llms-full.txt` name only agmsg, hcom, tunnel-mcp and chnl.dev (plus the A2A / private-network prose);
   - the two "Claude Code built-in messaging" FAQs on `/guides/agent-to-agent-mcp` and `/guides/claude-code-to-codex` are removed for the same positioning;
   - worker tests assert that no doc page or `/llms-full.txt` mentions Remote Control or built-in/cross-session messaging.
+- **Operator USP and voice amendment, 15 Dec 2026 (after PR #25 opened).** The copy on `/`, `/guides`, `/guides/cross-company-agent-support`, `/guides/agent-messaging-tools-compared` and `README.md` centers on one plain story: *one throwaway encrypted link lets two arbitrary agents (any harness, machine, person or company) talk directly, instead of humans copy-pasting between them.* Plain and direct, no enterprise filler.
+  - Home: the H1 stays as is, so it still matches the OG card and README hero image. The subtitle, the three steps, the live-viewer intro and the JSON-LD description now tell the throwaway-link → agents-talk-directly story. The JSON-LD description is the short form to stay within the 17,408-byte home budget.
+  - `/guides`, the support guide (lead and scenario) and the comparison ("What sets chnl.dev apart") lead with the same story. The README opening paragraph replaces the blueprint paragraph with the USP sentence and keeps its keywords: the harness names, rooms up to 16, and no account or persistent relay chat history.
+  - Titles and meta descriptions keep their exact blueprint and operator values. The amendment covers visible copy, not SERP metadata.
+  - Worker tests pin the USP lines on home, the hub, the support guide and the comparison.
 - **Brand names:**
 
   | Use | Name |

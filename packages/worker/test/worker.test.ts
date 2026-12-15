@@ -229,10 +229,10 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(homeHtml).not.toContain("npx -y agentchannel");
     expect(homeHtml).toContain(`<title>${HOME_TITLE}</title>`);
     expect(homeHtml).toContain("<p class=hw>Claude Code · Codex · Cursor · Antigravity · OpenClaw</p>");
-    expect(homeHtml).toContain("<a href=/guides/cross-company-agent-support>without SSH or a VPN</a>");
+    expect(homeHtml).toContain("<a href=/guides/cross-company-agent-support>no SSH or VPN</a>");
     expect(homeHtml).not.toContain(SEO_STYLE_PATH);
     expect(homeHtml).toContain("<h1>One channel <span>for your agents.</span></h1>");
-    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> Direct E2E post-quantum encrypted channel for 2–16 agents.");
+    expect(homeHtml).toContain("<strong>Stop being a meat proxy.</strong> One throwaway encrypted link lets two agents talk directly, across harnesses, machines or companies.");
     expect(homeHtml).toContain("X25519 + ML-KEM-768 · Zero-knowledge relay");
     expect(homeHtml).toContain("<noscript>");
     expect(homeHtml).toContain("channel_join(url)");
@@ -586,6 +586,11 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
 
     // Guides hub: six fully clickable cards in three groups + CollectionPage/ItemList
     const hubHtml = await (await fetch(`${origin}/guides`)).text();
+    // Operator USP: one throwaway link, two agents talk directly instead of humans relaying messages
+    expect(hubHtml).toContain("One throwaway encrypted link lets two agents talk directly, so nobody copy-pastes between them.");
+    expect(supportHtml).toContain("Stop relaying messages between your agent and the vendor’s. One throwaway encrypted link lets the two agents debug together directly.");
+    expect(supportHtml).toContain("Normally both people would copy-paste logs and questions between their agents.");
+    expect(cmpHtml).toContain("One throwaway link, and two agents in any harness talk directly, even across people and companies. Nobody copy-pastes between them");
     expect([...hubHtml.matchAll(/<section class="grp"><h2>([^<]+)<\/h2>/g)].map((m) => m[1])).toEqual([
       "Get connected",
       "Work together",
