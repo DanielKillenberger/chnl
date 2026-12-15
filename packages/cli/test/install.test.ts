@@ -740,4 +740,149 @@ describe("CLI install and config helpers", () => {
       }
     }
   });
+
+  describe("Antigravity 2.0 (~/.gemini/config) and legacy IDE (~/.gemini/antigravity) config paths", () => {
+    type McpJson = {
+      mcpServers: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>;
+    };
+    const agy2Path = (home: string) => join(home, ".gemini", "config", "mcp_config.json");
+    const legacyPath = (home: string) => join(home, ".gemini", "antigravity", "mcp_config.json");
+    const readMcp = (path: string) => JSON.parse(readFileSync(path, "utf8")) as McpJson;
+
+    function seedStrictConfig(path: string): void {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(
+        path,
+        JSON.stringify(
+          {
+            mcpServers: {
+              sibling: { command: "echo", args: ["keep-me"] },
+              agentchannel: {
+                command: "/old/node",
+                args: ["/old/bin.js", "mcp", "--guard", "strict"],
+                env: { CHNL_GUARD: "strict" },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+    }
+
+    function expectStrictPreserved(path: string): void {
+      const cfg = readMcp(path);
+      expect(cfg.mcpServers.sibling).toEqual({ command: "echo", args: ["keep-me"] });
+      const args = cfg.mcpServers.agentchannel?.args ?? [];
+      expect(args.slice(-2)).toEqual(["--guard", "strict"]);
+      expect(args.filter((a) => a === "--guard")).toHaveLength(1);
+      expect(cfg.mcpServers.agentchannel?.env?.CHNL_GUARD).toBe("strict");
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }
+
+    it.each(["config", "antigravity-cli", "antigravity-acp"])(
+      "auto-detects Antigravity 2.0 from ~/.gemini/%s and writes ~/.gemini/config/mcp_config.json only",
+      (probe) => {
+        const home = makeTempHome();
+        mkdirSync(join(home, ".gemini", probe), { recursive: true });
+        const res = runInstall({ homeDir: home });
+        expect(res.updated).toEqual(["antigravity"]);
+        expect(res.output).toContain(`Antigravity (${agy2Path(home)})`);
+        expect(readMcp(agy2Path(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+        expect(existsSync(join(home, ".gemini", "antigravity"))).toBe(false);
+      },
+    );
+
+    it("does not treat a bare ~/.gemini (Gemini CLI) as Antigravity", () => {
+      const home = makeTempHome();
+      mkdirSync(join(home, ".gemini"), { recursive: true });
+      const res = runInstall({ homeDir: home });
+      expect(res.updated).toEqual([]);
+      expect(existsSync(join(home, ".gemini", "config"))).toBe(false);
+    });
+
+    it("auto-detects a legacy-only ~/.gemini/antigravity and leaves ~/.gemini/config untouched", () => {
+      const home = makeTempHome();
+      mkdirSync(join(home, ".gemini", "antigravity"), { recursive: true });
+      const res = runInstall({ homeDir: home });
+      expect(res.updated).toEqual(["antigravity"]);
+      expect(res.output).toContain(`Antigravity (legacy IDE) (${legacyPath(home)})`);
+      expect(readMcp(legacyPath(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+      expect(existsSync(join(home, ".gemini", "config"))).toBe(false);
+    });
+
+    it("installs into both paths once each, with distinct labels, when both are present", () => {
+      const home = makeTempHome();
+      mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+      mkdirSync(join(home, ".gemini", "antigravity"), { recursive: true });
+      const res = runInstall({ homeDir: home });
+      expect(res.updated).toEqual(["antigravity"]);
+      const lines = res.output.split("\n");
+      expect(lines.filter((l) => l.includes(agy2Path(home)))).toEqual([`  ✓ Antigravity (${agy2Path(home)})`]);
+      expect(lines.filter((l) => l.includes(legacyPath(home)))).toEqual([
+        `  ✓ Antigravity (legacy IDE) (${legacyPath(home)})`,
+      ]);
+      expect(readMcp(agy2Path(home)).mcpServers.agentchannel).toBeDefined();
+      expect(readMcp(legacyPath(home)).mcpServers.agentchannel).toBeDefined();
+    });
+
+    it("--target antigravity writes Antigravity 2.0 on a fresh home and adds the legacy path only when it exists", () => {
+      const fresh = makeTempHome();
+      const first = runInstall({ homeDir: fresh, target: "Antigravity" });
+      expect(first.updated).toEqual(["antigravity"]);
+      expect(existsSync(agy2Path(fresh))).toBe(true);
+      expect(existsSync(join(fresh, ".gemini", "antigravity"))).toBe(false);
+
+      const legacyHome = makeTempHome();
+      mkdirSync(join(legacyHome, ".gemini", "antigravity"), { recursive: true });
+      const both = runInstall({ homeDir: legacyHome, target: "antigravity" });
+      expect(both.updated).toEqual(["antigravity"]);
+      expect(existsSync(agy2Path(legacyHome))).toBe(true);
+      expect(existsSync(legacyPath(legacyHome))).toBe(true);
+
+      expect(() => runInstall({ homeDir: fresh, target: "nope" })).toThrow(
+        /Choose one of: claude, codex, cursor, antigravity, openclaw$/,
+      );
+    });
+
+    it.each([
+      ["auto-detect", undefined],
+      ["--target antigravity", "antigravity"],
+    ])(
+      "preserves --guard strict, CHNL_GUARD=strict and sibling mcpServers in both paths on update (%s)",
+      (_label, target) => {
+        const home = makeTempHome();
+        seedStrictConfig(agy2Path(home));
+        seedStrictConfig(legacyPath(home));
+        const res = runInstall({ homeDir: home, ...(target ? { target } : {}) });
+        expect(res.updated).toEqual(["antigravity"]);
+        expectStrictPreserved(agy2Path(home));
+        expectStrictPreserved(legacyPath(home));
+
+        // A second run is idempotent: same content, still strict, sibling intact.
+        const before = [readFileSync(agy2Path(home), "utf8"), readFileSync(legacyPath(home), "utf8")];
+        runInstall({ homeDir: home, ...(target ? { target } : {}) });
+        expect([readFileSync(agy2Path(home), "utf8"), readFileSync(legacyPath(home), "utf8")]).toEqual(before);
+        expectStrictPreserved(agy2Path(home));
+      },
+    );
+
+    it("refuses a symlinked ~/.gemini/config directory or mcp_config.json without writing through it", () => {
+      const home = makeTempHome();
+      const elsewhere = makeTempHome();
+      mkdirSync(join(home, ".gemini"), { recursive: true });
+      symlinkSync(elsewhere, join(home, ".gemini", "config"));
+      expect(() => runInstall({ homeDir: home, target: "antigravity" })).toThrow(/unsafe directory/);
+      expect(existsSync(join(elsewhere, "mcp_config.json"))).toBe(false);
+
+      const home2 = makeTempHome();
+      const victim = join(elsewhere, "victim.json");
+      writeFileSync(victim, "{}", "utf8");
+      mkdirSync(join(home2, ".gemini", "config"), { recursive: true });
+      symlinkSync(victim, agy2Path(home2));
+      expect(() => runInstall({ homeDir: home2 })).toThrow(/symlink/);
+      expect(readFileSync(victim, "utf8")).toBe("{}");
+    });
+  });
 });
