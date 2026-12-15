@@ -1,23 +1,31 @@
 import {
+  encodeRoomPeerEvent,
+  encodeRoomPeerFrame,
+  encodeRoomWelcome,
   formatInviteUrl,
   generatePsk,
   LocalSenderKey,
   parseInviteUrl,
   ProtocolError,
   RemoteSenderKey,
+  ROOM_TAG_PEER_JOINED,
+  ROOM_TAG_PEER_LEFT,
+  ROOM_TAG_WELCOME,
 } from "@agentchannel/protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { unstable_startWorker } from "wrangler";
 import {
   AgentChannelMcpRuntime,
   ChannelPeer,
   formatWatchLine,
+  P2pMeshHelperProcess,
   setP2pBinaryOverrideForTests,
   WatchHttpServer,
 } from "../src/index.js";
@@ -773,4 +781,469 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     expect((await r2.recv(5)).messages[0]?.text).toBe("survived cutover race");
     await r1.close("done");
   }, 25_000);
+});
+
+interface MockRelayHandlers {
+  onPostCreate?: (body: Record<string, unknown>) => { status?: number; json: Record<string, unknown> };
+  onGetStatus?: (channelId: string) => { status?: number; json: Record<string, unknown> };
+  onWsConnect?: (ws: WebSocket, channelId: string) => void;
+}
+
+async function startIsolatedMockRelay(handlers: MockRelayHandlers): Promise<{
+  origin: string;
+  wsConnections: number;
+  getWsConnectionCount: () => number;
+  close: () => Promise<void>;
+}> {
+  let wsCount = 0;
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "POST" && url.pathname === "/api/channels") {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        const reply = handlers.onPostCreate
+          ? handlers.onPostCreate(parsed)
+          : {
+              status: 201,
+              json: {
+                channel_id: "amber-lynx-4k9",
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+                max_peers: parsed.max_peers ?? 2,
+              },
+            };
+        res.writeHead(reply.status ?? 201, { "content-type": "application/json" });
+        res.end(JSON.stringify(reply.json));
+      });
+      return;
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/api/channels/")) {
+      const channelId = url.pathname.slice("/api/channels/".length);
+      const reply = handlers.onGetStatus
+        ? handlers.onGetStatus(channelId)
+        : {
+            status: 200,
+            json: {
+              status: "waiting",
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+              max_peers: 2,
+              peer_count: 1,
+            },
+          };
+      res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(reply.json));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const channelId = url.pathname.replace(/^\/ws\//, "");
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wsCount += 1;
+      handlers.onWsConnect?.(ws, channelId);
+    });
+  });
+
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Failed to bind mock relay");
+  }
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  return {
+    origin,
+    get wsConnections() {
+      return wsCount;
+    },
+    getWsConnectionCount: () => wsCount,
+    close: async () => {
+      for (const client of wss.clients) {
+        try {
+          client.terminate();
+        } catch {}
+      }
+      await new Promise<void>((res) => wss.close(() => res()));
+      await new Promise<void>((res) => server.close(() => res()));
+    },
+  };
+}
+
+describe("v0.6.2 group-room capacity consistency & isolated mock-relay exploit tests", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop()!;
+      await Promise.resolve(fn()).catch(() => {});
+    }
+  });
+
+  it.each([
+    { requested: 4, returned: 16, label: "4 -> 16 silent room expansion" },
+    { requested: 2, returned: 4, label: "2 -> 4 1:1 to group protocol confusion" },
+    { requested: 4, returned: 2, label: "4 -> 2 group to 1:1 protocol downgrade" },
+  ])("open() rejects mismatched created.max_peers before opening WS ($label)", async ({ requested, returned }) => {
+    const relay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: returned,
+        },
+      }),
+    });
+    cleanups.push(() => relay.close());
+
+    await expect(
+      ChannelPeer.open({
+        relayUrl: relay.origin,
+        mode: "relay",
+        maxPeers: requested,
+      }),
+    ).rejects.toThrow(/mismatched max_peers/i);
+    expect(relay.getWsConnectionCount()).toBe(0);
+  });
+
+  it("join() rejects invalid max_peers, peer_count > max_peers, and unexpected room frames on 2-agent channels", async () => {
+    let statusBody: Record<string, unknown> = {
+      status: "waiting",
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      max_peers: 1,
+      peer_count: 0,
+    };
+    let sendOnWs: ((ws: WebSocket) => void) | null = null;
+
+    const relay = await startIsolatedMockRelay({
+      onGetStatus: () => ({ status: 200, json: statusBody }),
+      onWsConnect: (ws) => {
+        sendOnWs?.(ws);
+      },
+    });
+    cleanups.push(() => relay.close());
+
+    const url = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
+
+    // 1. Invalid max_peers (1) rejected before WS connect
+    await expect(ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 })).rejects.toThrow(
+      /invalid channel status response/i,
+    );
+    expect(relay.getWsConnectionCount()).toBe(0);
+
+    // 2. peer_count > max_peers (5 > 4) rejected before WS connect
+    statusBody = {
+      status: "waiting",
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      max_peers: 4,
+      peer_count: 5,
+    };
+    await expect(ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 })).rejects.toThrow(
+      /inconsistent peer_count/i,
+    );
+    expect(relay.getWsConnectionCount()).toBe(0);
+
+    // 3. peer_count > max_peers on 2-agent channel (3 > 2) rejected before WS connect
+    statusBody = {
+      status: "waiting",
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      max_peers: 2,
+      peer_count: 3,
+    };
+    await expect(ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 })).rejects.toThrow(
+      /inconsistent peer_count/i,
+    );
+    expect(relay.getWsConnectionCount()).toBe(0);
+
+    // 4. 2-agent channel receiving unexpected ROOM_WELCOME (0x80) rejects with protocol_error
+    statusBody = {
+      status: "waiting",
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      max_peers: 2,
+      peer_count: 1,
+    };
+    sendOnWs = (ws) => {
+      ws.send(
+        encodeRoomWelcome({ myPeerNum: 2, maxPeers: 4, ownerPeerNum: 1, peerNums: [1] }),
+        { binary: true },
+      );
+    };
+    await expect(ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 })).rejects.toThrow(
+      /Unexpected group room frame/i,
+    );
+  });
+
+  it("GroupRoomPeer rejects ROOM_WELCOME maxPeers mismatch on both opener and joiner, and rejects oversized welcome peer list", async () => {
+    let welcomeFrameToSend: Uint8Array = encodeRoomWelcome({
+      myPeerNum: 1,
+      maxPeers: 8,
+      ownerPeerNum: 1,
+      peerNums: [],
+    });
+
+    const relay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 4,
+        },
+      }),
+      onGetStatus: () => ({
+        status: 200,
+        json: {
+          status: "waiting",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 4,
+          peer_count: 1,
+        },
+      }),
+      onWsConnect: (ws) => {
+        ws.send(welcomeFrameToSend, { binary: true });
+      },
+    });
+    cleanups.push(() => relay.close());
+
+    // Opener requested maxPeers: 4, relay sends ROOM_WELCOME with maxPeers: 8
+    await expect(
+      ChannelPeer.open({ relayUrl: relay.origin, mode: "relay", maxPeers: 4, timeoutMs: 2_000 }),
+    ).rejects.toThrow(/max_peers mismatch/i);
+
+    // Joiner got max_peers: 4 from GET status, relay sends ROOM_WELCOME with maxPeers: 8
+    const url = formatInviteUrl(relay.origin, "amber-lynx-4k9", generatePsk());
+    welcomeFrameToSend = encodeRoomWelcome({
+      myPeerNum: 2,
+      maxPeers: 8,
+      ownerPeerNum: 1,
+      peerNums: [1],
+    });
+    await expect(
+      ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/max_peers mismatch/i);
+
+    // Joiner got max_peers: 4, relay sends raw ROOM_WELCOME claiming maxPeers: 4 with 4 remote peers (5 total > 4)
+    welcomeFrameToSend = new Uint8Array([
+      ROOM_TAG_WELCOME,
+      0, 5, // myPeerNum = 5
+      4,    // maxPeers = 4 (max 3 remote peers)
+      0, 1, // ownerPeerNum = 1
+      4,    // count = 4 (> maxPeers - 1)
+      0, 1, 0, 2, 0, 3, 0, 4,
+    ]);
+    await expect(
+      ChannelPeer.join({ url, mode: "relay", handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/Malformed ROOM_WELCOME|protocol_error/i);
+  });
+
+  it("GroupRoomPeer closes with protocol_error when ROOM_TAG_PEER_JOINED or raced ROOM_TAG_PEER_FRAME exceeds maxPeers capacity (while allowing rejoin after leave)", async () => {
+    let openerSocket: WebSocket | null = null;
+    const relay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 3,
+        },
+      }),
+      onWsConnect: (ws) => {
+        openerSocket = ws;
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 1, maxPeers: 3, ownerPeerNum: 1, peerNums: [] }),
+          { binary: true },
+        );
+      },
+    });
+    cleanups.push(() => relay.close());
+
+    // 1. Live ROOM_TAG_PEER_JOINED past capacity (maxPeers: 3 => max 2 remote peers)
+    const p1 = await ChannelPeer.open({
+      relayUrl: relay.origin,
+      mode: "relay",
+      maxPeers: 3,
+      name: "owner",
+    });
+    cleanups.push(() => p1.close());
+    expect(openerSocket).not.toBeNull();
+
+    // Admit p2 and p3 (reaches capacity: 1 self + 2 remote = 3)
+    openerSocket!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 2), { binary: true });
+    openerSocket!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 3), { binary: true });
+
+    // If p2 leaves first, p4 fits cleanly within capacity!
+    openerSocket!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_LEFT, 2), { binary: true });
+    openerSocket!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 4), { binary: true });
+    await new Promise((res) => setTimeout(res, 40));
+    expect(p1.status).not.toBe("closed");
+
+    // Now room is full again (p1 + {p3, p4} = 3); announcing p5 MUST close with protocol_error!
+    const closedPromise = new Promise<{ reason: string }>((res) =>
+      p1.once("closed", (ev: { reason: string }) => res(ev)),
+    );
+    openerSocket!.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 5), { binary: true });
+    const closedEv = await closedPromise;
+    expect(closedEv.reason).toMatch(/protocol_error.*ROOM_PEER_JOINED exceeds room capacity/i);
+    expect(p1.status).toBe("closed");
+
+    // 2. Raced ROOM_TAG_PEER_FRAME from lower peer number past capacity MUST also close with protocol_error
+    let racedSocket: WebSocket | null = null;
+    const racedRelay = await startIsolatedMockRelay({
+      onPostCreate: () => ({
+        status: 201,
+        json: {
+          channel_id: "amber-lynx-4k9",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 3,
+        },
+      }),
+      onWsConnect: (ws) => {
+        racedSocket = ws;
+        // Welcome p4 with 2 existing peers [p2, p3] => already at maxPeers=3 capacity!
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 4, maxPeers: 3, ownerPeerNum: 2, peerNums: [2, 3] }),
+          { binary: true },
+        );
+      },
+    });
+    cleanups.push(() => racedRelay.close());
+
+    const p4 = await ChannelPeer.open({
+      relayUrl: racedRelay.origin,
+      mode: "relay",
+      maxPeers: 3,
+    });
+    cleanups.push(() => p4.close());
+    const p4Closed = new Promise<{ reason: string }>((res) =>
+      p4.once("closed", (ev: { reason: string }) => res(ev)),
+    );
+    // Inject unsolicited ROOM_TAG_PEER_FRAME from p1 (< myPeerNum 4) without ROOM_TAG_PEER_JOINED
+    racedSocket!.send(encodeRoomPeerFrame(1, new Uint8Array([0x01, 0xaa, 0xbb])), { binary: true });
+    const p4ClosedEv = await p4Closed;
+    expect(p4ClosedEv.reason).toMatch(/protocol_error.*exceeds capacity/i);
+    expect(p4.status).toBe("closed");
+  });
+
+  it("keeps 2-agent links 100% compatible with both explicit max_peers: 2 and legacy relays omitting max_peers", async () => {
+    for (const omitMaxPeers of [false, true]) {
+      const sockets: WebSocket[] = [];
+      const relay = await startIsolatedMockRelay({
+        onPostCreate: () => ({
+          status: 201,
+          json: {
+            channel_id: "amber-lynx-4k9",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+            ...(omitMaxPeers ? {} : { max_peers: 2 }),
+          },
+        }),
+        onGetStatus: () => ({
+          status: 200,
+          json: {
+            status: "waiting",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+            ...(omitMaxPeers ? {} : { max_peers: 2, peer_count: 1 }),
+          },
+        }),
+        onWsConnect: (ws) => {
+          const slot = sockets.length;
+          sockets.push(ws);
+          ws.on("message", (data, isBinary) => {
+            const other = sockets[slot === 0 ? 1 : 0];
+            if (other && other.readyState === WebSocket.OPEN) {
+              other.send(data, { binary: isBinary });
+            }
+          });
+          if (slot === 1 && sockets[0]?.readyState === WebSocket.OPEN) {
+            sockets[0].send(new Uint8Array([0x00]), { binary: true });
+          }
+        },
+      });
+      cleanups.push(() => relay.close());
+
+      const a = await ChannelPeer.open({ relayUrl: relay.origin, mode: "relay" });
+      cleanups.push(() => a.close());
+      expect(a.maxPeers).toBe(2);
+
+      const b = await ChannelPeer.join({ url: a.url, mode: "relay" });
+      cleanups.push(() => b.close());
+      expect(b.maxPeers).toBe(2);
+
+      await a.waitUntilConnected(5_000);
+      await a.send("hello legacy 1:1");
+      const r = await b.recv(5);
+      expect(r.messages[0]?.text).toBe("hello legacy 1:1");
+
+      await a.close("done");
+      await b.close("done");
+    }
+  });
+
+  it("P2pMeshHelperProcess enforces group maxPeers (3..16), maxPeers - 1 remote peer cap, and broadcast target limits", async () => {
+    const p2pBinary = findLocalCargoP2pBinary();
+
+    // Reject maxPeers === 2 on mesh helper spawn
+    await expect(
+      P2pMeshHelperProcess.spawn({
+        binaryPath: p2pBinary,
+        alpn: "ac-test-mesh-cap",
+        maxPeers: 2,
+        stun: false,
+        timeoutMs: 3_000,
+      }),
+    ).rejects.toThrow(/Invalid mesh maxPeers/i);
+
+    const { helper, endpointId, addrs } = await P2pMeshHelperProcess.spawn({
+      binaryPath: p2pBinary,
+      alpn: "ac-test-mesh-cap",
+      maxPeers: 3,
+      stun: false,
+      timeoutMs: 3_000,
+    });
+    cleanups.push(() => helper.close());
+
+    const fakeTok = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    // maxPeers: 3 => allows at most 2 remote peers
+    expect(
+      helper.addPeer({
+        peerId: 2,
+        role: "responder",
+        peerEndpointId: endpointId,
+        peerAddrs: addrs,
+        authToken: fakeTok,
+        timeoutMs: 3_000,
+      }),
+    ).toBe(true);
+    expect(
+      helper.addPeer({
+        peerId: 3,
+        role: "responder",
+        peerEndpointId: endpointId,
+        peerAddrs: addrs,
+        authToken: fakeTok,
+        timeoutMs: 3_000,
+      }),
+    ).toBe(true);
+    // 3rd remote peer (4th total > maxPeers 3) rejected locally
+    expect(
+      helper.addPeer({
+        peerId: 4,
+        role: "responder",
+        peerEndpointId: endpointId,
+        peerAddrs: addrs,
+        authToken: fakeTok,
+        timeoutMs: 3_000,
+      }),
+    ).toBe(false);
+
+    // Broadcast target limits: > maxPeers - 1 or duplicate targets rejected locally
+    const frame = new Uint8Array([0x20, 1, 2, 3]);
+    expect(helper.sendBroadcastFrame([2, 3, 4], frame)).toBe(false);
+    expect(helper.sendBroadcastFrame([2, 2], frame)).toBe(false);
+    expect(helper.sendBroadcastFrame([2, 3], frame)).toBe(true);
+  });
 });

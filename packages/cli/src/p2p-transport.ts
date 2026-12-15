@@ -1,3 +1,4 @@
+import { isValidGroupMaxPeers, isValidPeerNum } from "@agentchannel/protocol";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
@@ -349,18 +350,24 @@ export interface ReadyP2pMeshHelper {
 
 export class P2pMeshHelperProcess extends EventEmitter {
   private readonly child: ChildProcessByStdio<Writable, Readable, Readable>;
+  private readonly maxPeers: number;
+  private readonly trackedPeerIds = new Set<number>();
   private closed = false;
   private readBuf: Buffer = Buffer.alloc(0);
   private readyWaiter: ((msg: OutboundHelperControl | Error) => void) | null = null;
   private killTimer: NodeJS.Timeout | null = null;
 
-  private constructor(child: ChildProcessByStdio<Writable, Readable, Readable>) {
+  private constructor(child: ChildProcessByStdio<Writable, Readable, Readable>, maxPeers: number) {
     super();
     this.child = child;
+    this.maxPeers = maxPeers;
     this.attachListeners();
   }
 
   static async spawn(options: SpawnP2pMeshHelperOptions): Promise<ReadyP2pMeshHelper> {
+    if (!isValidGroupMaxPeers(options.maxPeers)) {
+      throw new Error(`Invalid mesh maxPeers: ${String(options.maxPeers)}`);
+    }
     const timeoutMs = options.timeoutMs ?? DEFAULT_P2P_TIMEOUT_MS;
     const child = spawn(options.binaryPath, [], {
       stdio: ["pipe", "pipe", "pipe"],
@@ -369,7 +376,7 @@ export class P2pMeshHelperProcess extends EventEmitter {
       windowsHide: true,
     });
 
-    const helper = new P2pMeshHelperProcess(child);
+    const helper = new P2pMeshHelperProcess(child, options.maxPeers);
     try {
       const readyPromise = helper.waitForReady(timeoutMs);
       helper.sendControl({
@@ -407,7 +414,13 @@ export class P2pMeshHelperProcess extends EventEmitter {
     authToken: string;
     timeoutMs?: number;
   }): boolean {
-    if (this.closed || this.child.stdin.destroyed) {
+    if (
+      this.closed ||
+      this.child.stdin.destroyed ||
+      !isValidPeerNum(params.peerId) ||
+      this.trackedPeerIds.has(params.peerId) ||
+      this.trackedPeerIds.size >= this.maxPeers - 1
+    ) {
       return false;
     }
     try {
@@ -420,6 +433,7 @@ export class P2pMeshHelperProcess extends EventEmitter {
         auth_token: params.authToken,
         timeout_ms: params.timeoutMs ?? DEFAULT_P2P_TIMEOUT_MS,
       });
+      this.trackedPeerIds.add(params.peerId);
       return true;
     } catch {
       return false;
@@ -427,6 +441,7 @@ export class P2pMeshHelperProcess extends EventEmitter {
   }
 
   removePeer(peerId: number): void {
+    this.trackedPeerIds.delete(peerId);
     if (this.closed || this.child.stdin.destroyed) {
       return;
     }
@@ -463,7 +478,7 @@ export class P2pMeshHelperProcess extends EventEmitter {
     if (
       this.closed ||
       peerIds.length === 0 ||
-      peerIds.length > 15 ||
+      peerIds.length > this.maxPeers - 1 ||
       frame.byteLength === 0 ||
       frame.byteLength > P2P_MAX_FRAME_BYTES ||
       this.child.stdin.destroyed
@@ -473,9 +488,11 @@ export class P2pMeshHelperProcess extends EventEmitter {
     const headerLen = 1 + peerIds.length * 2;
     const payload = Buffer.allocUnsafe(headerLen + frame.byteLength);
     payload[0] = peerIds.length;
+    const seen = new Set<number>();
     for (let i = 0; i < peerIds.length; i++) {
       const id = peerIds[i]!;
-      if (id < 1 || id > 65535) return false;
+      if (!isValidPeerNum(id) || seen.has(id)) return false;
+      seen.add(id);
       payload.writeUInt16BE(id, 1 + i * 2);
     }
     payload.set(frame, headerLen);
@@ -496,6 +513,7 @@ export class P2pMeshHelperProcess extends EventEmitter {
       return;
     }
     this.closed = true;
+    this.trackedPeerIds.clear();
     this.failReadyWaiter(new Error("p2p mesh helper closed"));
     try {
       if (!this.child.stdin.destroyed) {
@@ -620,8 +638,10 @@ export class P2pMeshHelperProcess extends EventEmitter {
         if (parsed.type === "peer_connected") {
           this.emit("peer_connected", { peerId: parsed.peer_id, remoteAddr: parsed.remote_addr });
         } else if (parsed.type === "peer_failed") {
+          this.trackedPeerIds.delete(parsed.peer_id);
           this.emit("peer_failed", { peerId: parsed.peer_id, message: parsed.message });
         } else if (parsed.type === "peer_disconnected") {
+          this.trackedPeerIds.delete(parsed.peer_id);
           this.emit("peer_disconnected", { peerId: parsed.peer_id, reason: parsed.reason });
         } else if (parsed.type === "closed") {
           this.handleUnexpectedClose(parsed.reason || "p2p_mesh_closed");
@@ -648,6 +668,7 @@ export class P2pMeshHelperProcess extends EventEmitter {
   private handleUnexpectedClose(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.trackedPeerIds.clear();
     this.failReadyWaiter(new Error(reason));
     try {
       if (!this.child.stdin.destroyed) {

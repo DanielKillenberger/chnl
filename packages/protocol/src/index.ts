@@ -52,6 +52,8 @@ export {
   encodeRoomPeerFrame,
   encodeRoomWelcome,
   formatPeerId,
+  isRoomFrameTag,
+  isValidGroupMaxPeers,
   isValidMaxPeers,
   isValidPeerId,
   isValidPeerNum,
@@ -60,6 +62,7 @@ export {
   MAX_MAX_PEERS,
   MAX_PEER_NAME_CHARS,
   MAX_PEER_NUM,
+  MIN_GROUP_MAX_PEERS,
   MIN_MAX_PEERS,
   normalizePeerName,
   parsePeerId,
@@ -73,6 +76,7 @@ export {
   ROOM_TAG_PEER_JOINED,
   ROOM_TAG_PEER_LEFT,
   ROOM_TAG_WELCOME,
+  type RoomMulticastOptions,
   type RoomWelcomeMessage,
 } from "./room-wire.js";
 export { formatSas, type SasFingerprint } from "./sas.js";

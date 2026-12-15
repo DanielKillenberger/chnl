@@ -505,7 +505,10 @@ export class ChannelRoom extends DurableObject<unknown> {
     if (tag === ROOM_TAG_MULTICAST) {
       let decoded: ReturnType<typeof decodeRoomMulticast>;
       try {
-        decoded = decodeRoomMulticast(bytes);
+        decoded = decodeRoomMulticast(bytes, {
+          maxPeers: meta.maxPeers ?? MAX_MAX_PEERS,
+          senderPeerNum: att.peerNum,
+        });
       } catch {
         await this.handleRoomPeerDisconnect(ws, meta, 1009, "invalid_multicast_frame", true);
         return;

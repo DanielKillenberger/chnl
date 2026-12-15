@@ -561,6 +561,15 @@ describe("ChannelRoom zero-SQLite peer data and retired-ID invariants", () => {
         expect(joiner.closed).toBeNull();
         expect(decodeRoomPeerFrame(p1.sent[0] as Uint8Array).payload).toEqual(new Uint8Array([9, 8, r]));
       }
+
+      // v0.6.2: ROOM_MULTICAST exceeding max_peers - 1 (3 targets in a max_peers=3 room) disconnects offender
+      const offender = createdPairs[createdPairs.length - 1]![1];
+      await room.webSocketMessage(
+        offender as unknown as WebSocket,
+        encodeRoomMulticast([1, 2, 3], new Uint8Array([0x20, 1, 2])).buffer,
+      );
+      expect(offender.closed).toEqual({ code: 1009, reason: "invalid_multicast_frame" });
+      expect(p1.closed).toBeNull();
     } finally {
       (globalThis as Record<string, unknown>).WebSocketPair = origWsp;
       globalThis.Response = origResponse;

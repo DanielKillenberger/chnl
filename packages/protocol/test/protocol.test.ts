@@ -27,7 +27,9 @@ import {
   generatePsk,
   InitiatorHandshake,
   isAllZero,
+  isRoomFrameTag,
   isValidChannelId,
+  isValidGroupMaxPeers,
   isValidIsoTimestamp,
   isValidMaxPeers,
   isValidMessageId,
@@ -40,6 +42,7 @@ import {
   MAX_MESSAGE_BYTES,
   MAX_P2P_ADDRS,
   MAX_SEQ,
+  MIN_GROUP_MAX_PEERS,
   normalizePeerName,
   normalizeRelayOrigin,
   P2P_ALPN_PREFIX,
@@ -52,8 +55,11 @@ import {
   randomBytes,
   RemoteSenderKey,
   ResponderHandshake,
+  ROOM_TAG_DESTROY,
+  ROOM_TAG_MULTICAST,
   ROOM_TAG_PEER_JOINED,
   ROOM_TAG_PEER_LEFT,
+  ROOM_TAG_WELCOME,
   sealMeta,
   stripFragment,
   toBase64Url,
@@ -798,6 +804,20 @@ describe("multiplayer pairwise PQ binding, Sender Keys, and room wire codecs", (
     expect(isValidMaxPeers(17)).toBe(false);
     expect(isValidMaxPeers(2.5)).toBe(false);
 
+    expect(MIN_GROUP_MAX_PEERS).toBe(3);
+    expect(isValidGroupMaxPeers(2)).toBe(false);
+    expect(isValidGroupMaxPeers(3)).toBe(true);
+    expect(isValidGroupMaxPeers(16)).toBe(true);
+    expect(isValidGroupMaxPeers(17)).toBe(false);
+    expect(isValidGroupMaxPeers(3.5)).toBe(false);
+
+    expect(isRoomFrameTag(ROOM_TAG_WELCOME)).toBe(true);
+    expect(isRoomFrameTag(ROOM_TAG_DESTROY)).toBe(true);
+    expect(isRoomFrameTag(0x00)).toBe(false);
+    expect(isRoomFrameTag(0x10)).toBe(false);
+    expect(isRoomFrameTag(0x7f)).toBe(false);
+    expect(isRoomFrameTag(0x89)).toBe(false);
+
     expect(formatPeerId(1)).toBe("p1");
     expect(parsePeerId("p16")).toBe(16);
     expect(isValidPeerId("p0")).toBe(false);
@@ -848,10 +868,79 @@ describe("multiplayer pairwise PQ binding, Sender Keys, and room wire codecs", (
       fromPeerId: "p2",
       payload,
     });
-    expect(decodeRoomMulticast(encodeRoomMulticast([2, 4, 4], payload))).toEqual({
+    expect(decodeRoomMulticast(encodeRoomMulticast([2, 4], payload))).toEqual({
       targetPeerNums: [2, 4],
       payload,
     });
+    expect(
+      decodeRoomMulticast(
+        encodeRoomMulticast([2, 4], payload, { maxPeers: 3, senderPeerNum: 1 }),
+        { maxPeers: 3, senderPeerNum: 1 },
+      ),
+    ).toEqual({
+      targetPeerNums: [2, 4],
+      payload,
+    });
+
+    // Reject ROOM_WELCOME with maxPeers === 2 or peerNums.length > maxPeers - 1 or self/duplicate peers
+    expect(() =>
+      encodeRoomWelcome({ myPeerNum: 1, maxPeers: 2, ownerPeerNum: 1, peerNums: [] }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      encodeRoomWelcome({ myPeerNum: 4, maxPeers: 3, ownerPeerNum: 1, peerNums: [1, 2, 3] }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      encodeRoomWelcome({ myPeerNum: 2, maxPeers: 4, ownerPeerNum: 1, peerNums: [1, 2] }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      encodeRoomWelcome({ myPeerNum: 3, maxPeers: 4, ownerPeerNum: 1, peerNums: [1, 1] }),
+    ).toThrow(ProtocolError);
+    // Boundary: maxPeers: 3 allows exactly 2 other peers (3 total)
+    expect(
+      decodeRoomWelcome(
+        encodeRoomWelcome({ myPeerNum: 3, maxPeers: 3, ownerPeerNum: 1, peerNums: [1, 2] }),
+      ).peerNums,
+    ).toEqual([1, 2]);
+
+    // Raw wire ROOM_WELCOME with maxPeers = 2 rejected by decodeRoomWelcome
+    const rawWelcomeMax2 = new Uint8Array([ROOM_TAG_WELCOME, 0, 1, 2, 0, 1, 0]);
+    expect(() => decodeRoomWelcome(rawWelcomeMax2)).toThrow(ProtocolError);
+
+    // Raw wire ROOM_WELCOME with maxPeers = 3 and 3 other peers (4 total > 3) rejected by decodeRoomWelcome
+    const rawWelcomeOverflow = new Uint8Array([
+      ROOM_TAG_WELCOME,
+      0, 4, // myPeerNum = 4
+      3,    // maxPeers = 3 (max 2 other peers!)
+      0, 1, // ownerPeerNum = 1
+      3,    // count = 3 (> maxPeers - 1)
+      0, 1, 0, 2, 0, 3,
+    ]);
+    expect(() => decodeRoomWelcome(rawWelcomeOverflow)).toThrow(ProtocolError);
+
+    // Reject duplicate, self, or over-capacity ROOM_MULTICAST targets on both encode and decode
+    expect(() => encodeRoomMulticast([2, 4, 4], payload)).toThrow(ProtocolError);
+    expect(() =>
+      encodeRoomMulticast([1, 2], payload, { maxPeers: 4, senderPeerNum: 1 }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      encodeRoomMulticast([2, 3, 4], payload, { maxPeers: 3, senderPeerNum: 1 }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      encodeRoomMulticast([2], payload, { maxPeers: 2 }),
+    ).toThrow(ProtocolError);
+
+    const rawMulticastDup = new Uint8Array([ROOM_TAG_MULTICAST, 2, 0, 2, 0, 2, ...payload]);
+    expect(() => decodeRoomMulticast(rawMulticastDup)).toThrow(ProtocolError);
+    const rawMulticastSelf = new Uint8Array([ROOM_TAG_MULTICAST, 2, 0, 1, 0, 2, ...payload]);
+    expect(() =>
+      decodeRoomMulticast(rawMulticastSelf, { maxPeers: 4, senderPeerNum: 1 }),
+    ).toThrow(ProtocolError);
+    const rawMulticastOverflow = new Uint8Array([
+      ROOM_TAG_MULTICAST, 3, 0, 2, 0, 3, 0, 4, ...payload,
+    ]);
+    expect(() =>
+      decodeRoomMulticast(rawMulticastOverflow, { maxPeers: 3, senderPeerNum: 1 }),
+    ).toThrow(ProtocolError);
 
     // Oversized room frame rejected
     expect(() => encodeRoomBroadcast(new Uint8Array(MAX_GROUP_FRAME_BYTES + 1))).toThrow(

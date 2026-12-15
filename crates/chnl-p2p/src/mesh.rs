@@ -11,7 +11,7 @@ use crate::stun::probe_reflexive_addr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::AtomicUsize;
@@ -183,8 +183,8 @@ where
     if alpn_str.is_empty() || alpn_str.len() > 255 {
         return Err("invalid ALPN length".to_string());
     }
-    if !(2..=MAX_MESH_PEERS).contains(&max_peers) {
-        return Err(format!("max_peers must be between 2 and {MAX_MESH_PEERS}"));
+    if !(3..=MAX_MESH_PEERS).contains(&max_peers) {
+        return Err(format!("max_peers must be between 3 and {MAX_MESH_PEERS}"));
     }
     let max_remote_peers = (max_peers - 1) as usize;
     let alpn = Arc::new(alpn_str.into_bytes());
@@ -552,6 +552,19 @@ where
                         send_to_mesh_peer(peer_id, shared, &mut peers, &pending_accepts, &stdout_tx);
                     }
                     Some(Ok(IpcFrame::BroadcastData { peer_ids, payload })) => {
+                        if peer_ids.len() > max_remote_peers {
+                            final_result = Err(format!(
+                                "broadcast target count ({}) exceeds mesh capacity ({max_remote_peers})",
+                                peer_ids.len()
+                            ));
+                            break;
+                        }
+                        let mut seen = HashSet::with_capacity(peer_ids.len());
+                        if !peer_ids.iter().all(|id| seen.insert(*id)) {
+                            final_result =
+                                Err("duplicate peer_id in broadcast targets".to_string());
+                            break;
+                        }
                         let shared = Arc::new(payload);
                         for peer_id in peer_ids {
                             send_to_mesh_peer(
