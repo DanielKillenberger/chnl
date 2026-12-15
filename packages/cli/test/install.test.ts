@@ -880,9 +880,16 @@ describe("CLI install and config helpers", () => {
         seedStrictConfig(valid(home));
         mkdirSync(join(broken(home), ".."), { recursive: true });
         writeFileSync(broken(home), "{", "utf8");
-        expect(() => runInstall({ homeDir: home, ...(target ? { target } : {}) })).toThrow(
-          new RegExp(`^Could not update .*\\(${broken(home)}\\): .*Updated: .*\\(${valid(home)}\\)\\.$`),
-        );
+        let message = "";
+        try {
+          runInstall({ homeDir: home, ...(target ? { target } : {}) });
+        } catch (err) {
+          message = (err as Error).message;
+        }
+        expect(message.startsWith("Could not update ")).toBe(true);
+        const [failedPart, updatedPart = ""] = message.split(" Updated: ");
+        expect(failedPart).toContain(`(${broken(home)}): `);
+        expect(updatedPart).toContain(`(${valid(home)})`);
         expect(readFileSync(broken(home), "utf8")).toBe("{");
         expect(readMcp(valid(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
         expectStrictPreserved(valid(home));
