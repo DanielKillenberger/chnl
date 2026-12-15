@@ -183,6 +183,7 @@ export class GroupRoomPeer extends EventEmitter {
 
   private state: PeerState = "waiting";
   private closedReason?: string;
+  private localProtocolError: string | null = null;
   private connectedAt: number | null = null;
   private hasSentOutbound = false;
   private hasReceivedInbound = false;
@@ -395,15 +396,13 @@ export class GroupRoomPeer extends EventEmitter {
     return this.enqueuePreJoinMessage(text, redacted);
   }
 
-  private formatClosedBeforeError(prefix: string, reason?: string): Error {
-    return new Error(
-      reason && reason.startsWith("protocol_error:") ? `${prefix}: ${reason}` : prefix,
-    );
+  private formatClosedBeforeError(prefix: string): Error {
+    return new Error(this.localProtocolError ? `${prefix}: ${this.localProtocolError}` : prefix);
   }
 
   async waitForWelcome(timeoutMs = 15_000): Promise<void> {
     if (this.state === "closed") {
-      throw this.formatClosedBeforeError("Room closed before welcome", this.closedReason);
+      throw this.formatClosedBeforeError("Room closed before welcome");
     }
     if (this.welcomeReceived) {
       return;
@@ -421,14 +420,14 @@ export class GroupRoomPeer extends EventEmitter {
       if (timer) clearTimeout(timer);
     }
     if (this.status === "closed") {
-      throw this.formatClosedBeforeError("Room closed before welcome", this.closedReason);
+      throw this.formatClosedBeforeError("Room closed before welcome");
     }
   }
 
   async waitUntilConnected(timeoutMs = 15_000): Promise<void> {
     await this.waitForWelcome(timeoutMs);
     if (this.state === "closed") {
-      throw this.formatClosedBeforeError("Room closed before connected", this.closedReason);
+      throw this.formatClosedBeforeError("Room closed before connected");
     }
     if (this.connectedSettled) {
       return;
@@ -447,6 +446,9 @@ export class GroupRoomPeer extends EventEmitter {
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+    if (this.status === "closed" && this.localProtocolError) {
+      throw this.formatClosedBeforeError("Room closed before connected");
     }
   }
 
@@ -963,7 +965,7 @@ export class GroupRoomPeer extends EventEmitter {
         return;
       }
       if (!isBinary) {
-        this.finalizeClose("protocol_error: non-binary frame", true);
+        this.finalizeClose("protocol_error: non-binary frame", true, false, true);
         return;
       }
       this.handleWsFrame(toUint8Array(data));
@@ -989,7 +991,7 @@ export class GroupRoomPeer extends EventEmitter {
 
   private handleWsFrame(frame: Uint8Array): void {
     if (frame.length === 0) {
-      this.finalizeClose("protocol_error: empty frame", true);
+      this.finalizeClose("protocol_error: empty frame", true, false, true);
       return;
     }
 
@@ -1088,7 +1090,7 @@ export class GroupRoomPeer extends EventEmitter {
       throw new ProtocolError("INVALID_FRAME", `Unknown room frame tag: 0x${tag.toString(16)}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "protocol_error";
-      this.finalizeClose(`protocol_error: ${msg}`, true);
+      this.finalizeClose(`protocol_error: ${msg}`, true, false, true);
     }
   }
 
@@ -2231,6 +2233,8 @@ export class GroupRoomPeer extends EventEmitter {
         this.finalizeClose(
           `protocol_error: ${this.initialAuthFailureMessage ?? "handshake_auth_failed"}`,
           true,
+          false,
+          true,
         );
         return;
       }
@@ -2313,7 +2317,12 @@ export class GroupRoomPeer extends EventEmitter {
     }
   }
 
-  private finalizeClose(reason: string, closeSocket: boolean, clearUnread = false): void {
+  private finalizeClose(
+    reason: string,
+    closeSocket: boolean,
+    clearUnread = false,
+    isLocalProtocolError = false,
+  ): void {
     if (this.state === "closed") {
       if (clearUnread) {
         this.clearUnread();
@@ -2322,6 +2331,9 @@ export class GroupRoomPeer extends EventEmitter {
     }
     this.state = "closed";
     this.closedReason = reason;
+    if (isLocalProtocolError) {
+      this.localProtocolError = reason;
+    }
     this.inviteUrl = null;
 
     if (clearUnread) {
@@ -2368,11 +2380,11 @@ export class GroupRoomPeer extends EventEmitter {
 
     if (!this.welcomeSettled) {
       this.welcomeSettled = true;
-      this.rejectWelcome(this.formatClosedBeforeError("Room closed before welcome", reason));
+      this.rejectWelcome(this.formatClosedBeforeError("Room closed before welcome"));
     }
     if (!this.connectedSettled) {
       this.connectedSettled = true;
-      this.rejectConnected(this.formatClosedBeforeError("Room closed before connected", reason));
+      this.rejectConnected(this.formatClosedBeforeError("Room closed before connected"));
     }
 
     for (const [, resolve] of this.pendingAcks) {

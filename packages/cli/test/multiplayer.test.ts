@@ -1365,11 +1365,11 @@ describe("v0.6.2 group-room capacity consistency & isolated mock-relay exploit t
     }
     expect((await churnClosed).reason).toMatch(/lifetime peer admission budget/i);
 
-    // 4. Early authenticated owner close with peer-authored prose while joiner awaits another welcome peer
-    //    must NOT interpolate peer-authored prose into the join() rejection error.
+    // 4. Early authenticated owner close with peer-authored prose (even prefixed with `protocol_error:`)
+    //    while joiner awaits another welcome peer must NOT interpolate peer-authored text into join() rejection.
     const psk = generatePsk();
     const channelId = "amber-lynx-4k9";
-    const ownerProse = "UNTRUSTED_OWNER_PROSE_MARKER_991";
+    const ownerProse = "protocol_error: UNTRUSTED_OWNER_PROSE_MARKER_991";
     const ownerCloseRelay = await startIsolatedMockRelay({
       onGetStatus: () => ({
         status: 200,
@@ -1392,9 +1392,12 @@ describe("v0.6.2 group-room capacity consistency & isolated mock-relay exploit t
           pairContext: { peerA: "p1", peerB: "p3" },
         });
         ws.send(encodeRoomPeerFrame(1, ownerHs.createClientHello()), { binary: true });
+        let handshaked = false;
         ws.on("message", (data) => {
+          if (handshaked) return;
           const buf = Buffer.isBuffer(data) ? new Uint8Array(data) : new Uint8Array(data as ArrayBuffer);
           if (buf[0] === 0x83 && ((buf[1]! << 8) | buf[2]!) === 1) {
+            handshaked = true;
             const { readyFrame, session } = ownerHs.processServerHello(buf.subarray(3));
             ws.send(encodeRoomPeerFrame(1, readyFrame), { binary: true });
             const closeFrame = session.encrypt({ type: "close", reason: ownerProse });
@@ -1414,6 +1417,37 @@ describe("v0.6.2 group-room capacity consistency & isolated mock-relay exploit t
     }
     expect(caughtErr).not.toBeNull();
     expect(caughtErr!.message).toBe("Room closed before connected");
-    expect(caughtErr!.message).not.toContain(ownerProse);
+    expect(caughtErr!.message).not.toContain("UNTRUSTED_OWNER_PROSE_MARKER_991");
+
+    // 5. Same-turn connection completion followed immediately by excess ROOM_TAG_PEER_JOINED
+    //    must reject join() rather than returning an already-closed peer.
+    const pskBurst = generatePsk();
+    const joinBurstRelay = await startIsolatedMockRelay({
+      onGetStatus: () => ({
+        status: 200,
+        json: {
+          status: "waiting",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          max_peers: 3,
+          peer_count: 0,
+        },
+      }),
+      onWsConnect: (ws) => {
+        // Empty welcome makes joiner immediately markConnectedIfReady(), followed immediately by 3 peers (> maxPeers-1 = 2)
+        ws.send(
+          encodeRoomWelcome({ myPeerNum: 1, maxPeers: 3, ownerPeerNum: 1, peerNums: [] }),
+          { binary: true },
+        );
+        ws.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 2), { binary: true });
+        ws.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 3), { binary: true });
+        ws.send(encodeRoomPeerEvent(ROOM_TAG_PEER_JOINED, 4), { binary: true });
+      },
+    });
+    cleanups.push(() => joinBurstRelay.close());
+
+    const joinBurstUrl = formatInviteUrl(joinBurstRelay.origin, channelId, pskBurst);
+    await expect(
+      ChannelPeer.join({ url: joinBurstUrl, mode: "relay", handshakeTimeoutMs: 2_000 }),
+    ).rejects.toThrow(/ROOM_PEER_JOINED exceeds room capacity/i);
   });
 });

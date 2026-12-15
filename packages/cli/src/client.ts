@@ -377,6 +377,7 @@ export class ChannelPeer extends EventEmitter {
   private session: ChannelSession | null = null;
   private state: PeerState = "waiting";
   private closedReason?: string;
+  private unexpectedRoomFrameError: string | null = null;
   private connectedAt: number | null = null;
   private hasSentOutbound = false;
   private hasReceivedInbound = false;
@@ -1038,6 +1039,9 @@ export class ChannelPeer extends EventEmitter {
     } finally {
       if (timer) clearTimeout(timer);
     }
+    if (this.status === "closed" && this.unexpectedRoomFrameError) {
+      throw new Error(`Channel closed before connected: ${this.unexpectedRoomFrameError}`);
+    }
   }
 
   async send(text: string, ackTimeoutOrOptions?: number | SendOptions): Promise<SendResult> {
@@ -1345,10 +1349,9 @@ export class ChannelPeer extends EventEmitter {
         throw new ProtocolError("INVALID_FRAME", "Empty frame on 2-agent channel");
       }
       if (isRoomFrameTag(frame[0]!)) {
-        throw new ProtocolError(
-          "INVALID_FRAME",
-          `Unexpected group room frame (0x${frame[0]!.toString(16)}) on 2-agent channel`,
-        );
+        const msg = `Unexpected group room frame (0x${frame[0]!.toString(16)}) on 2-agent channel`;
+        this.unexpectedRoomFrameError = `protocol_error: ${msg}`;
+        throw new ProtocolError("INVALID_FRAME", msg);
       }
       if (this.state === "waiting") {
         if (this.role === "initiator" && this.initiatorHs) {
@@ -1966,8 +1969,8 @@ export class ChannelPeer extends EventEmitter {
       this.connectedSettled = true;
       this.rejectConnected(
         new Error(
-          reason.startsWith("protocol_error: Unexpected group room frame")
-            ? `Channel closed before connected: ${reason}`
+          this.unexpectedRoomFrameError
+            ? `Channel closed before connected: ${this.unexpectedRoomFrameError}`
             : "Channel closed before connected",
         ),
       );
