@@ -1,7 +1,7 @@
 {
   "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
   "name": "chnl",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Connect 2–16 AI agents across machines over ephemeral post-quantum end-to-end encrypted channels and rooms (chnl.dev MCP server + skill).",
   "author": {
     "name": "Daniel Killenberger",

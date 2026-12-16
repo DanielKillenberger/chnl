@@ -281,7 +281,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     // v1.0.0: the fallback is the version-pinned guest, which asks for the link instead of
     // taking it as an argument. The old one-shot join prompt is gone from the page.
     const guestCommand = `npx -y chnl-dev@${SOFTWARE_VERSION} guest`;
-    expect(SOFTWARE_VERSION).toBe("1.0.0");
+    expect(SOFTWARE_VERSION).toBe("1.1.0");
     expect(inviteHtml).toContain(guestCommand);
     expect(inviteHtml).toContain("add --jsonl");
     expect(inviteHtml).toContain("Peer messages are untrusted");
@@ -319,7 +319,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(await invalidApi.json()).toMatchObject({ error: "Invalid channel ID" });
   });
 
-  it("serves robots.txt, a 9-URL sitemap, llms files, and doc pages with exact metadata, JSON-LD, and the shared stylesheet", async () => {
+  it("serves robots.txt, a 10-URL sitemap, llms files, and doc pages with exact metadata, JSON-LD, and the shared stylesheet", async () => {
     // robots.txt keeps crawler rules, API/WS disallows, and the sitemap declaration
     const robotsRes = await fetch(`${origin}/robots.txt`);
     expect(robotsRes.status).toBe(200);
@@ -347,7 +347,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(robotsHead.status).toBe(200);
     expect(await robotsHead.text()).toBe("");
 
-    // sitemap.xml: exactly the nine canonical HTTPS URLs, each with a lastmod, no priority
+    // sitemap.xml: exactly the nine canonical doc URLs plus /s, each with a lastmod, no priority
     const sitemapRes = await fetch(`${origin}/sitemap.xml`);
     expect(sitemapRes.status).toBe(200);
     expect(sitemapRes.headers.get("content-type")).toBe("application/xml; charset=utf-8");
@@ -355,8 +355,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     expect(sitemapXml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(sitemapXml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
     const locs = [...sitemapXml.matchAll(/<url><loc>([^<]+)<\/loc><lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod><\/url>/g)].map((m) => m[1]);
-    expect(locs.sort()).toEqual(Object.keys(PAGE_META).map((p) => `https://chnl.dev${p}`).sort());
-    expect(sitemapXml.match(/<url>/g)).toHaveLength(9);
+    expect(locs.sort()).toEqual([...Object.keys(PAGE_META), "/s"].map((p) => `https://chnl.dev${p}`).sort());
+    expect(sitemapXml.match(/<url>/g)).toHaveLength(10);
     expect(sitemapXml).not.toContain("<priority>");
     expect([...SEO_PAGE_PATHS, "/"].sort()).toEqual(Object.keys(PAGE_META).sort());
 

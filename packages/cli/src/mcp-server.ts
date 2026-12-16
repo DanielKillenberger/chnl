@@ -63,6 +63,7 @@ import {
   REDACTED_PLACEHOLDER_RE,
   redactSecrets,
   scanSecrets,
+  SECRET_LINK_HINT,
 } from "./dlp.js";
 import {
   DEFAULT_APPROVAL_TIMEOUT_MS,
@@ -786,10 +787,18 @@ export class AgentChannelMcpRuntime {
     const redactedText = hasFindings
       ? (decision.redacted_preview ?? redactSecrets(req.text).text)
       : decision.text;
+    // A draft with a finding that the caller did not ask to redact: every way it ends up blocked
+    // points the agent at the person-to-person route instead.
+    const unredacted = hasFindings && !req.redact;
     const blocked = (reason: string, extra: Record<string, unknown> = {}): PreparedOutbound => ({
       ok: false,
       reason,
-      payload: { blocked: true, reason, ...extra },
+      payload: {
+        blocked: true,
+        reason,
+        ...extra,
+        ...(unredacted ? { secret_link_hint: SECRET_LINK_HINT } : {}),
+      },
     });
     const findingFields = {
       ...(findings.length > 0 ? { findings } : {}),
@@ -812,7 +821,6 @@ export class AgentChannelMcpRuntime {
       });
     }
 
-    const unredacted = hasFindings && !req.redact;
     const autoRedacted = hasFindings && req.redact;
     if (decision.action !== "hold" && !req.review) {
       return {
@@ -3158,6 +3166,7 @@ export class AgentChannelMcpRuntime {
                   label: f.label,
                 })),
                 hint: "Files with detected secrets are never sent and have no override. Remove the secret from the file and share it again.",
+                secret_link_hint: SECRET_LINK_HINT,
               });
             }
             staged = this.artifacts.stage(channel_id, target, bytes, ext);
