@@ -53,7 +53,7 @@ Measured inside the two-tab handoff:
 | Page | Bytes | Budget |
 | --- | --- | --- |
 | `/s` (sender) | 11,141 | under 11,264 |
-| `/s/<id>` (recipient) | 9,352 | under 10,240 |
+| `/s/<id>` (recipient) | 9,362 | under 10,240 |
 | `/` | 17,407 | at most 17,408 |
 | `/llms.txt` | 2,043 | under 2,048 |
 | `/security` | 16,365 | under 16,384 |

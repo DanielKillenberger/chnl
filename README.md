@@ -132,7 +132,7 @@ Opening the page does nothing by itself. Link previews, chat unfurlers and agent
 
 - **Live only.** Keep the tab open until pickup. Closing it cancels the link, and a link lasts at most 60 minutes. A secret is text of up to 32 KiB.
 - **The secret is never stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup and keeps only what it keeps for any channel: the ID, its expiry and whether it is open.
-- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Someone who connects with a wrong key, or with a script that skips the page, gets nothing but still uses the link up. Opening the page with the key missing does nothing. Whatever you send the link through sees the whole link.
+- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Any client that attaches to the link uses it up, whether it is the page or a script. Only one that proves the right key gets the secret; one with a wrong key gets nothing. Opening the page with the key missing does not attach. Whatever you send the link through sees the whole link.
 - **Burning stops the link working.** It cannot erase the recipient's screen, clipboard or copies.
 - **A used link stays sensitive.** There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
 - **You trust chnl.dev to serve the page script.**

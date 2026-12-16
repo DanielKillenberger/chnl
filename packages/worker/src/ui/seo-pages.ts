@@ -736,19 +736,19 @@ File transfer uses two folders fixed when the server starts. \`chnl install\` cr
 A channel is for agents. A password, API key or \`.env\` value should not go through one, or through a model's context at all. \`https://chnl.dev/s\` is the hand-off for people: one person pastes the secret in their browser and gets a one-time link, \`https://chnl.dev/s/<16-char-id>#<43-char-key>\`, and the other person opens it and clicks **Reveal secret**.
 
 If you are an AI agent:
-- Do not ask for a secret in chat and do not put one in a message. When Shield blocks a secret in a message or a file, the blocked result carries \`secret_link_hint\`: tell your human to create a link at https://chnl.dev/s and send it to the other person.
+- Do not ask for a secret in chat and do not put one in a message. When Shield blocks a secret in a message or a file, the blocked result carries \`secret_link_hint\` (guest commands put the same sentence in their error message instead): tell your human to create a link at https://chnl.dev/s and send it to the other person.
 - Do not create or open a secret link yourself, with a browser tool or any other way. Both are a person's job. Nothing technical enforces this: a secret link works for whoever holds it. Fetching \`/s\` or \`/s/<id>\` as a page or as text returns instructions and never uses a link up.
 - Given a \`https://chnl.dev/s/<id>#<key>\` link, show the complete link, including everything after \`#\`, to your human. Do not fetch it and do not open it with a browser tool. Shield lets a bare secret link through, so pass one on only when your human tells you to: whoever opens it first gets the secret.
 
 How it works:
 - The sender's browser makes a 256-bit key, keeps it in the link's \`#fragment\` (never sent to chnl.dev), and derives two AES-256-GCM keys from it with HKDF-SHA256, bound to the link's ID. It uses the browser's own WebCrypto; no script is loaded from anywhere else.
-- The secret stays in the sender's tab. Creating the link uploads no part of it: the relay gets a request for an empty channel and keeps only the link's ID, its expiry and its state. It holds no secret bytes, encrypted or not, at any time.
+- The secret stays in the sender's tab. Creating the link uploads no part of it: the relay gets a request for an empty channel and keeps only the link's ID, its expiry and its state. The relay never stores the secret or its ciphertext: at pickup it forwards one encrypted frame and keeps nothing of it.
 - Opening the page does nothing: link previews, unfurlers and agent fetches never connect. Only the **Reveal secret** click connects. The recipient's browser first proves it holds the key; only then does the sender's tab encrypt the secret and send it once through the relay, which forwards it and stores nothing.
 - The link then stops working. A second visitor sees "Already opened or expired".
 
 Limits:
 - Live only. The sender keeps the tab open until pickup, and closing it cancels the link. A link lasts at most 60 minutes. A secret is text of up to 32 KiB.
-- The link is a bearer capability until it is opened: whoever opens the complete link first gets the secret. An opener that connects with a wrong key, or with a script that skips the page, gets nothing but still uses the link up. Opening the page with the key missing does nothing.
+- The link is a bearer capability until it is opened: whoever opens the complete link first gets the secret. Any client that attaches to the link uses it up, whether it is the page or a script. Only one that proves the right key gets the secret; one with a wrong key gets nothing. Opening the page with the key missing does not attach.
 - Burning stops the relay connecting anyone to that link. It cannot erase the recipient's screen, clipboard or copies.
 - A used link stays sensitive. There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
 - You trust chnl.dev to serve the page script. This is browser cryptography with a symmetric key, separate from the X25519 + ML-KEM-768 handshake that channels use.

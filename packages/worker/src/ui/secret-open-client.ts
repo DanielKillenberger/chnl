@@ -128,7 +128,7 @@ void (async () => {
     const { status, peer_count } = (await res.json()) as { status?: string; peer_count?: number };
     // Only the relay's own answer about this link ends the page. A failed or rate-limited check
     // says nothing about the link, so Reveal stays and reports.
-    if (stage === "gate" && (res.ok || res.status === 404) && !(status === "waiting" && peer_count === 1)) gone();
+    if (stage === "gate" && (res.status === 200 || res.status === 404) && !(status === "waiting" && peer_count === 1)) gone();
   } catch {
     // Offline or blocked: the Reveal click reports it.
   }
