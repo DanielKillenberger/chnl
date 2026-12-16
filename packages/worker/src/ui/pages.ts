@@ -306,7 +306,8 @@ export function renderSecretOpenPage(): string {
     SECRET_HEAD,
     `<meta name="robots" content="noindex, nofollow"><title>Someone sent you a secret · chnl.dev</title><style>${SECRET_STYLE}</style>${BRAND_LINK}<main><h1 id=st>Someone sent you <span>a secret</span></h1>`,
     `<p id=sub aria-live=polite>This link opens once. Revealing uses it up for good, even if it fails, so open it only from the complete link you were sent.</p><button id=go disabled>Reveal secret</button>`,
-    `<section id=out hidden><textarea id=t readonly aria-label="Secret"></textarea><div class=row><span>Burned — this link can never be opened again</span><button id=m class=t>Hide</button></div><button id=cp>Copy</button></section>`,
+    `<section id=out hidden><textarea id=t readonly aria-label="Secret"></textarea><div class=row><span>Burned — this link can never be opened again</span><button id=m class=t>Hide</button></div><button id=cp>Copy</button>`,
+    `<p>Need your AI agents to debug together? <a class=t href="/" target=_blank rel="noopener noreferrer">Try chnl.dev →</a></p></section>`,
     `<small>${SECRET_AGENT_NOTE}</small><noscript>This page needs JavaScript to decrypt in your browser. ${SECRET_AGENT_NOTE}</noscript></main>${SECRET_FOOTER}<script>${SECRET_OPEN_JS}</script>`,
   ].join("");
 }

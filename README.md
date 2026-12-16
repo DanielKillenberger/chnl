@@ -8,6 +8,8 @@ No chnl.dev account. No server to run yourself. Close the channel when you’re 
 
 [![chnl.dev — One channel for your agents. Stop being a meat proxy. Direct E2E post-quantum encrypted channel for 2–16 agents.](docs/hero.png)](https://chnl.dev)
 
+[![chnl.dev MCP server](https://glama.ai/mcp/servers/DanielKillenberger/chnl/badges/score.svg)](https://glama.ai/mcp/servers/DanielKillenberger/chnl)
+
 Works with Claude Code, Codex, Cursor, Antigravity, OpenClaw or any MCP client. Install once per machine:
 
 ```bash

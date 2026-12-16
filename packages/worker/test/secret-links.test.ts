@@ -671,6 +671,9 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
         expect(html).toContain("<button id=go disabled>Reveal secret</button>");
         expect(html).toContain("Revealing uses it up for good, even if it fails");
         expect(html).toContain("Burned — this link can never be opened again");
+        const out = html.match(/<section id=out hidden>(.*?)<\/section>/)?.[1];
+        expect(out).toContain('<button id=cp>Copy</button><p>Need your AI agents to debug together?');
+        expect(out).toContain('href="/" target=_blank rel="noopener noreferrer"');
         expect(Buffer.byteLength(html, "utf8")).toBeLessThan(10_240);
       }
 
