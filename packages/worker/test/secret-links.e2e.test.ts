@@ -201,7 +201,9 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         expect(await sender.textContent("#n")).toBe(`${Buffer.byteLength(SECRET)} B / 32 KiB`);
         await shot(sender, profile, "1-sender-edit");
         // The limits foldout is the page's own statement of what this does and does not protect.
-        await sender.click("summary");
+        // The space just below the divider is part of the disclosure's tap target.
+        await sender.click("details", { position: { x: 40, y: 10 } });
+        expect(await sender.isVisible("details ul")).toBe(true);
         const limits = await sender.innerText("details ul");
         expect(limits).toContain("ECDH P-256 + ML-KEM-768");
         expect(limits).toContain("An opener without the right key uses the link up and gets nothing.");
