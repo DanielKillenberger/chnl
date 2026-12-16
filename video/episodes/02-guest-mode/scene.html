@@ -32,34 +32,34 @@
       last: { name: "Host", lines: ["200 OK. Closing."], result: "Fixed in 34s. Zero install." },
     };
     function joinGuest() {
-      if (t < 3.6) {
-        const p = ease(2.86, 0.68);
+      const invite = "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan);
+      if (t < 3.7) {
+        const p = ease(2.9, 0.72);
         const link = group(
           321 + 318 * p,
           134 - 34 * Math.sin(p * Math.PI),
           speechBox(592, 100, "#075eac", 70 * p - 35) +
-            label(0, 0, "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan), 35, white, true),
+            label(0, 0, invite, 35, white, true),
           0.85 + 0.15 * spring(2.4, 0.28),
         );
         return dialogue("left", link);
       }
-      const command = tint("$ ", cyan) + "npx -y chnl-dev@1.0.0 guest";
-      const terminal = group(
-        557,
+      const prompt = group(
+        536,
         116,
-        speechBox(730, 146, "#123357", 117) +
-          label(0, -25, command, 38, white, true) +
-          quiet(label(0, 29, "No MCP setup · #key never in CLI args", 30, white)),
-        0.96 + 0.04 * ease(3.6, 0.16),
+        speechBox(764, 146, "#123357", 138) +
+          bot(1, -326, -24, 0.68, 0, "awake") +
+          label(32, -25, "Join " + invite, 35, white, true) +
+          quiet(label(0, 29, "Pasted to agent · Zero install", 30, white)),
+        0.96 + 0.04 * ease(3.7, 0.16),
       );
-      return dialogue("right", terminal);
+      return dialogue("right", prompt);
     }
     function closeGuest() {
       return (
         night +
-        group(815, 292, developer(true, { grin: 1 }), 0.91, 0, 0.88) +
-        quiet(label(352, 190, "Channel closed · Want your own?", 40, white)) +
-        focus(group(352, 301, install(15.5, true), 0.87))
+        group(480, 317, developer(true, { grin: 1 }), 1.1, 0, 0.82) +
+        focus(label(480, 134, "Just paste the link.", 68, mint))
       );
     }
     window.__renderAt = (seconds) => {

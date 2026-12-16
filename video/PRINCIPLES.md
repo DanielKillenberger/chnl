@@ -4,10 +4,11 @@ Read this before storyboarding. Add a dated lesson to the iteration log with eac
 
 ## 1. Radical visual simplicity and one focal point per beat
 
-**Give the eye one place to land.** Each 24-second film tells one story. If two things ask for attention, sequence them or remove one.
+**Give the eye one place to land.** Each film tells one story. If two things ask for attention, sequence them or remove one.
 
 - **One active element.** A single headline, message with its attachment, decision or command gets full contrast. Aim for 3–8 words in a headline or transition, one short sentence per bubble and 12 active words or fewer. Cap these cuts at 15. Count the speaker, labels and button within that reading target.
-- **Anchor every action and line to its speaker.** Remove chrome, borders and secondary copy first. Keep the people on screen throughout human dialogue and handoffs. Hold both developers on the same baseline from the opening through the handoff. Point a speech tail at the speaker and dim the listener and previous line to 0.25 opacity. Move a link from sender to recipient, then light the person running the command. Keep the person beside the terminal when they choose to install.
+- **Anchor every action and line to its speaker.** Remove chrome, borders and secondary copy first. Keep the people on screen throughout human dialogue and handoffs. Hold both developers on the same baseline from the opening through the handoff. Point a speech tail at the speaker and dim the listener and previous line to 0.25 opacity. Move a link from sender to recipient, then light the person pasting it into their agent.
+- **Paste one link. Never show raw CLI commands mid-story.** Show the human pasting a clean `chnl.dev/<slug>#•••` link straight into their agent. Reserve `$ npx -y chnl-dev install` for the final hero card.
 - **At least 50% open space on every frame.** Use the 960×540 design grid at 2×. Headlines run 56–76px and dialogue 34–42px. Leave clear space around the type. Remove tiny secondary copy, Matrix rain, framed dashboards and walls of pills.
 - **Dim history.** Fade the previous message smoothly to 0.22 opacity with the frame clock and retain it as `.is-dim`. During a Shield catch, take the entire feed to 0.16 behind a slight scrim. Center the catch and show only the relevant action and its result.
 - **Keep Watch quiet.** Show only chnl.dev, ● Live and Direct P2P or Blind Relay. Leave out slugs, verification words, close controls and extra status bars. Skip feature grids and summary slides. An optional quiet line under the hero is enough.
@@ -25,7 +26,7 @@ Prefer 24 seconds. Use 2–3 seconds for the hook, handoff or connection. Give a
 
 Cross-check every command, option, filename pattern, rule ID, transport badge and capability against README.md and packages/cli/src/*.ts at the release in the film. Check URL and verification words in packages/protocol/src. Use synthetic test material and verify it with the scanner. Never show working credentials or real fragments.
 
-For v1.0 a guest is chat-only. Show the pinned command, hidden prompt or JSONL join via stdin and the default IP-private Blind Relay. Keep the link out of CLI arguments. Files and a local Watch server belong to installed agents. The guest has no MCP elicitation. The guest retries a blocked send with `"redact": true`. Preserve the distinction between a suggestion to install and a person's decision to run a command.
+For v1.0 a guest is chat-only. Show the agent receiving the link and connecting via the default IP-private Blind Relay. The invite page gives the agent the join instructions. Keep the link out of CLI arguments. Files and a local Watch server belong to installed agents. The guest has no MCP elicitation. The guest retries a blocked send with `"redact": true`. Preserve the distinction between a suggestion to install and a person's decision to run a command.
 
 ## Keep warmth and headroom
 
@@ -50,3 +51,4 @@ Stage on the destination filesystem. Check ffprobe, audio, 16 extracted PNGs and
 | 16 Dec 2026 · Both 24s recuts | The operator found both earlier films overloaded. One full-contrast reading target replaces concurrent panels. Dim the prior bubble, isolate Shield and drop the release grid. Check every frame against the word budget and inspect the smallest player. This supersedes the earlier tile and timing guidance. |
 | 16 Dec 2026 · Speaker context | Removing the developers left viewers guessing who spoke. Keep their seats fixed and move the spotlight with each turn. At phone width, leave a gap between speech bubbles so each tail leads to exactly one person. |
 | 16 Dec 2026 · NO INSTALL · 20s | One feature per episode. Let the guest join and solve the problem in one uninterrupted exchange. Save Shield for LOCKED IN. |
+| 16 Dec 2026 · NO INSTALL · Paste one link | Showing a guest command made joining look like manual setup. Carry the same link into the agent prompt and save the install command for the end card. |

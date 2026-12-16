@@ -1,12 +1,12 @@
 export default function compose({ bed, note, chime, chord, sweep, pop, click, check }) {
   bed(
-    [0, 2.4, 3.6, 5.6, 7.6, 9.8, 11.9, 13.8, 16.4, 18.3, 20],
+    [0, 2.4, 3.7, 5.6, 7.6, 9.8, 11.9, 13.8, 16.4, 18.3, 20],
     [98, 110, 130.81, 146.83, 98, 110, 146.83, 98, 110, 130.81],
     (i) => i >= 2,
   );
   note(0.01, 82, 0.72, 0.14, 0, 65);
   pop(2.4, 494, -0.22);
-  click(3.6);
+  click(3.7);
   sweep(5.52, 0.45, 0.19);
   chord(5.6, 293.66, 2, 0.095);
   chime(5.8, 880, 0.072);
@@ -15,8 +15,7 @@ export default function compose({ bed, note, chime, chord, sweep, pop, click, ch
   pop(11.9, 784, -0.26);
   chord(11.96, 293.66, 1.9, 0.1);
   chime(13.8, 494, 0.1);
-  check(15.5);
   sweep(16.3, 0.48, 0.19);
-  chord(16.4, 261.63, 3.3, 0.096);
+  chord(16.4, 261.63, 3.3, 0.095);
   check(18.3);
 }
