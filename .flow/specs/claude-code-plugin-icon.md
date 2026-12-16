@@ -12,7 +12,7 @@ The chnl plugin ships the operator-approved Plugin Directory icon, so `claude pl
 
 - **R1:** `.claude-plugin/icon.png` is byte-identical to the operator-approved Option A (1024×1024 PNG, full-bleed blue gradient `#38a8ff` → `#0063d9`, centred white chain-link and sparkle at 84% scale; sha256 `60998f2c5b6b652cdb8398e733496bfe1845fead7fa6ac56c6f45c85057dc761`).
 - **R2:** `claude plugin validate --strict --profile directory .` reports `✔ These checks found nothing to report` and `✔ Validation passed` (before this change it failed on `ICON_MISSING`).
-- **R3:** `scripts/check-plugin-manifests.mjs` (run by `pnpm test`) fails unless `.claude-plugin/icon.png` exists, is under 2 MiB, starts with the PNG signature and an `IHDR` chunk, and is square with a side of 512–2048 px.
+- **R3:** `scripts/check-plugin-manifests.mjs` (run by `pnpm test`) fails unless `.claude-plugin/icon.png` exists, is under 2 MiB, starts with the PNG signature and a complete `IHDR` chunk (length 13, at least 33 bytes in the file), and is square with a side of 512–2048 px.
 - **R4:** `.claude-plugin/plugin.json` gains no `icon` key (the validator finds `.claude-plugin/icon.png` by path, and the SchemaStore manifest schema stays free of unknown keys); version stays `1.0.0`; `packages/**` and `crates/**` are unchanged.
 
 ## Boundaries

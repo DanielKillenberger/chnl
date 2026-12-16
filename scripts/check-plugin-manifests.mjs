@@ -40,7 +40,10 @@ assert.ok(
   icon.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
   ".claude-plugin/icon.png has a PNG signature",
 );
-assert.equal(icon.toString("latin1", 12, 16), "IHDR", ".claude-plugin/icon.png starts with IHDR");
+assert.ok(
+  icon.length >= 33 && icon.readUInt32BE(8) === 13 && icon.toString("latin1", 12, 16) === "IHDR",
+  ".claude-plugin/icon.png starts with a complete IHDR chunk",
+);
 const [width, height] = [icon.readUInt32BE(16), icon.readUInt32BE(20)];
 assert.equal(width, height, ".claude-plugin/icon.png is square");
 assert.ok(width >= 512 && width <= 2048, `.claude-plugin/icon.png is 512–2048 px (got ${width})`);

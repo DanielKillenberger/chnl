@@ -58,8 +58,12 @@ nonsquare exit=1 AssertionError [ERR_ASSERTION]: .claude-plugin/icon.png is squa
 small     exit=1 AssertionError [ERR_ASSERTION]: .claude-plugin/icon.png is 512–2048 px (got 256)
 notpng    exit=1 AssertionError [ERR_ASSERTION]: .claude-plugin/icon.png has a PNG signature  (GIF header)
 big       exit=1 AssertionError [ERR_ASSERTION]: .claude-plugin/icon.png is under 2 MiB       (icon + 2 MiB padding)
+truncated24 exit=1 AssertionError [ERR_ASSERTION]: .claude-plugin/icon.png starts with a complete IHDR chunk  (file ends after height)
+ihdrlen0  exit=1 AssertionError [ERR_ASSERTION]: .claude-plugin/icon.png starts with a complete IHDR chunk  (IHDR length 0)
 ok        exit=0                                                                             (approved icon)
 ```
+
+The synthetic fixtures are a full 33-byte signature + IHDR chunk (length 13, CRC bytes zeroed) except where the case breaks that on purpose.
 
 ## `pnpm test` (measured)
 
