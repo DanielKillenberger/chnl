@@ -9,12 +9,14 @@ All runs on omarchy, 16 Dec 2026, Node 26.13, Chromium 159 (headless), against a
 | `pnpm typecheck` | pass |
 | `pnpm build` | pass |
 | `pnpm test` | pass: protocol 26 tests, Worker 60 tests in 4 files, CLI 221 tests in 14 files |
-| `node scripts/check-plugin-manifests.mjs` | `plugin manifests, .mcp.json and server.json match chnl-dev@1.1.0` |
+| `node scripts/check-plugin-manifests.mjs` | `plugins/chnl (6 files, 94500 bytes), marketplace and server.json match chnl-dev@1.1.0` |
 | `cargo test --manifest-path crates/chnl-p2p/Cargo.toml` | pass: 11 tests |
 
 The CLI suite needs the Rust helper built first (`cargo build --manifest-path crates/chnl-p2p/Cargo.toml`), as CI does.
 
-`git diff --stat origin/main -- packages/cli packages/p2p-bin crates server.json .claude-plugin` is empty (R15).
+`git diff --stat origin/main -- packages/cli packages/p2p-bin crates server.json .claude-plugin plugins` is empty (R15), measured after `main` (332b138, #32) was merged into the branch.
+
+With the machine under heavy load from other work (load average about 15), two of the runs on the merged branch failed for reasons outside this change and passed when repeated: once the local Workers runtime could not start (`SQLITE_IOERR` on its temporary files), and once the CLI test "enforces Round 1 security & reliability invariants…" timed out waiting for a direct P2P connection. `packages/cli` is untouched by this change.
 
 ## Tests in this change
 
@@ -61,6 +63,13 @@ The fixes from change review round 1 were checked the same way, each reverted al
 | A creation interrupted by leaving stops before it opens a socket | same test, second part (a page error is recorded) |
 | A failed key preparation gives **Reveal secret** back | browser: "gives 'Reveal secret' back, with the link untouched, when the one-time keys cannot be made" |
 
+And the two fixes from change review round 2:
+
+| Reverted | Test that fails |
+| --- | --- |
+| A sender page that leaves while a draft is typed clears the draft | browser: "burns the link and keeps nothing when the sender's page is leaving…", first part (the draft is still in the field) |
+| **Copy link** is switched off once the link left the field | same test, last part (the button is still enabled) |
+
 The browser test's collector for console and CSP errors was checked the same way: with `'self'` removed from the CSP it records `console error: Loading the script … violates the following Content Security Policy directive` and `csp: script-src-elem blocked …/secret.<hash>.js`.
 
 ## Browser run (measured)
@@ -102,10 +111,10 @@ Measured inside the two-tab handoff:
 
 | Item | Bytes | Budget |
 | --- | --- | --- |
-| `/s` (sender page) | 11,048 | under 11,264 |
-| `/s/<id>` (recipient page) | 8,899 | under 10,240 |
+| `/s` (sender page) | 11,077 | under 11,264 |
+| `/s/<id>` (recipient page) | 8,890 | under 10,240 |
 | `/secret.<sha256>.js` | 31,210 (10,990 gzip, 9,601 brotli) | under 32,768 |
-| Inline script, sender / recipient | 3,505 / 3,480 | part of the pages above |
+| Inline script, sender / recipient | 3,543 / 3,480 | part of the pages above |
 | `/security` | 16,381 | under 16,384 |
 | `/how-it-works` | 16,377 | under 16,384 |
 | `READY` | 1,278 | relay limit 921,600 |

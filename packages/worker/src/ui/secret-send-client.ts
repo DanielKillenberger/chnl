@@ -93,6 +93,8 @@ const receive = async (data: unknown) => {
     stage = "sent";
     ack = sealed.ack;
     wipe();
+    // The link is gone from the field, so there is nothing left to copy.
+    copy.disabled = true;
     return;
   }
   if (stage !== "sent") return;
@@ -194,9 +196,11 @@ loadSecretLib()
   )
   .then(measure);
 
-// A page that is leaving keeps nothing: the link is burned, and the key and the secret are overwritten.
+// A page that is leaving keeps nothing: a draft is cleared; a link is burned, its key and secret overwritten.
 onpagehide = () => {
-  if (stage !== "edit") cancel();
+  if (stage !== "edit") return cancel();
+  text.value = "";
+  measure();
 };
 
 onbeforeunload = (ev) => {

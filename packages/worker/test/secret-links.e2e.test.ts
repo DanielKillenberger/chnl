@@ -486,6 +486,19 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
   const settle = (page: Page) => page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
 
   it("burns the link and keeps nothing when the sender's page is leaving, and holds no link once the secret went out", async () => {
+    // Editing: a draft that never became a link is cleared too, and nothing was requested for it.
+    const erin = await person();
+    const draft = await erin.open();
+    await draft.goto(`${origin}/s`);
+    await draft.fill("#t", SECRET);
+    await expect.poll(() => draft.isEnabled("#go")).toBe(true);
+    await leave(draft);
+    expect(await draft.inputValue("#t")).toBe("");
+    expect(await draft.isDisabled("#go")).toBe(true);
+    expect(await draft.isVisible("#edit")).toBe(true);
+    expect(erin.traffic.requests.filter((r) => r.method() === "POST")).toEqual([]);
+    expect(erin.traffic.sockets).toEqual([]);
+
     // Waiting: leaving burns the link and clears the field that showed it.
     const alice = await person();
     const sender = await alice.open();
@@ -532,6 +545,11 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     await expect.poll(() => dave.traffic.sent.length).toBe(1);
     expect(await sent.isVisible("#live")).toBe(true);
     expect(await sent.inputValue("#u")).toBe("");
+    // With no link left, "Copy link" is off: it can neither empty the clipboard nor claim a copy.
+    expect(await sent.isDisabled("#cp")).toBe(true);
+    await sent.evaluate(() => (document.getElementById("cp") as HTMLButtonElement).click());
+    await settle(sent);
+    expect(await sent.textContent("#cp")).toBe("Copy link");
     await leave(sent);
     expect(await heading(sent).textContent()).toBe("Sent, not confirmed");
     expect(await sent.textContent("#sub")).toBe(UNCONFIRMED);
