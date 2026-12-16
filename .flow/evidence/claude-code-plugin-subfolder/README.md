@@ -4,7 +4,7 @@ All runs on omarchy, 16 Dec 2026, Claude Code 2.1.346, Node 26.13.1 (CI uses Nod
 
 ## `plugins/chnl/` contents (measured)
 
-Six regular files, 94,485 bytes in total. The repository has 316 tracked files, about 27.6 MB.
+Six regular files, 94,500 bytes in total. The repository has 316 tracked files, about 27.6 MB.
 
 | File | Bytes |
 | --- | ---: |
@@ -12,10 +12,10 @@ Six regular files, 94,485 bytes in total. The repository has 316 tracked files, 
 | `.claude-plugin/plugin.json` | 710 |
 | `.mcp.json` | 124 |
 | `LICENSE` | 1,076 |
-| `README.md` | 3,248 |
+| `README.md` | 3,263 |
 | `skills/chnl/SKILL.md` | 7,913 |
 
-`icon.png` sha256 is still `60998f2c5b6b652cdb8398e733496bfe1845fead7fa6ac56c6f45c85057dc761` (git records it as a 100% rename). `README.md` has 487 words.
+`icon.png` sha256 is still `60998f2c5b6b652cdb8398e733496bfe1845fead7fa6ac56c6f45c85057dc761` (git records it as a 100% rename). `README.md` has 489 words.
 
 ## `claude plugin validate --strict --profile directory plugins/chnl` (measured, exit 0)
 
@@ -89,7 +89,7 @@ plugin:chnl:agentchannel: npx -y chnl-dev@1.1.0 mcp - ✔ Connected
 ## `node scripts/check-plugin-manifests.mjs` (measured)
 
 ```
-plugins/chnl (6 files, 94485 bytes), marketplace and server.json match chnl-dev@1.1.0
+plugins/chnl (6 files, 94500 bytes), marketplace and server.json match chnl-dev@1.1.0
 ```
 
 Exit 0. Against temporary copies of the repository files, each broken case exits 1 with this first error:
