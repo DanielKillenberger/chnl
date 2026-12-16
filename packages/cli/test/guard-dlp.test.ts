@@ -788,7 +788,9 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     expect(halfOverride).toMatchObject({ blocked: true, reason: "secret_detected", decision: "cancel" });
     expect(elicitRequestsA.length).toBe(promptsBeforeOverride + 2);
     const overridePrompt = elicitRequestsA.at(-1)!;
-    expect(overridePrompt.message).toContain("1 detected secret UNREDACTED");
+    expect(overridePrompt.message).toContain("DANGER");
+    expect(overridePrompt.message).toContain("Shield flagged 1 potential secret (");
+    expect(overridePrompt.message).toContain("UNREDACTED");
     expect(overridePrompt.message).toContain("Anthropic API Key");
     expect(JSON.stringify(overridePrompt)).not.toContain(secretKey);
     expect(

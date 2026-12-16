@@ -3035,7 +3035,9 @@ describe("v1.0.0 approve-with-edit, review, and two-step override exploit regres
     expect(second.required).toEqual(["confirm_override"]);
     expect(second.properties.confirm_override!.enum).toEqual(["cancel", "send_unredacted_once"]);
     expect(second.properties.confirm_override!.default).toBeUndefined();
-    expect(second.message).toMatch(/1 detected secret UNREDACTED/);
+    expect(second.message).toMatch(/^⚠️ DANGER — Send flagged content unredacted\?/);
+    expect(second.message).toMatch(/Shield flagged 1 potential secret \(/);
+    expect(second.message).toMatch(/UNREDACTED text to the recipient above and cannot be undone/);
     expect(second.message).toContain("OpenAI API Key [saas]");
     for (const prompt of s.agent.prompts) {
       expect(JSON.stringify(prompt)).not.toContain(OPENAI_CANARY);

@@ -723,11 +723,12 @@ export class AgentChannelMcpRuntime {
     const categories = [...new Set(params.findings.map((f) => `${f.label} [${f.category}]`))];
     const second = await this.elicitDecision({
       field: "confirm_override",
-      title: "Confirm override",
+      title: "DANGER: send unredacted?",
       message: [
-        "[chnl.dev Shield] Confirm one-time override",
+        "⚠️ DANGER — Send flagged content unredacted?",
         ...params.contextLines,
-        `You are about to send ${params.findings.length} detected secret${params.findings.length === 1 ? "" : "s"} UNREDACTED: ${categories.join(", ")}.`,
+        "",
+        `Please make sure you want to send this! Shield flagged ${params.findings.length} potential secret${params.findings.length === 1 ? "" : "s"} (${categories.join(", ")}). Continuing will transmit the raw, UNREDACTED text to the recipient above and cannot be undone. Only proceed if you verified this is a false positive.`,
         "This applies to this one message only. The next message is scanned again.",
         "",
         "Choose send_unredacted_once to send the original text once, or cancel to send nothing.",
