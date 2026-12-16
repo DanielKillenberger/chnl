@@ -2,7 +2,7 @@
 // or when the plugin folder gains files beyond its six.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 
 const root = resolve(process.argv[2] ?? join(import.meta.dirname, ".."));
 const pluginDir = join(root, "plugins/chnl");
@@ -46,7 +46,7 @@ const expected = [
 const files = readdirSync(pluginDir, { recursive: true, withFileTypes: true })
   .filter((d) => !d.isDirectory())
   .map((d) => {
-    const path = relative(pluginDir, join(d.parentPath, d.name));
+    const path = relative(pluginDir, join(d.parentPath, d.name)).split(sep).join("/");
     assert.ok(d.isFile(), `plugins/chnl/${path} is a regular file`);
     return path;
   })

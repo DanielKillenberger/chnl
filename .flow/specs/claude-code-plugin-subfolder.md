@@ -6,7 +6,7 @@ after: claude-code-plugin-icon
 
 ## Goal
 
-The Plugin Directory form at `claude.ai/directory/manage` validates the chnl plugin with **Plugin path = `plugins/chnl`** in seconds, instead of timing out while it scans the 28 MB, 316-file repository root (`.flow/evidence/`, lockfiles, packages). The plugin moves into `plugins/chnl/` (6 files, 94,195 bytes); the repo-root marketplace keeps `/plugin marketplace add DanielKillenberger/chnl` → `/plugin install chnl@chnl-dev` working unchanged. Evidence: [`.flow/evidence/claude-code-plugin-subfolder/`](../evidence/claude-code-plugin-subfolder/README.md).
+The Plugin Directory form at `claude.ai/directory/manage` validates the chnl plugin with **Plugin path = `plugins/chnl`** in seconds, instead of timing out while it scans the 28 MB, 316-file repository root (`.flow/evidence/`, lockfiles, packages). The plugin moves into `plugins/chnl/` (6 files, 94,485 bytes); the repo-root marketplace keeps `/plugin marketplace add DanielKillenberger/chnl` → `/plugin install chnl@chnl-dev` working unchanged. Evidence: [`.flow/evidence/claude-code-plugin-subfolder/`](../evidence/claude-code-plugin-subfolder/README.md).
 
 ## Acceptance Criteria
 
