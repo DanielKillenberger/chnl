@@ -1,5 +1,5 @@
 // Live secret links in a real headless browser against a locally started Worker
-// (.flow/specs/live-secret-exchange.md, R23). It drives the system Chrome or Chromium through
+// (.flow/specs/live-secret-exchange.md R23, .flow/specs/secret-links-pq-forward-secrecy.md R19). It drives the system Chrome or Chromium through
 // playwright-core, so nothing is downloaded. CI must have a browser; a machine without one skips.
 //
 // Set CHNL_E2E_SCREENSHOTS=<dir> to save desktop and mobile screenshots of every state.
@@ -11,19 +11,8 @@ import { chromium, type Browser, type BrowserContext, type Page, type Request } 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
-import {
-  decodeSecret,
-  deriveSecretKeys,
-  FRAME_ACK,
-  FRAME_READY,
-  FRAME_SECRET,
-  keyFromFragment,
-  MAX_SECRET_BYTES,
-  openFrame,
-  sealFrame,
-  toBase64Url,
-  unpadSecret,
-} from "../src/ui/secret-crypto.js";
+import { createReady, FRAME_SECRET, keyFromFragment, MAX_SECRET_BYTES, openSecret, toBase64Url } from "../src/ui/secret-crypto.js";
+import { recorderAttack } from "./secret-reference.js";
 
 const CHROME = [
   process.env.CHNL_E2E_CHROME,
@@ -38,6 +27,7 @@ const CHROME = [
 ].find((path) => path && existsSync(path));
 const SHOTS = process.env.CHNL_E2E_SCREENSHOTS;
 const SECRET = "API_TOKEN=example-not-a-real-token-1234\nDB_PASSWORD=correct-horse-battery-staple-é🔑";
+const UNCONFIRMED = "The secret was sent, but its delivery was never confirmed. The link is used up.";
 
 if (!CHROME && !process.env.CI) {
   console.warn("secret-links e2e: no Chrome or Chromium found, skipping (set CHNL_E2E_CHROME to run it)");
@@ -57,6 +47,8 @@ interface Traffic {
   /** Binary frames the page sent and received on its WebSockets. */
   readonly sent: Buffer[];
   readonly received: Buffer[];
+  /** Console errors and warnings, uncaught page errors, CSP violations and failed requests. */
+  readonly problems: string[];
 }
 
 describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", () => {
@@ -98,8 +90,24 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
       permissions: ["clipboard-read", "clipboard-write"],
     });
     contexts.push(context);
-    const traffic: Traffic = { requests: [], sockets: [], sent: [], received: [] };
+    const traffic: Traffic = { requests: [], sockets: [], sent: [], received: [], problems: [] };
     context.on("request", (request) => traffic.requests.push(request));
+    context.on("requestfailed", (request) => {
+      // A reload or a second navigation in a test cancels the icon fetch of the page it leaves.
+      if (request.url().endsWith("/favicon.svg") && request.failure()?.errorText === "net::ERR_ABORTED") return;
+      traffic.problems.push(`request failed: ${request.url()} ${request.failure()?.errorText}`);
+    });
+    context.on("weberror", (error) => traffic.problems.push(`page error: ${error.error().message}`));
+    context.on("console", (message) => {
+      if (/error|warning/.test(message.type())) traffic.problems.push(`console ${message.type()}: ${message.text()}`);
+    });
+    // A CSP violation is reported to the page whether or not the browser also logs it.
+    await context.exposeBinding("cspViolation", (_source, detail: string) => traffic.problems.push(`csp: ${detail}`));
+    await context.addInitScript(() => {
+      addEventListener("securitypolicyviolation", (ev) =>
+        (window as unknown as { cspViolation(detail: string): void }).cspViolation(`${ev.violatedDirective} blocked ${ev.blockedURI}`),
+      );
+    });
     const open = async () => {
       const page = await context.newPage();
       page.on("websocket", (ws) => {
@@ -112,11 +120,11 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     return { context, traffic, open };
   }
 
-  async function shot(page: Page, profile: Profile, name: string): Promise<void> {
+  async function shot(page: Page, profile: Profile, name: string, fullPage = false): Promise<void> {
     if (!SHOTS) return;
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
-      await page.screenshot({ path: join(SHOTS, `${profile.name}-${scheme}-${name}.jpg`), type: "jpeg", quality: 85 });
+      await page.screenshot({ path: join(SHOTS, `${profile.name}-${scheme}-${name}.jpg`), type: "jpeg", quality: 85, fullPage });
     }
     await page.emulateMedia({ colorScheme: "light" });
   }
@@ -138,6 +146,18 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
 
   const heading = (page: Page) => page.locator("#st");
   const fragmentOf = (link: string) => link.slice(link.indexOf("#") + 1);
+  /** The crypto asset, as a pattern over a whole URL (what a route and a response are matched by). */
+  const ASSET = /^http:\/\/127\.0\.0\.1:\d+\/secret\.[0-9a-f]{64}\.js$/;
+  const isAsset = (request: Request) => ASSET.test(request.url());
+
+  /** A scripted opener that holds the link: sends READY and opens the SECRET frame it gets back. */
+  async function keyedOpener(id: string, fragment: string) {
+    const key = keyFromFragment(fragment)!;
+    const opener = await rawOpener(id);
+    const ready = await createReady(key, id);
+    opener.ws.send(ready.frame);
+    return { ...opener, take: async () => openSecret(key, id, ready.pickup, await opener.next()) };
+  }
 
   /** A scripted opener on a raw WebSocket, standing in for anything that is not the recipient page. */
   function rawOpener(id: string): Promise<{ ws: WebSocket; frames: Uint8Array[]; next(): Promise<Uint8Array> }> {
@@ -180,6 +200,15 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         await sender.fill("#t", SECRET);
         expect(await sender.textContent("#n")).toBe(`${Buffer.byteLength(SECRET)} B / 32 KiB`);
         await shot(sender, profile, "1-sender-edit");
+        // The limits foldout is the page's own statement of what this does and does not protect.
+        await sender.click("summary");
+        const limits = await sender.innerText("details ul");
+        expect(limits).toContain("ECDH P-256 + ML-KEM-768");
+        expect(limits).toContain("An opener without the right key uses the link up and gets nothing.");
+        expect(limits).toContain("not a link that still waits");
+        expect(await sender.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await shot(sender, profile, "0-sender-limits", true);
+        await sender.click("summary");
         await sender.click("#m");
         expect(await sender.getAttribute("#t", "class")).toBe("mask");
         await sender.click("#m");
@@ -242,13 +271,28 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         await shot(sender, profile, "5-sender-delivered");
 
         // The sender sent exactly one frame, and only after the recipient proved the key.
-        expect(alice.traffic.sent.map((f) => [f[0], f.length])).toEqual([[FRAME_SECRET, 29 + 1024]]);
-        expect(alice.traffic.received.map((f) => f.length)).toEqual([1, 29, 29]);
-        expect(bob.traffic.sent.map((f) => f.length)).toEqual([29, 29]);
-        expect(bob.traffic.received.map((f) => f.length)).toEqual([29 + 1024]);
+        // v2 sizes: READY 1,278 (the two one-time public keys, encrypted), SECRET 1,182 + one 1 KiB bucket, ACK 29.
+        expect(alice.traffic.sent.map((f) => [f[0], f.length])).toEqual([[FRAME_SECRET, 1182 + 1024]]);
+        expect(alice.traffic.received.map((f) => f.length)).toEqual([1, 1278, 29]);
+        expect(bob.traffic.sent.map((f) => f.length)).toEqual([1278, 29]);
+        expect(bob.traffic.received.map((f) => f.length)).toEqual([1182 + 1024]);
         for (const frame of [...alice.traffic.sent, ...alice.traffic.received]) {
           expect(frame.includes(Buffer.from("correct-horse"))).toBe(false);
         }
+
+        // Forward secrecy against the frames these two browsers really exchanged: a recorder who
+        // has all three and the complete link opens READY (so the recording and the key are the
+        // real ones) and still cannot open SECRET or forge the ACK. The one-time private keys
+        // never left the two pages, which have dropped them.
+        const [ready, ack] = bob.traffic.sent;
+        const recorded = { ready: ready!, secret: alice.traffic.sent[0]!, ack: ack! };
+        expect(recorded.ready.equals(alice.traffic.received[1]!)).toBe(true);
+        expect(recorded.secret.equals(bob.traffic.received[0]!)).toBe(true);
+        const seen = recorderAttack(keyFromFragment(fragment)!, id, recorded);
+        expect(seen.pkC).toHaveLength(65);
+        expect(seen.pkC[0]).toBe(4);
+        expect(seen.pkPq).toHaveLength(1184);
+        expect(seen.opened).toEqual([]);
 
         // A later visitor, with the complete link, gets nothing.
         await expect.poll(async () => (await status(id)).status).toBe("closed");
@@ -273,8 +317,16 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         const paths = (traffic: Traffic) => [...new Set(traffic.requests.map((r) => new URL(r.url()).pathname))].sort();
         expect(alice.traffic.requests.every((r) => new URL(r.url()).origin === origin)).toBe(true);
         expect(bob.traffic.requests.every((r) => new URL(r.url()).origin === origin)).toBe(true);
-        expect(paths(alice.traffic)).toEqual(["/api/channels", "/favicon.svg", "/s"]);
-        expect(paths(bob.traffic)).toEqual([`/api/channels/${id}`, "/favicon.svg", `/s/${id}`]);
+        const asset = alice.traffic.requests.find(isAsset)!;
+        const assetPath = new URL(asset.url()).pathname;
+        expect(paths(alice.traffic)).toEqual(["/api/channels", "/favicon.svg", "/s", assetPath]);
+        expect(paths(bob.traffic)).toEqual([`/api/channels/${id}`, "/favicon.svg", `/s/${id}`, assetPath]);
+        // The crypto asset: served as an immutable script, and each page asked for it once per load.
+        const assetResponse = (await asset.response())!;
+        expect(assetResponse.status()).toBe(200);
+        expect(assetResponse.headers()["cache-control"]).toBe("public, max-age=31536000, immutable");
+        expect(alice.traffic.requests.filter(isAsset)).toHaveLength(alice.traffic.requests.filter((r) => r.url() === `${origin}/s`).length);
+        expect(bob.traffic.requests.filter(isAsset).every((r) => r.url() === asset.url())).toBe(true);
         expect(alice.traffic.sockets).toEqual([`${origin.replace(/^http/, "ws")}/ws/${id}`]);
         expect(bob.traffic.sockets).toEqual([`${origin.replace(/^http/, "ws")}/ws/${id}`]);
 
@@ -282,6 +334,11 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         await recipient.evaluate(() => dispatchEvent(new Event("pagehide")));
         expect(await recipient.inputValue("#t")).toBe("");
         expect(await heading(recipient).textContent()).toBe("Closed");
+
+        // Nothing went wrong on the way: no console error or warning, no uncaught error, no CSP
+        // violation and no failed request in any page of either browser.
+        expect(alice.traffic.problems).toEqual([]);
+        expect(bob.traffic.problems).toEqual([]);
       },
       90_000,
     );
@@ -292,13 +349,11 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     const sender = await alice.open();
     const { id } = await createLink(sender);
 
-    const opener = await rawOpener(id);
-    const wrong = await deriveSecretKeys(new Uint8Array(randomBytes(32)), id);
-    opener.ws.send(await sealFrame(wrong.open, id, FRAME_READY));
+    const opener = await keyedOpener(id, toBase64Url(new Uint8Array(randomBytes(32))));
 
     await sender.locator("#end").waitFor({ state: "visible" });
     expect(await heading(sender).textContent()).toBe("Used up, nothing sent");
-    expect(await sender.textContent("#sub")).toContain("Nothing was sent");
+    expect(await sender.textContent("#sub")).toBe("Someone opened the link but failed the key check. Nothing was sent. Create a new link.");
     expect(alice.traffic.sent).toEqual([]);
     expect(opener.frames).toEqual([]);
     await shot(sender, DESKTOP, "7-sender-used-up");
@@ -316,16 +371,14 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
       new MutationObserver(() => seen.push(st.textContent ?? "")).observe(st, { childList: true, characterData: true, subtree: true });
     });
 
-    const opener = await rawOpener(id);
-    const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
-    opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
-    const secret = decodeSecret(unpadSecret(await openFrame(keys.seal, id, FRAME_SECRET, await opener.next())));
-    expect(secret).toBe(SECRET);
+    const opener = await keyedOpener(id, fragment);
+    expect((await opener.take()).text).toBe(SECRET);
     opener.ws.close();
 
     await sender.locator("#end").waitFor({ state: "visible" });
     expect(await heading(sender).textContent()).toBe("Sent, not confirmed");
-    expect(await sender.textContent("#sub")).toContain("disconnected before confirming");
+    // PR #31 nit C2: the page does not know who disconnected, so it does not say.
+    expect(await sender.textContent("#sub")).toBe(UNCONFIRMED);
     expect(await sender.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual(["Sent, not confirmed"]);
     expect(alice.traffic.sent).toHaveLength(1);
     await shot(sender, DESKTOP, "8-sender-not-confirmed");
@@ -368,12 +421,10 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     const sender = await alice.open();
     const { id, fragment } = await createLink(sender);
 
-    const opener = await rawOpener(id);
-    const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
-    opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
-    await opener.next();
+    const opener = await keyedOpener(id, fragment);
+    const { ack } = await opener.take();
     await holdChecks(sender);
-    opener.ws.send(await sealFrame(keys.open, id, FRAME_ACK));
+    opener.ws.send(ack);
     opener.ws.close();
 
     // The close has reached the page and the ACK check is still held: no outcome yet.
@@ -393,9 +444,7 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     const { id, fragment } = await createLink(sender);
     await holdChecks(sender);
 
-    const opener = await rawOpener(id);
-    const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
-    opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
+    const opener = await keyedOpener(id, fragment);
     opener.ws.close();
 
     // The local runtime takes a second or two to finish closing a socket that has sent nothing.
@@ -411,34 +460,119 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     expect(opener.frames).toEqual([]);
   }, 60_000);
 
-  it("keeps nothing when the recipient page is closed while its keys are still being derived", async () => {
+  it("says 'Sent, not confirmed' for an ACK that does not verify, and for the sender's own Cancel after the secret went out", async () => {
+    // PR #31 nit C2: neither of these is the recipient disconnecting, and the page must not say so.
+    for (const how of ["invalid ACK", "cancel"] as const) {
+      const alice = await person();
+      const sender = await alice.open();
+      const { id, fragment } = await createLink(sender);
+      const opener = await keyedOpener(id, fragment);
+      const { ack } = await opener.take();
+      if (how === "invalid ACK") {
+        ack[ack.length - 1]! ^= 1;
+        opener.ws.send(ack);
+      } else {
+        await expect.poll(() => alice.traffic.sent.length).toBe(1);
+        await sender.click("#x");
+      }
+      await sender.locator("#end").waitFor({ state: "visible" });
+      expect(await heading(sender).textContent(), how).toBe("Sent, not confirmed");
+      expect(await sender.textContent("#sub"), how).toBe(UNCONFIRMED);
+      expect(alice.traffic.sent, how).toHaveLength(1);
+    }
+  }, 60_000);
+
+  it("strips the #key at once and keeps 'Reveal secret' disabled while the crypto asset is still loading", async () => {
     const alice = await person();
     const bob = await person();
     const sender = await alice.open();
-    const { link, id } = await createLink(sender);
+    const { link, id, fragment } = await createLink(sender);
 
-    // Hold key derivation in the recipient page until the test lets it go.
-    await bob.context.addInitScript(() => {
-      const w = window as unknown as { held: Promise<void>; release(): void };
-      const importKey = crypto.subtle.importKey.bind(crypto.subtle);
-      w.held = new Promise((done) => (w.release = done));
-      crypto.subtle.importKey = ((...args: Parameters<SubtleCrypto["importKey"]>) =>
-        w.held.then(() => importKey(...args))) as SubtleCrypto["importKey"];
+    // Hold the asset request open: a cold cache on a slow connection.
+    let release = () => {};
+    await bob.context.route(ASSET, async (route) => {
+      await new Promise<void>((done) => (release = done));
+      await route.continue();
     });
     const recipient = await bob.open();
-    await recipient.goto(link);
+    await recipient.goto(link, { waitUntil: "commit" });
+    await expect.poll(() => bob.traffic.requests.filter(isAsset).length).toBe(1);
+    // The asset has not arrived, and the key is already out of the address bar and the history entry.
+    expect(await recipient.evaluate(() => location.href)).toBe(`${origin}/s/${id}`);
+    expect(await recipient.evaluate(() => document.documentElement.outerHTML.includes(location.hash || "#none"))).toBe(false);
     expect(await recipient.isDisabled("#go")).toBe(true);
-    await recipient.evaluate(() => dispatchEvent(new Event("pagehide")));
-    expect(await heading(recipient).textContent()).toBe("Closed");
-
-    await recipient.evaluate(() => (window as unknown as { release(): void }).release());
-    // Let the held derivation finish, then look at what the page did with it.
-    await recipient.evaluate(() => new Promise((done) => setTimeout(done, 300)));
-    expect(await heading(recipient).textContent()).toBe("Closed");
-    expect(await recipient.isHidden("#go")).toBe(true);
+    expect(await heading(recipient).textContent()).toBe("Someone sent you a secret");
     expect(bob.traffic.sockets).toEqual([]);
     expect(bob.traffic.requests.filter((r) => r.url().includes("/api/"))).toEqual([]);
+    expect(await wireText(bob.traffic)).not.toContain(fragment);
+
+    release();
+    await expect.poll(() => recipient.isEnabled("#go")).toBe(true);
+    await recipient.click("#go");
+    await recipient.locator("#out").waitFor({ state: "visible" });
+    expect(await recipient.inputValue("#t")).toBe(SECRET);
+
+    // A page closed while the asset is still loading keeps nothing and never asks the relay anything.
+    const second = await createLink(await alice.open());
+    const closed = await bob.open();
+    const requestsBefore = bob.traffic.requests.length;
+    await closed.goto(second.link, { waitUntil: "commit" });
+    await expect.poll(() => bob.traffic.requests.slice(requestsBefore).filter(isAsset).length).toBe(1);
+    await closed.evaluate(() => dispatchEvent(new Event("pagehide")));
+    expect(await heading(closed).textContent()).toBe("Closed");
+    release();
+    await closed.waitForResponse((res) => ASSET.test(res.url()));
+    await closed.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+    expect(await heading(closed).textContent()).toBe("Closed");
+    expect(await closed.isHidden("#go")).toBe(true);
+    expect(bob.traffic.requests.slice(requestsBefore).filter((r) => r.url().includes("/api/"))).toEqual([]);
+    expect(await status(second.id)).toMatchObject({ status: "waiting", peer_count: 1 });
+  }, 60_000);
+
+  it("creates no link and uses none up when the crypto asset fails to load or fails its integrity check", async () => {
+    const alice = await person();
+    const sender = await alice.open();
+    const { link, id } = await createLink(sender);
+
+    for (const how of ["blocked", "tampered"] as const) {
+      const eve = await person();
+      await eve.context.route(ASSET, async (route) => {
+        if (how === "blocked") return route.abort();
+        // The right path and headers, the wrong bytes: Subresource Integrity refuses to run it.
+        const real = await route.fetch();
+        await route.fulfill({ response: real, body: `${await real.text()};document.title="ran"` });
+      });
+
+      const page = await eve.open();
+      await page.goto(`${origin}/s`);
+      await expect.poll(() => page.textContent("#n"), how).toBe("This page didn't load completely. Check your connection and reload.");
+      await page.fill("#t", SECRET);
+      expect(await page.textContent("#n"), how).toBe("This page didn't load completely. Check your connection and reload.");
+      expect(await page.isDisabled("#go"), how).toBe(true);
+      expect(await page.title(), how).not.toBe("ran");
+      if (how === "blocked") await shot(page, DESKTOP, "15-sender-asset-failed");
+
+      const recipient = await eve.open();
+      await recipient.goto(link);
+      await expect.poll(() => heading(recipient).textContent(), how).toBe("This page didn't load completely");
+      expect(await recipient.textContent("#sub"), how).toContain("the link may still work");
+      expect(await recipient.isHidden("#go"), how).toBe(true);
+      expect(await recipient.evaluate(() => location.href), how).toBe(`${origin}/s/${id}`);
+      expect(await recipient.title(), how).not.toBe("ran");
+      if (how === "blocked") await shot(recipient, DESKTOP, "16-recipient-asset-failed");
+      expect(eve.traffic.sockets, how).toEqual([]);
+      expect(eve.traffic.requests.filter((r) => r.url().includes("/api/")), how).toEqual([]);
+    }
+    // The link is untouched and still works in a browser that gets the asset.
     expect(await status(id)).toMatchObject({ status: "waiting", peer_count: 1 });
+    expect(await sender.isVisible("#live")).toBe(true);
+    const bob = await person();
+    const recipient = await bob.open();
+    await recipient.goto(link);
+    await expect.poll(() => recipient.isEnabled("#go")).toBe(true);
+    await recipient.click("#go");
+    await recipient.locator("#out").waitFor({ state: "visible" });
+    expect(await recipient.inputValue("#t")).toBe(SECRET);
   }, 60_000);
 
   it("keeps 'Reveal secret' when the status check fails, and ends only on the relay's own answer", async () => {
@@ -447,10 +581,16 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     const sender = await alice.open();
     const { link, id } = await createLink(sender);
 
-    for (const code of [503, 429, 500]) {
+    // 202 with a body that says "closed" (PR #31 nit C3): only an exact 200 or 404 is the relay's
+    // answer about the link. A check written as `res.ok` would end the page here.
+    for (const code of [503, 429, 500, 202]) {
       const context = (await person()).context;
       await context.route(`**/api/channels/${id}`, (route) =>
-        route.fulfill({ status: code, contentType: "application/json", body: '{"error":"try later"}' }),
+        route.fulfill({
+          status: code,
+          contentType: "application/json",
+          body: code === 202 ? '{"status":"closed","peer_count":0}' : '{"error":"try later"}',
+        }),
       );
       const page = await context.newPage();
       const checked = page.waitForResponse((res) => res.url().endsWith(`/api/channels/${id}`));
@@ -520,10 +660,7 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     const link = await sender.inputValue("#u");
     const [, id, fragment] = /\/s\/([A-Za-z0-9_-]{16})#([A-Za-z0-9_-]{43})$/.exec(link)!;
 
-    const opener = await rawOpener(id!);
-    const keys = await deriveSecretKeys(keyFromFragment(fragment!)!, id!);
-    opener.ws.send(await sealFrame(keys.open, id!, FRAME_READY));
-    expect(decodeSecret(unpadSecret(await openFrame(keys.seal, id!, FRAME_SECRET, await opener.next())))).toBe(SECRET);
+    expect((await (await keyedOpener(id!, fragment!)).take()).text).toBe(SECRET);
   }, 60_000);
 
   it("never says 'Copied' when the copy did not happen, on either page", async () => {

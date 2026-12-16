@@ -36,6 +36,8 @@ import {
   renderSecretOpenPage,
   renderSecretSendPage,
   renderSecretText,
+  SECRET_LIB_JS,
+  SECRET_LIB_PATH,
   secretCsp,
 } from "./ui/pages.js";
 import {
@@ -516,6 +518,16 @@ export default {
         return new Response(request.method === "HEAD" ? null : docCss, {
           headers: {
             "content-type": "text/css; charset=utf-8",
+            "cache-control": "public, max-age=31536000, immutable",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      // The crypto script of the secret pages: public, the same for everyone, named by its hash.
+      if (pathname === SECRET_LIB_PATH) {
+        return new Response(request.method === "HEAD" ? null : SECRET_LIB_JS, {
+          headers: {
+            "content-type": "text/javascript; charset=utf-8",
             "cache-control": "public, max-age=31536000, immutable",
             "x-content-type-options": "nosniff",
           },

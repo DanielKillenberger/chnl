@@ -1,20 +1,8 @@
 // Sender page for live secret links (/s). The secret stays in this tab: nothing derived from it
-// is sent until the recipient's READY frame proves they hold the #key (spec invariant 2).
+// is sent until the recipient's READY frame proves they hold the #key (spec invariants 2, 15).
 
-import {
-  deriveSecretKeys,
-  FRAME_ACK,
-  FRAME_READY,
-  FRAME_SECRET,
-  MAX_SECRET_BYTES,
-  openFrame,
-  padSecret,
-  sealFrame,
-  type SecretKeys,
-  SECRET_KEY_BYTES,
-  toBase64Url,
-  utf8,
-} from "./secret-crypto.js";
+import { MAX_SECRET_BYTES, SECRET_KEY_BYTES, toBase64Url, utf8 } from "./secret-link.js";
+import { loadSecretLib, type SecretLib } from "./secret-load.js";
 
 const d = document;
 const l = location;
@@ -31,9 +19,12 @@ const detail = $("sub");
 
 // edit -> creating -> waiting -> proving -> sent -> done
 let stage = "edit";
+// The crypto asset: undefined while it loads, null if it failed to.
+let lib: SecretLib | null | undefined;
 let ws: WebSocket | undefined;
-let keys: SecretKeys | undefined;
+let key: Uint8Array | undefined;
 let padded: Uint8Array | undefined;
+let ack: CryptoKey | undefined;
 let channelId = "";
 let work = Promise.resolve();
 
@@ -44,9 +35,21 @@ const show = (id: string) => {
 const measure = () => {
   const n = utf8.encode(text.value).length;
   const over = n - MAX_SECRET_BYTES;
-  size.textContent = over > 0 ? `${over} B over 32 KiB` : `${n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`} / 32 KiB`;
-  size.className = over > 0 ? "bad" : "";
-  create.disabled = stage !== "edit" || !n || over > 0;
+  size.textContent =
+    lib === null
+      ? "This page didn't load completely. Check your connection and reload."
+      : over > 0
+        ? `${over} B over 32 KiB`
+        : `${n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`} / 32 KiB`;
+  size.className = over > 0 || lib === null ? "bad" : "";
+  create.disabled = stage !== "edit" || !lib || !n || over > 0;
+};
+
+/** Overwrites the #key and the padded secret: after SECRET went out, and on every final state. */
+const wipe = () => {
+  key?.fill(0);
+  padded?.fill(0);
+  key = padded = undefined;
 };
 
 /** Closes the socket and drops its handlers, which hold the link, along with the secret and keys. */
@@ -55,8 +58,8 @@ const release = () => {
     ws.onopen = ws.onmessage = ws.onclose = null;
     ws.close();
   }
-  padded?.fill(0);
-  ws = padded = keys = undefined;
+  wipe();
+  ws = ack = undefined;
 };
 
 /** Every outcome after the wait ends here: socket closed, secret and link dropped from the page. */
@@ -77,23 +80,23 @@ const receive = async (data: unknown) => {
   if (stage === "waiting" && frame.length === 1 && !frame[0]) return;
   if (stage === "waiting") {
     stage = "proving";
+    let sealed;
     try {
-      await openFrame(keys!.open, channelId, FRAME_READY, frame);
+      sealed = await lib!.sealSecret(key!, channelId, frame, padded!);
     } catch {
-      return finish("no", "Used up, nothing sent", "Someone opened the link without the right key. Nothing was sent. Create a new link.");
+      return finish("no", "Used up, nothing sent", "Someone opened the link but failed the key check. Nothing was sent. Create a new link.");
     }
-    if (stage !== "proving") return;
-    const sealed = await sealFrame(keys!.seal, channelId, FRAME_SECRET, padded!);
     // A socket that closed meanwhile sends nothing: its close event, queued behind this, reports it.
     if (stage !== "proving" || ws!.readyState !== 1) return;
-    ws!.send(sealed);
+    ws!.send(sealed.frame);
     stage = "sent";
-    padded!.fill(0);
+    ack = sealed.ack;
+    wipe();
     return;
   }
   if (stage !== "sent") return;
   try {
-    await openFrame(keys!.open, channelId, FRAME_ACK, frame);
+    await lib!.openAck(ack!, channelId, frame);
   } catch {
     return unconfirmed();
   }
@@ -101,7 +104,7 @@ const receive = async (data: unknown) => {
 };
 
 const unconfirmed = () =>
-  finish("no", "Sent, not confirmed", "The secret was sent, but the recipient disconnected before confirming. The link is used up.");
+  finish("no", "Sent, not confirmed", "The secret was sent, but its delivery was never confirmed. The link is used up.");
 
 const failedToStart = () => {
   stage = "edit";
@@ -124,8 +127,8 @@ create.onclick = async () => {
   create.disabled = true;
   // The link carries the secret as it was at the click: the field is frozen until the link exists.
   text.readOnly = true;
-  padded = padSecret(utf8.encode(text.value));
-  const key = crypto.getRandomValues(new Uint8Array(SECRET_KEY_BYTES));
+  padded = lib!.padSecret(utf8.encode(text.value));
+  key = crypto.getRandomValues(new Uint8Array(SECRET_KEY_BYTES));
   try {
     const res = await fetch("/api/channels", {
       method: "POST",
@@ -134,13 +137,10 @@ create.onclick = async () => {
     });
     channelId = ((await res.json()) as { channel_id: string }).channel_id;
     if (!res.ok || !/^[\w-]{16}$/.test(channelId)) throw 0;
-    keys = await deriveSecretKeys(key, channelId);
   } catch {
-    key.fill(0);
     return failedToStart();
   }
   const url = `${l.origin}/s/${channelId}#${toBase64Url(key)}`;
-  key.fill(0);
 
   ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`);
   ws.binaryType = "arraybuffer";
@@ -183,6 +183,12 @@ mask.onclick = () => {
 
 text.oninput = measure;
 measure();
+loadSecretLib()
+  .then(
+    (loaded) => (lib = loaded),
+    () => (lib = null),
+  )
+  .then(measure);
 
 onbeforeunload = (ev) => {
   if (/waiting|proving|sent/.test(stage)) {
