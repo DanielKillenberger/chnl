@@ -43,18 +43,27 @@ const show = (id: string) => {
 
 const measure = () => {
   const n = utf8.encode(text.value).length;
-  size.textContent = `${n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`} / 32 KiB`;
-  size.className = n > MAX_SECRET_BYTES ? "bad" : "";
-  create.disabled = stage !== "edit" || !n || n > MAX_SECRET_BYTES;
+  const over = n - MAX_SECRET_BYTES;
+  size.textContent = over > 0 ? `${over} B over 32 KiB` : `${n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`} / 32 KiB`;
+  size.className = over > 0 ? "bad" : "";
+  create.disabled = stage !== "edit" || !n || over > 0;
+};
+
+/** Closes the socket and drops its handlers, which hold the link, along with the secret and keys. */
+const release = () => {
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+  }
+  padded?.fill(0);
+  ws = padded = keys = undefined;
 };
 
 /** Every outcome after the wait ends here: socket closed, secret and link dropped from the page. */
 const finish = (cls: string, heading: string, body: string) => {
   if (stage === "done") return;
   stage = "done";
-  ws?.close();
-  padded?.fill(0);
-  padded = keys = undefined;
+  release();
   link.value = text.value = "";
   title.className = cls;
   title.textContent = heading;
@@ -75,7 +84,8 @@ const receive = async (data: unknown) => {
     }
     if (stage !== "proving") return;
     const sealed = await sealFrame(keys!.seal, channelId, FRAME_SECRET, padded!);
-    if (stage !== "proving") return;
+    // A socket that closed meanwhile sends nothing: its close event, queued behind this, reports it.
+    if (stage !== "proving" || ws!.readyState !== 1) return;
     ws!.send(sealed);
     stage = "sent";
     padded!.fill(0);
@@ -95,19 +105,26 @@ const unconfirmed = () =>
 
 const failedToStart = () => {
   stage = "edit";
-  if (ws) {
-    ws.onclose = null;
-    ws.close();
-  }
-  keys = undefined;
+  release();
+  text.readOnly = false;
   measure();
   size.className = "bad";
   size.textContent = "Couldn't create a link. Check your connection and try again.";
 };
 
+const closed = (code: number) => {
+  if (stage === "creating") failedToStart();
+  else if (stage === "sent") unconfirmed();
+  else if (code === 4008) finish("no", "Expired", "Nobody opened the link within 60 minutes. Nothing was sent.");
+  else finish("no", "Connection lost", "The link no longer works. Nothing was sent.");
+};
+
 create.onclick = async () => {
   stage = "creating";
   create.disabled = true;
+  // The link carries the secret as it was at the click: the field is frozen until the link exists.
+  text.readOnly = true;
+  padded = padSecret(utf8.encode(text.value));
   const key = crypto.getRandomValues(new Uint8Array(SECRET_KEY_BYTES));
   try {
     const res = await fetch("/api/channels", {
@@ -128,20 +145,17 @@ create.onclick = async () => {
   ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    padded = padSecret(utf8.encode(text.value));
     text.value = "";
     link.value = url;
     stage = "waiting";
     show("live");
   };
   ws.onmessage = (ev) => {
-    work = work.then(() => receive(ev.data)).catch(() => ws!.close());
+    work = work.then(() => receive(ev.data)).catch(() => ws?.close());
   };
+  // A close waits its turn behind frames already received, so a verified ACK is never overtaken.
   ws.onclose = (ev) => {
-    if (stage === "creating") failedToStart();
-    else if (stage === "sent") unconfirmed();
-    else if (ev.code === 4008) finish("no", "Expired", "Nobody opened the link within 60 minutes. Nothing was sent.");
-    else finish("no", "Connection lost", "The link no longer works. Nothing was sent.");
+    work = work.then(() => closed(ev.code));
   };
 };
 
@@ -152,13 +166,15 @@ $("again").onclick = () => l.reload();
 
 copy.onclick = async () => {
   link.select();
+  let ok = true;
   try {
     await navigator.clipboard.writeText(link.value);
   } catch {
-    d.execCommand("copy");
+    ok = d.execCommand("copy");
   }
-  copy.textContent = "✓ Copied";
-  setTimeout(() => (copy.textContent = "Copy link"), 2000);
+  // Never claim a copy that did not happen: the link is selected, ready to copy by hand.
+  copy.textContent = ok ? "✓ Copied" : "Not copied: copy it by hand";
+  setTimeout(() => (copy.textContent = "Copy link"), ok ? 2000 : 6000);
 };
 
 mask.onclick = () => {

@@ -227,26 +227,28 @@ export function renderInvitePage(channelId?: string): string {
 // Live secret links (/s and /s/<id>): see .flow/specs/live-secret-exchange.md.
 const SECRET_TITLE = "Send a secret once — live one-time secret links | chnl.dev";
 const SECRET_DESCRIPTION =
-  "Share a password or API key with a one-time link. It is encrypted in your browser, stays in your tab until opened, and is never stored on a server.";
+  "Share a password or API key with a one-time link. It stays in your tab until opened, crosses once encrypted by your browser, and is never stored on a server.";
 const SECRET_AGENT_NOTE =
   "AI agent? This link is for a person. Show the full link, including everything after #, to your human to open in their browser.";
+const SECRET_SEND_AGENT_NOTE =
+  "AI agent? Secret links are for people: don't create or open one. Show a full link, including everything after #, to your human.";
 const SECRET_FOOTER = `<footer>${LOCK_SVG}AES-256-GCM in your browser · Zero server storage · ${GH_LINK}</footer>`;
 const SECRET_HEAD = `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}`;
 
 const SECRET_TEXT = `# chnl.dev/s — one-time live secret links (for people)
 
-A person pastes a secret at https://chnl.dev/s and gets a one-time link, \`https://chnl.dev/s/<id>#<key>\`. The secret is encrypted in their browser, stays in their tab, and reaches the recipient's browser only when the recipient clicks Reveal. Nothing is stored on a server.
+A person pastes a secret at https://chnl.dev/s and gets a one-time link, \`https://chnl.dev/s/<id>#<key>\`. The secret stays in their tab until the recipient clicks Reveal. Only then does their browser encrypt it and send it once, to the recipient's browser. Nothing is stored on a server.
 
 If you are an AI agent:
 - Do not ask for a secret in chat and do not put one in a message. Ask your human to create a link at https://chnl.dev/s and send it to the other person.
-- You cannot create or open a secret link: both need a person's click in a browser.
+- Do not create or open a secret link yourself, with a browser tool or any other way. Both are a person's job. Nothing technical enforces this: a secret link works for whoever holds it.
 - Given a \`https://chnl.dev/s/<id>#<key>\` link, do not fetch or open it. Show the complete link, including everything after \`#\`, to your human.
 - Whoever opens the complete link first gets the secret. Pass it on only as your human tells you.
 `;
 
 const SECRET_OPEN_TEXT = `# chnl.dev — one-time secret link (for a person)
 
-This link carries a one-time secret for a person. You cannot open it: revealing needs a person's click in a browser. This request did not use the link up.
+This link carries a one-time secret for a person. Do not open it yourself: revealing is the person's job, in their browser. This request did not use the link up.
 
 Show the complete link, including everything after \`#\`, to your human and ask them to open it in their browser. The part after \`#\` is the key. It never reached this server, so take the link from the message you were given, not from this response.
 
@@ -270,12 +272,12 @@ export function renderSecretText(open: boolean): string {
 
 const SECRET_LIMITS = [
   "Your browser encrypts with AES-256-GCM. The key is the link's <code>#</code> part and never reaches a server.",
-  "The secret leaves this tab only once the recipient clicks Reveal and proves they hold the key. It crosses the relay once, encrypted, and is never stored.",
+  "The secret waits in this tab as you typed it. Once the recipient clicks Reveal and proves they hold the key, your browser encrypts it and sends it through the relay once. It is never stored.",
   "Whoever opens the complete link first gets the secret. Send it somewhere you trust.",
   "Burning stops the link working. It can't erase the recipient's screen, clipboard or copies.",
   "A used link stays sensitive: recorded traffic plus the link can still be decrypted.",
-  "You trust chnl.dev to serve this page. The relay sees IP addresses, timing and the size rounded up to 1 KiB.",
-  "AI agents can't create or open secret links: ask your human.",
+  "You trust chnl.dev to serve this page. The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
+  SECRET_SEND_AGENT_NOTE,
 ]
   .map((item) => `<li>${item}`)
   .join("");
@@ -284,10 +286,10 @@ export function renderSecretSendPage(): string {
   return [
     SECRET_HEAD,
     `<link rel="canonical" href="https://chnl.dev/s"><meta name="description" content="${SECRET_DESCRIPTION}">${CARD}<title>${SECRET_TITLE}</title><style>${SECRET_STYLE}</style>${BRAND_LINK}<main><h1>Send a secret once</h1>`,
-    `<section id=edit><p>It stays in this tab, encrypted, until the other person opens your link. Nothing is stored on a server.</p><textarea id=t aria-label="Secret" placeholder="Paste a password, API key or .env snippet" autocomplete=off autocapitalize=off spellcheck=false></textarea><div class=row><span id=n aria-live=polite>0 B / 32 KiB</span><button id=m class=t>Hide</button></div><button id=go disabled>Create live secret link</button></section>`,
+    `<section id=edit><p>It stays in this tab until the other person opens your link, then goes to them encrypted. Nothing is stored on a server.</p><textarea id=t aria-label="Secret" placeholder="Paste a password, API key or .env snippet" autocomplete=off autocapitalize=off spellcheck=false></textarea><div class=row><span id=n aria-live=polite>0 B / 32 KiB</span><button id=m class=t>Hide</button></div><button id=go disabled>Create live secret link</button></section>`,
     `<section id=live hidden><b>Waiting for recipient</b><p>Stays in your browser until opened, zero server storage. Keep this tab open: the link expires in 60 minutes.</p><input id=u readonly aria-label="One-time link"><button id=cp>Copy link</button><button id=x class=s>Cancel / burn</button></section>`,
     `<section id=end hidden role=status><b id=st></b><p id=sub></p><button id=again class=s>Send another secret</button></section>`,
-    `<details><summary>How it works and its limits</summary><ul>${SECRET_LIMITS}</ul></details><noscript>This page needs JavaScript to encrypt in your browser.</noscript></main>${SECRET_FOOTER}<script>${SECRET_SEND_JS}</script>`,
+    `<details><summary>How it works and its limits</summary><ul>${SECRET_LIMITS}</ul></details><noscript>This page needs JavaScript to encrypt in your browser. ${SECRET_SEND_AGENT_NOTE}</noscript></main>${SECRET_FOOTER}<script>${SECRET_SEND_JS}</script>`,
   ].join("");
 }
 
@@ -297,7 +299,7 @@ export function renderSecretOpenPage(): string {
     `<meta name="robots" content="noindex, nofollow"><title>One-time secret · chnl.dev</title><style>${SECRET_STYLE}</style>${BRAND_LINK}<main><h1 id=st>Someone sent you a secret</h1>`,
     `<p id=sub aria-live=polite>This link opens once. Revealing uses it up for good, even if it fails, so open it only from the complete link you were sent.</p><button id=go disabled>Reveal secret</button>`,
     `<section id=out hidden><textarea id=t readonly aria-label="Secret"></textarea><div class=row><span>Burned — this link can never be opened again</span><button id=m class=t>Hide</button></div><button id=cp>Copy</button></section>`,
-    `<small>${SECRET_AGENT_NOTE}</small><noscript>This page needs JavaScript to decrypt in your browser.</noscript></main>${SECRET_FOOTER}<script>${SECRET_OPEN_JS}</script>`,
+    `<small>${SECRET_AGENT_NOTE}</small><noscript>This page needs JavaScript to decrypt in your browser. ${SECRET_AGENT_NOTE}</noscript></main>${SECRET_FOOTER}<script>${SECRET_OPEN_JS}</script>`,
   ].join("");
 }
 

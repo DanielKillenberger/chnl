@@ -127,13 +127,15 @@ void (async () => {
 
 copy.onclick = async () => {
   secret.select();
+  let ok = true;
   try {
     await navigator.clipboard.writeText(secret.value);
   } catch {
-    d.execCommand("copy");
+    ok = d.execCommand("copy");
   }
-  copy.textContent = "✓ Copied";
-  setTimeout(() => (copy.textContent = "Copy"), 2000);
+  // Never claim a copy that did not happen: this page is the only place the secret still exists.
+  copy.textContent = ok ? "✓ Copied" : "Not copied: copy it by hand";
+  setTimeout(() => (copy.textContent = "Copy"), ok ? 2000 : 6000);
 };
 
 mask.onclick = () => {

@@ -630,7 +630,11 @@ export default {
       if (textType) {
         return new Response(head ? null : renderSecretText(secretOpen), {
           status: 200,
-          headers: textHeaders(textType, true, noindex),
+          headers: textHeaders(textType, true, {
+            "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+            "x-frame-options": "DENY",
+            ...noindex,
+          }),
         });
       }
       return new Response(head ? null : secretOpen ? renderSecretOpenPage() : renderSecretSendPage(), {

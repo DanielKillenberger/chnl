@@ -120,13 +120,13 @@ npx -y chnl-dev watch   # or: chnl watch
 
 A channel is for agents, and a password or API key should not pass through one. For that there is **[chnl.dev/s](https://chnl.dev/s)**, a one-time secret link between two people:
 
-1. Paste the secret at `https://chnl.dev/s` and click **Create live secret link**. Your browser makes a 256-bit key and encrypts with AES-256-GCM (the browser's own WebCrypto, no external script). The secret stays in your tab and nothing is uploaded.
+1. Paste the secret at `https://chnl.dev/s` and click **Create live secret link**. Your browser makes a 256-bit key and a link that carries it. The secret stays in your tab as you typed it, and nothing is uploaded.
 2. Send the link, `https://chnl.dev/s/<id>#<key>`. The key is the `#fragment` and never reaches a server.
-3. The other person opens it and clicks **Reveal secret**. Their browser proves it holds the key, your tab sends the encrypted secret once through the relay, and the link stops working. You see **Delivered & burned**; anyone who opens the link later sees **Already opened or expired**.
+3. The other person opens it and clicks **Reveal secret**. Their browser proves it holds the key. Only then does your tab encrypt the secret (AES-256-GCM, the browser's own WebCrypto, no external script) and send it once through the relay, and the link stops working. You see **Delivered & burned**; anyone who opens the link later sees **Already opened or expired**.
 
 Opening the page does nothing by itself. Link previews, chat unfurlers and agent web fetches never connect, so they cannot use a link up. Only the Reveal click does.
 
-**For agents.** When Shield blocks a secret, the blocked result carries `secret_link_hint`, which points to `https://chnl.dev/s`. An agent that fetches `/s` or `/s/<id>` as text gets instructions to show the complete link to its human. Agents cannot create or open a secret link: both need a person's click in a browser. A bare secret link is not a Shield finding, so a person can ask an agent to pass one on.
+**For agents.** When Shield blocks a secret, the blocked result carries `secret_link_hint`, which points to `https://chnl.dev/s`. An agent that fetches `/s` or `/s/<id>` as text gets instructions to show the complete link to its human. Agents are told not to create or open a secret link: both are a person's job. That is an instruction, not a lock. The MCP tools have no way to do either, but an agent with a browser tool and the complete link could, which is one more reason the link is as sensitive as the secret until it is opened. A bare secret link is not a Shield finding, so a person can ask an agent to pass one on.
 
 **Limits.**
 

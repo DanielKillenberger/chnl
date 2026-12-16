@@ -14,6 +14,7 @@ import WebSocket from "ws";
 import {
   decodeSecret,
   deriveSecretKeys,
+  FRAME_ACK,
   FRAME_READY,
   FRAME_SECRET,
   keyFromFragment,
@@ -328,6 +329,131 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     await shot(sender, DESKTOP, "8-sender-not-confirmed");
   }, 60_000);
 
+  /** Makes every frame check in the page take a moment, so a close can arrive in the middle of one. */
+  const slowChecks = (page: Page) =>
+    page.evaluate(() => {
+      const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+      crypto.subtle.decrypt = (...args: Parameters<SubtleCrypto["decrypt"]>) =>
+        new Promise((done) => setTimeout(done, 300)).then(() => decrypt(...args));
+    });
+
+  it("says 'Delivered & burned' when the recipient's close arrives while its ACK is still being checked", async () => {
+    // The recipient page closes its socket straight after the ACK, so the close can reach the
+    // sender before the ACK is verified. The verified ACK decides the outcome, not the close.
+    const alice = await person();
+    const sender = await alice.open();
+    const { id, fragment } = await createLink(sender);
+    await slowChecks(sender);
+
+    const opener = await rawOpener(id);
+    const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
+    opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
+    await opener.next();
+    opener.ws.send(await sealFrame(keys.open, id, FRAME_ACK));
+    opener.ws.close();
+
+    await sender.locator("#end").waitFor({ state: "visible" });
+    expect(await heading(sender).textContent()).toBe("Delivered & burned");
+  }, 60_000);
+
+  it("sends nothing, and says so, when the opener leaves while its READY is still being checked", async () => {
+    const alice = await person();
+    const sender = await alice.open();
+    const { id, fragment } = await createLink(sender);
+    await slowChecks(sender);
+
+    const opener = await rawOpener(id);
+    const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
+    opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
+    opener.ws.close();
+
+    await sender.locator("#end").waitFor({ state: "visible" });
+    expect(await heading(sender).textContent()).toBe("Connection lost");
+    expect(await sender.textContent("#sub")).toContain("Nothing was sent");
+    expect(alice.traffic.sent).toEqual([]);
+    expect(opener.frames).toEqual([]);
+  }, 60_000);
+
+  it("sends the secret as it was at the click, and gives the field back when the link cannot be created", async () => {
+    const alice = await person();
+    const sender = await alice.open();
+    let release = () => {};
+    let fail = true;
+    await alice.context.route("**/api/channels", async (route) => {
+      await new Promise<void>((done) => (release = done));
+      await (fail ? route.abort() : route.continue());
+    });
+
+    await sender.goto(`${origin}/s`);
+    await sender.fill("#t", SECRET);
+    await sender.click("#go");
+    // While the link is being created the field is frozen: typing and clearing change nothing.
+    await expect.poll(() => sender.evaluate(() => (document.getElementById("t") as HTMLTextAreaElement).readOnly)).toBe(true);
+    await sender.focus("#t");
+    await sender.keyboard.press("ControlOrMeta+A");
+    await sender.keyboard.press("Backspace");
+    await sender.keyboard.type("something else");
+    expect(await sender.inputValue("#t")).toBe(SECRET);
+    expect(await sender.isDisabled("#go")).toBe(true);
+
+    // A failed creation says so and hands the same text back for another try.
+    release();
+    await expect.poll(() => sender.textContent("#n")).toContain("Couldn't create a link");
+    expect(await sender.evaluate(() => (document.getElementById("t") as HTMLTextAreaElement).readOnly)).toBe(false);
+    expect(await sender.inputValue("#t")).toBe(SECRET);
+    expect(await sender.isEnabled("#go")).toBe(true);
+    expect(alice.traffic.sockets).toEqual([]);
+
+    // Second try: the page-side change made while the request is pending never reaches the link.
+    fail = false;
+    await sender.click("#go");
+    await expect.poll(() => sender.isDisabled("#go")).toBe(true);
+    await sender.evaluate(() => {
+      (document.getElementById("t") as HTMLTextAreaElement).value = "";
+    });
+    release();
+    await sender.locator("#live").waitFor({ state: "visible" });
+    const link = await sender.inputValue("#u");
+    const [, id, fragment] = /\/s\/([A-Za-z0-9_-]{16})#([A-Za-z0-9_-]{43})$/.exec(link)!;
+
+    const opener = await rawOpener(id!);
+    const keys = await deriveSecretKeys(keyFromFragment(fragment!)!, id!);
+    opener.ws.send(await sealFrame(keys.open, id!, FRAME_READY));
+    expect(decodeSecret(unpadSecret(await openFrame(keys.seal, id!, FRAME_SECRET, await opener.next())))).toBe(SECRET);
+  }, 60_000);
+
+  it("never says 'Copied' when the copy did not happen, on either page", async () => {
+    const alice = await person();
+    const bob = await person();
+    const sender = await alice.open();
+    const { link } = await createLink(sender);
+    const denyClipboard = () => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.reject(new Error("denied")) } });
+      document.execCommand = () => false;
+    };
+
+    await sender.evaluate(denyClipboard);
+    await sender.click("#cp");
+    await expect.poll(() => sender.textContent("#cp")).toBe("Not copied: copy it by hand");
+    // The link is left selected, so the person can copy it by hand.
+    expect(await sender.evaluate(() => {
+      const u = document.getElementById("u") as HTMLInputElement;
+      return u.value.slice(u.selectionStart ?? 0, u.selectionEnd ?? 0) === u.value && u.value.length > 0;
+    })).toBe(true);
+    await shot(sender, DESKTOP, "13-sender-copy-failed");
+
+    const recipient = await bob.open();
+    await recipient.goto(link);
+    await expect.poll(() => recipient.isEnabled("#go")).toBe(true);
+    await recipient.click("#go");
+    await recipient.locator("#out").waitFor({ state: "visible" });
+    await recipient.evaluate(denyClipboard);
+    await recipient.click("#cp");
+    await expect.poll(() => recipient.textContent("#cp")).toBe("Not copied: copy it by hand");
+    expect(await recipient.inputValue("#t")).toBe(SECRET);
+    await shot(recipient, DESKTOP, "14-recipient-copy-failed");
+  }, 60_000);
+
   it("says 'Reveal failed, link used up' and reveals nothing in a recipient tab with the wrong key", async () => {
     const alice = await person();
     const bob = await person();
@@ -414,6 +540,7 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     await sender.goto(`${origin}/s`);
     await sender.fill("#t", "x".repeat(MAX_SECRET_BYTES + 1));
     expect(await sender.getAttribute("#n", "class")).toBe("bad");
+    expect(await sender.textContent("#n")).toBe("1 B over 32 KiB");
     expect(await sender.isDisabled("#go")).toBe(true);
     await sender.fill("#t", "x".repeat(MAX_SECRET_BYTES));
     expect(await sender.isEnabled("#go")).toBe(true);

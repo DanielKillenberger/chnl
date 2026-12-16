@@ -262,7 +262,16 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
       expect(html).toContain('<link rel="icon" href="/favicon.svg">');
-      expect(html).toContain("<noscript>");
+      // An agent that reads the HTML without running it finds the hand-off instruction in the
+      // static markup and again in <noscript> (spec R16).
+      const noscript = html.match(/<noscript>([\s\S]*?)<\/noscript>/)![1]!;
+      const agentNote =
+        path === "/s"
+          ? "AI agent? Secret links are for people: don't create or open one. Show a full link, including everything after #, to your human."
+          : "AI agent? This link is for a person. Show the full link, including everything after #, to your human to open in their browser.";
+      expect(noscript).toContain("This page needs JavaScript");
+      expect(noscript).toContain(agentNote);
+      expect(html.replace(/<noscript>[\s\S]*?<\/noscript>/, "")).toContain(agentNote);
       // The page is the same for every link: nothing from the request is reflected into it.
       expect(html).not.toContain(ID);
 
@@ -274,6 +283,10 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
         expect(html).toContain("Waiting for recipient");
         expect(html).toContain("Stays in your browser until opened, zero server storage.");
         expect(html).toContain("Cancel / burn");
+        // The page says when encryption happens: at pickup, not while the secret waits (spec R18).
+        expect(html).toContain("It stays in this tab until the other person opens your link, then goes to them encrypted.");
+        expect(html).toContain("The secret waits in this tab as you typed it.");
+        expect(html).not.toMatch(/tab, encrypted|stays encrypted|can't create or open|cannot create or open/);
         // The honest limits are on the page itself (spec R18).
         for (const limit of [
           "never reaches a server",
@@ -282,8 +295,7 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
           "It can't erase the recipient's screen, clipboard or copies",
           "A used link stays sensitive",
           "You trust chnl.dev to serve this page",
-          "rounded up to 1 KiB",
-          "AI agents can't create or open secret links",
+          "The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
         ]) {
           expect(html, limit).toContain(limit);
         }
@@ -293,7 +305,6 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
         expect(html).toContain("<button id=go disabled>Reveal secret</button>");
         expect(html).toContain("Revealing uses it up for good, even if it fails");
         expect(html).toContain("Burned — this link can never be opened again");
-        expect(html).toContain("AI agent? This link is for a person. Show the full link, including everything after #, to your human");
         expect(Buffer.byteLength(html, "utf8")).toBeLessThan(10_240);
       }
 
@@ -324,7 +335,11 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       expect(send.headers.get("x-robots-tag")).toBeNull();
       const sendText = await send.text();
       expect(sendText).toContain("Ask your human to create a link at https://chnl.dev/s");
-      expect(sendText).toContain("You cannot create or open a secret link");
+      // An instruction, not a claim that an agent is unable: the link works for whoever holds it.
+      expect(sendText).toContain("Do not create or open a secret link yourself");
+      expect(sendText).toContain("Nothing technical enforces this: a secret link works for whoever holds it.");
+      expect(sendText).toContain("Only then does their browser encrypt it");
+      expect(sendText).not.toMatch(/You cannot|encrypted in their browser, stays/);
 
       const open = await fetch(`${origin}/s/${ID}`, { headers: { accept } });
       expect(open.status).toBe(200);
@@ -332,7 +347,8 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       expect(open.headers.get("referrer-policy")).toBe("no-referrer");
       expect(open.headers.get("vary")).toBe("Accept");
       const openText = await open.text();
-      expect(openText).toContain("You cannot open it");
+      expect(openText).toContain("Do not open it yourself");
+      expect(openText).not.toContain("You cannot");
       expect(openText).toContain("This request did not use the link up.");
       expect(openText).toContain("Show the complete link, including everything after `#`, to your human");
       expect(openText).not.toContain(ID);
@@ -342,6 +358,15 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       const head = await fetch(`${origin}/s/${ID}`, { method: "HEAD", headers: { accept } });
       expect(head.status).toBe(200);
       expect(await head.text()).toBe("");
+
+      // The text answers carry the hardened headers too (spec invariant 8).
+      for (const res of [send, open, head]) {
+        expect(res.headers.get("content-security-policy")).toBe("default-src 'none'; frame-ancestors 'none'");
+        expect(res.headers.get("x-frame-options")).toBe("DENY");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      }
     }
   });
 

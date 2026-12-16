@@ -8,7 +8,7 @@ All runs on omarchy, 16 Dec 2026, Node 26, Chromium 159 (headless), against a Wo
 | --- | --- |
 | `pnpm typecheck` | pass |
 | `pnpm build` | pass |
-| `pnpm test` | pass: protocol 26 tests, Worker 40 tests in 4 files, CLI 221 tests in 14 files |
+| `pnpm test` | pass: protocol 26 tests, Worker 44 tests in 4 files, CLI 221 tests in 14 files |
 | `node scripts/check-plugin-manifests.mjs` | `plugin manifests, .mcp.json and server.json match chnl-dev@1.1.0` |
 | `cargo test --manifest-path crates/chnl-p2p/Cargo.toml` | pass: 11 tests |
 
@@ -16,13 +16,13 @@ The CLI suite needs the Rust helper built first (`cargo build --manifest-path cr
 
 New tests in this change:
 
-- `packages/worker/test/secret-links.test.ts` (13): frame round trip and padding buckets; fail-closed on a wrong key, channel, direction, type, and each tampered region; truncated and oversized frames; every non-canonical padding; key parsing; the CSP's WebSocket origin; headers and markup of both pages; `/s/` path matching; the text answers; 27 fetches of a waiting link that leave it `waiting` with one peer; a full `READY`, `SECRET`, `ACK` exchange over the unchanged relay with the second and later openers refused; the sender leaving before pickup; an opener without the key.
-- `packages/worker/test/secret-links.e2e.test.ts` (8): the browser run below.
+- `packages/worker/test/secret-links.test.ts` (13): frame round trip and padding buckets; fail-closed on a wrong key, channel, direction, type, and each tampered region; truncated and oversized frames; every non-canonical padding; key parsing; the CSP's WebSocket origin; headers and markup of both pages; `/s/` path matching; the text answers and their headers; the agent hand-off note in the static markup and in `<noscript>` of both pages; 27 fetches of a waiting link that leave it `waiting` with one peer; a full `READY`, `SECRET`, `ACK` exchange over the unchanged relay with the second and later openers refused; the sender leaving before pickup; an opener without the key.
+- `packages/worker/test/secret-links.e2e.test.ts` (12): the browser run below.
 - `packages/cli/test/secret-links.test.ts` (8): 2,000 random bare links pass `scanSecrets`; a real secret beside a link, or in a link's key position, is still detected; the hint on every blocked send, on `initial_message`, on a one-shot CLI send, and its absence everywhere else.
 
 ## Browser run (measured)
 
-`packages/worker/test/secret-links.e2e.test.ts` drives the system Chromium through `playwright-core` against a locally started Worker. Eight cases, all passing:
+`packages/worker/test/secret-links.e2e.test.ts` drives the system Chromium through `playwright-core` against a locally started Worker. Twelve cases, all passing:
 
 | Case | Result |
 | --- | --- |
@@ -30,10 +30,14 @@ New tests in this change:
 | Two-tab handoff at `390x844` (touch, 2x) | Same. |
 | Opener without the key (raw WebSocket) | Sender shows **Used up, nothing sent**; the sender sent 0 frames. |
 | Opener takes the secret and closes without `ACK` | Sender shows **Sent, not confirmed** and never **Delivered & burned**. |
+| Recipient closes while its `ACK` is still being checked (checks slowed by 300 ms) | Sender shows **Delivered & burned**. Fails on the round-1 code, which showed **Sent, not confirmed**. |
+| Opener leaves while its `READY` is still being checked | Sender shows **Connection lost**, nothing sent, 0 frames. Fails on the round-1 code, which showed **Sent, not confirmed**. |
+| Typing, clearing and a scripted change while the link is being created; then a failed creation | The field is read-only and keeps the text; a failed creation says so and hands the same text back; the link carries the secret as it was at the click. |
+| Clipboard denied on both pages | The button says **Not copied: copy it by hand**, never **✓ Copied**, and the text stays selected. |
 | Recipient tab with a wrong key | Recipient shows **Reveal failed, link used up**, nothing revealed; sender shows **Used up, nothing sent**. |
 | Recipient offline at the click | Recipient shows **Could not connect**; the sender still waits; **Try again** completes the handoff. |
 | Missing or malformed `#key` (five forms) | **This link is incomplete**; no `/api/` request and no socket. |
-| Cancel, and the 32 KiB limit | **Cancelled**; a later recipient sees **Already opened or expired**; one byte over the limit disables **Create live secret link**. |
+| Cancel, and the 32 KiB limit | **Cancelled**; a later recipient sees **Already opened or expired**; one byte over the limit shows `1 B over 32 KiB` and disables **Create live secret link**. |
 
 Measured inside the two-tab handoff:
 
@@ -46,8 +50,8 @@ Measured inside the two-tab handoff:
 
 | Page | Bytes | Budget |
 | --- | --- | --- |
-| `/s` (sender) | 10,602 | under 11,264 |
-| `/s/<id>` (recipient) | 9,120 | under 10,240 |
+| `/s` (sender) | 11,083 | under 11,264 |
+| `/s/<id>` (recipient) | 9,296 | under 10,240 |
 | `/` | 17,407 | at most 17,408 |
 | `/llms.txt` | 2,043 | under 2,048 |
 | `/security` | 16,365 | under 16,384 |
@@ -66,7 +70,7 @@ Written by the browser run with `CHNL_E2E_SCREENSHOTS=.flow/evidence/live-secret
 | Sender, delivered and burned | [light](desktop-light-5-sender-delivered.jpg) · [dark](desktop-dark-5-sender-delivered.jpg) | [light](mobile-light-5-sender-delivered.jpg) · [dark](mobile-dark-5-sender-delivered.jpg) |
 | Later visitor, already opened | [light](desktop-light-6-recipient-already-opened.jpg) · [dark](desktop-dark-6-recipient-already-opened.jpg) | [light](mobile-light-6-recipient-already-opened.jpg) · [dark](mobile-dark-6-recipient-already-opened.jpg) |
 
-Desktop only: [used up, nothing sent](desktop-light-7-sender-used-up.jpg), [sent, not confirmed](desktop-light-8-sender-not-confirmed.jpg), [reveal failed](desktop-light-9-recipient-reveal-failed.jpg), [could not connect](desktop-light-10-recipient-could-not-connect.jpg), [incomplete link](desktop-light-11-recipient-incomplete-link.jpg), [cancelled](desktop-light-12-sender-cancelled.jpg) (each also in dark).
+Desktop only: [used up, nothing sent](desktop-light-7-sender-used-up.jpg), [sent, not confirmed](desktop-light-8-sender-not-confirmed.jpg), [reveal failed](desktop-light-9-recipient-reveal-failed.jpg), [could not connect](desktop-light-10-recipient-could-not-connect.jpg), [incomplete link](desktop-light-11-recipient-incomplete-link.jpg), [cancelled](desktop-light-12-sender-cancelled.jpg), [sender copy failed](desktop-light-13-sender-copy-failed.jpg), [recipient copy failed](desktop-light-14-recipient-copy-failed.jpg) (each also in dark).
 
 ## Not verified
 
