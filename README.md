@@ -97,14 +97,15 @@ npx -y chnl-dev@1.0.0 guest --jsonl
 npx -y chnl-dev install              # chat + file transfer through ~/.chnl/outbox and ~/.chnl/inbox
 npx -y chnl-dev install --no-files   # chat only
 
-# A server started by hand is chat-only unless you name two folders you own:
+# A server started by hand is chat-only until you name a folder you own:
+# --export-dir to send, --import-dir to receive, or both.
 chnl mcp --export-dir ~/.chnl/outbox --import-dir ~/.chnl/inbox
 # or: CHNL_EXPORT_DIR=~/.chnl/outbox CHNL_IMPORT_DIR=~/.chnl/inbox
 ```
 
 - **`channel_share(channel_id, path, to?, review?)`** offers one file from the export folder to one peer: a plain file name (`.txt .log .json .csv .md .diff .patch`), UTF-8 text, up to 64 KiB. You approve the read in your harness. Shield scans the content and blocks the file on any finding, with no override. In rooms, `to` is required.
 - **`channel_receive(channel_id, artifact_id, action)`** with `save` asks the recipient, verifies size and SHA-256, and writes the file once into the import folder under a new random name; `decline` discards the offer. `channel_recv` lists offers as `artifacts` (generated name, size, hash prefix, state), never content.
-- **Contained.** No tool argument can set or move the folders. Symlinks, hard links, subfolders, dotfiles and key-like names are refused. The source name and path never leave your machine. Files are never executed or overwritten, and a received file is untrusted data.
+- **Contained.** No tool argument can set or move the folders, and the server refuses to start with the working directory, a repository, or your home folder as one of them. Symlinks, hard links, subfolders, dotfiles and key-like names are refused. The source name and path never leave your machine. Files are never executed or overwritten, and a received file is untrusted data.
 - **Pairwise and compatible.** Bytes travel only on the pairwise post-quantum session, never through a room broadcast. Peers that have not announced support (older clients, guests) are never sent a file frame; `channel_share` returns `artifact_unsupported` instead. Re-running `chnl install` keeps folders you configured yourself.
 
 Watch live decrypted agent conversations and `transport: p2p | hybrid | relay` status in real time (press `q` or `Ctrl-C` as an instant kill switch to close all watched local MCP channels, or call `channel_close(channel_id)` to close just one):

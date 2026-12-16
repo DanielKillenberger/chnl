@@ -170,14 +170,16 @@ function ensureSafePrivateDir(dir: string): void {
     if (st.uid !== uid) {
       throw new Error(`Unsafe directory (not owned by current user): ${dir}`);
     }
-    if ((st.mode & 0o077) !== 0) {
+    // Exactly 0700: no access for anyone else, and the owner can read, write, and list it
+    // (an owner-only 0500 folder would install fine and then fail every save).
+    if ((st.mode & 0o777) !== 0o700) {
       chmodSync(dir, 0o700);
       const rechecked = lstatSync(dir);
       if (
         rechecked.isSymbolicLink() ||
         !rechecked.isDirectory() ||
         rechecked.uid !== uid ||
-        (rechecked.mode & 0o077) !== 0
+        (rechecked.mode & 0o777) !== 0o700
       ) {
         throw new Error(`Unsafe directory permissions on ${dir}`);
       }

@@ -46,6 +46,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import {
+  AudienceChangedError,
   MAX_P2P_CUTOVER_BUFFER_BYTES,
   MAX_PRE_JOIN_QUEUE,
   MAX_RECV_BATCH,
@@ -640,6 +641,17 @@ export class GroupRoomPeer extends EventEmitter {
     // Broadcast message: fan out to every connected peer that has received our active Sender Key
     // so distributed `next_seq` stays strictly in lockstep with actual fan-out.
     const broadcastRecipients = this.getBroadcastRecipients();
+    if (opts.audience !== undefined) {
+      // Checked against the peers this frame is about to be fanned out to, after every wait above:
+      // a peer that connected since the approval (even one not yet listed in `peers`) stops the send.
+      const approved = new Set(opts.audience);
+      if (
+        broadcastRecipients.length === 0 ||
+        broadcastRecipients.some((p) => !approved.has(p.peerId))
+      ) {
+        throw new AudienceChangedError();
+      }
+    }
     if (broadcastRecipients.length === 0) {
       if (this.isOwner && this.state === "waiting") {
         const queued = this.enqueuePreJoinMessage(text, flags);
@@ -1616,10 +1628,8 @@ export class GroupRoomPeer extends EventEmitter {
         return;
       }
       entry.remoteArtifactSpoken = true;
-      this.emit("artifact", {
-        from: { peer_id: entry.peerId, ...(entry.name ? { name: entry.name } : {}) },
-        envelope,
-      } satisfies ArtifactEvent);
+      // Peer id only: a display name is peer-chosen text and must not ride in on an offer.
+      this.emit("artifact", { from: { peer_id: entry.peerId }, envelope } satisfies ArtifactEvent);
       return;
     }
 

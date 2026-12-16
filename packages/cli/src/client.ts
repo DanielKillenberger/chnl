@@ -114,7 +114,23 @@ export interface OutboundFlags {
 export interface SendOptions extends OutboundFlags {
   readonly to?: string;
   readonly ackTimeoutMs?: number;
+  /**
+   * Peer ids a human approved for this room broadcast. The send throws `AudienceChangedError`
+   * instead of encrypting when it would reach nobody or anyone outside this list.
+   */
+  readonly audience?: readonly string[];
 }
+
+/** A reviewed room broadcast would have reached someone the human did not approve. */
+export class AudienceChangedError extends Error {
+  constructor() {
+    super("The room's audience changed since the message was approved");
+    this.name = "AudienceChangedError";
+  }
+}
+
+/** Offers kept for a runtime that has not attached its file-transfer listener yet. */
+const MAX_EARLY_ARTIFACT_OFFERS = 4;
 
 export function pickOutboundFlags(flags: OutboundFlags | undefined): OutboundFlags {
   return {
@@ -424,6 +440,7 @@ export class ChannelPeer extends EventEmitter {
   private p2pState: "idle" | "spawning" | "offered" | "connecting" | "cutover" | "active" | "failed" = "idle";
   private remoteP2pCapReceived = false;
   private readonly artifactReceive: boolean;
+  private readonly earlyArtifactOffers: ArtifactEvent[] = [];
   private remoteArtifactCap = false;
   private remoteArtifactSpoken = false;
   private p2pHelper: P2pHelperProcess | null = null;
@@ -516,7 +533,11 @@ export class ChannelPeer extends EventEmitter {
         "artifact_peer_reset",
       ] as const) {
         this.group.on(evName, (payload: unknown) => {
-          this.emit(evName, payload);
+          if (evName === "artifact") {
+            this.emitArtifact(payload as ArtifactEvent);
+          } else {
+            this.emit(evName, payload);
+          }
         });
       }
       return;
@@ -1604,10 +1625,7 @@ export class ChannelPeer extends EventEmitter {
 
     if (isArtifactEnvelope(envelope)) {
       this.remoteArtifactSpoken = true;
-      this.emit("artifact", {
-        from: { peer_id: this.remotePeerId },
-        envelope,
-      } satisfies ArtifactEvent);
+      this.emitArtifact({ from: { peer_id: this.remotePeerId }, envelope });
       return;
     }
 
@@ -1700,6 +1718,27 @@ export class ChannelPeer extends EventEmitter {
       return;
     }
     this.sendEncryptedFrame(this.session.encrypt({ type: "ack", id: ARTIFACT_CAP_ACK_ID }));
+  }
+
+  /**
+   * The capability is advertised during the handshake, before the caller of `join` holds this peer
+   * and can listen. An offer that arrives in that gap is kept (bounded) instead of being lost.
+   */
+  private emitArtifact(event: ArtifactEvent): void {
+    if (this.listenerCount("artifact") > 0) {
+      this.emit("artifact", event);
+    } else if (
+      this.artifactReceive &&
+      event.envelope.type === "artifact_offer" &&
+      this.earlyArtifactOffers.length < MAX_EARLY_ARTIFACT_OFFERS
+    ) {
+      this.earlyArtifactOffers.push(event);
+    }
+  }
+
+  /** Offers received before any `artifact` listener was attached. Call once, after attaching. */
+  takeEarlyArtifactOffers(): ArtifactEvent[] {
+    return this.earlyArtifactOffers.splice(0);
   }
 
   private advertiseP2pCapabilityIfEligible(): void {

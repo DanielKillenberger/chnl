@@ -7,10 +7,11 @@ import {
   toBase64Url,
 } from "@agentchannel/protocol";
 import { createHash, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type ArtifactEvent, ChannelPeer } from "../src/index.js";
+import { type ArtifactEvent, ArtifactTransferManager, ChannelPeer } from "../src/index.js";
 import {
   choose,
   createLocalMockRelay,
@@ -222,6 +223,114 @@ describe("file transfer under a malicious peer", () => {
     s.attacker.sendArtifact("p1", offers[3]!);
     const dup = await s.victim.call<{ artifacts?: View[] }>("channel_recv", { channel_id: s.channelId, timeout_seconds: 0 });
     expect(dup.artifacts).toBeUndefined();
+  });
+
+  it("v1.0.0 review: an offer that arrives before the runtime listens is kept, bounded, and still rate-limited", async () => {
+    const relay = await createLocalMockRelay();
+    const roots = makeRoots();
+    const sender = await ChannelPeer.open({ relayUrl: relay.origin, ttlMinutes: 5, mode: "relay" });
+    // The receiver advertises during its handshake; nothing listens for artifacts yet.
+    const receiver = await ChannelPeer.join({ url: sender.url, mode: "relay", artifactReceive: true });
+    cleanups.push(() => sender.close().catch(() => {}), () => receiver.close().catch(() => {}), () => relay.close(), roots.cleanup);
+    const to = await until(() => sender.artifactCapablePeerIds[0]);
+    const offers = Array.from({ length: 6 }, (_, i) => offerFor(enc(`early ${i}\n`)));
+    for (const offer of offers) {
+      expect(sender.sendArtifact(to, offer)).toBe(true);
+    }
+    // Frames are ordered: once this message is in, every offer before it has been handled.
+    await sender.send("after the offers");
+    await until(() => receiver.unreadCount === 1);
+
+    const changes: string[] = [];
+    const manager = new ArtifactTransferManager({
+      importDir: roots.importDir,
+      onChange: (record) => changes.push(record.state),
+    });
+    cleanups.push(() => manager.shutdown());
+    manager.attach(receiver, true);
+    const views = manager.takeEvents(receiver.channelId);
+    // Four are kept at most, and the usual two-pending-offers-per-peer quota still applies.
+    expect(views.map((v) => v.state)).toEqual(["offered", "offered"]);
+    expect(views.map((v) => v.name)).toEqual(offers.slice(0, 2).map((o) => o.name));
+    expect(views.every((v) => v.source === "external_peer" && Object.keys(v.from ?? {}).join() === "peer_id")).toBe(true);
+    expect(receiver.takeEarlyArtifactOffers()).toEqual([]);
+
+    // With a listener attached, later offers are delivered directly.
+    const direct = manager.decline(receiver.channelId, views[0]!.artifact_id);
+    expect(direct.state).toBe("declined");
+    sender.sendArtifact(to, offerFor(enc("late\n")));
+    await until(() => manager.hasEvents(receiver.channelId));
+    expect(receiver.takeEarlyArtifactOffers()).toEqual([]);
+  });
+
+  it("v1.0.0 review: retained file bytes are capped per channel and per process, and freed on reset, dispose, and shutdown", () => {
+    // The quota logic needs no network: stand-in peers that accept every envelope.
+    class StubPeer extends EventEmitter {
+      readonly peers = [{ peer_id: "p2" }, { peer_id: "p3" }];
+      readonly artifactCapablePeerIds = ["p2", "p3"];
+      readonly expiresAt = new Date(Date.now() + 600_000).toISOString();
+      constructor(readonly channelId: string) {
+        super();
+      }
+      sendArtifact(): boolean {
+        return true;
+      }
+      takeEarlyArtifactOffers(): ArtifactEvent[] {
+        return [];
+      }
+    }
+    const KIB = 1024;
+    const failed: string[] = [];
+    const manager = new ArtifactTransferManager({
+      importDir: null,
+      onChange: (record) => {
+        if (record.state === "failed") failed.push(`${record.channelId}:${record.peer.peer_id}:${record.code}`);
+      },
+    });
+    const attach = (id: string) => {
+      const peer = new StubPeer(id);
+      manager.attach(peer as unknown as ChannelPeer, false);
+      return peer;
+    };
+    const stage = (id: string, peerId: string, size = 64 * KIB) =>
+      manager.offer(manager.stage(id, { peer_id: peerId }, Buffer.alloc(size, 0x61), "txt"));
+    const busy = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (err) {
+        return (err as { code?: string }).code;
+      }
+      return "ok";
+    };
+
+    // 16 channels, each at its own 256 KiB cap (two 64 KiB offers to each of two peers): 4 MiB.
+    const peers = Array.from({ length: 16 }, (_, i) => attach(`c${i}`));
+    for (const peer of peers) {
+      for (const to of ["p2", "p2", "p3", "p3"]) stage(peer.channelId, to);
+    }
+    expect(manager.heldBytes).toBe(4 * KIB * KIB);
+    expect(busy(() => stage("c0", "p2", 1))).toBe("artifact_busy");
+    // A 17th channel is empty, but the process is full: not one more byte is retained.
+    attach("c16");
+    expect(busy(() => stage("c16", "p2", 1))).toBe("artifact_busy");
+    expect(manager.heldBytes).toBe(4 * KIB * KIB);
+
+    // A peer whose session was replaced loses its pending offers and their bytes.
+    peers[0]!.emit("artifact_peer_reset", { peer_id: "p2" });
+    expect(manager.heldBytes).toBe(4 * KIB * KIB - 128 * KIB);
+    expect(failed).toEqual(["c0:p2:recipient_disconnected", "c0:p2:recipient_disconnected"]);
+    expect(busy(() => stage("c16", "p2"))).toBe("ok");
+    expect(busy(() => stage("c16", "p3"))).toBe("ok");
+    expect(busy(() => stage("c16", "p3", 1))).toBe("artifact_busy");
+
+    manager.dispose("c1");
+    expect(manager.heldBytes).toBe(4 * KIB * KIB - 256 * KIB);
+    peers[2]!.emit("peer_left", { peer_id: "p3" });
+    expect(manager.heldBytes).toBe(4 * KIB * KIB - 384 * KIB);
+    peers[3]!.emit("closed");
+    expect(manager.heldBytes).toBe(4 * KIB * KIB - 640 * KIB);
+    manager.shutdown();
+    expect(manager.heldBytes).toBe(0);
   });
 
   it("exposes only fixed-format values from an offer, and Strict inbound approval is not bypassed", async () => {

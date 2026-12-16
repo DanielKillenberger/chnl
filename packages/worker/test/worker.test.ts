@@ -422,7 +422,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "channel_share(channel_id, path, to?, review?)",
       'channel_receive(channel_id, artifact_id, action: "save" | "decline")',
       "`artifact_unsupported`",
-      "chnl mcp --export-dir <dir> --import-dir <dir>",
+      "`chnl mcp --export-dir <dir>` to send, `--import-dir <dir>` to receive, or both",
+      "the server refuses the working directory, a repository, your home folder",
       "`~/.chnl/outbox` and `~/.chnl/inbox`",
       "`chnl install --no-files`",
       "never through a room broadcast",
@@ -430,6 +431,9 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       expect(llmsFull).toContain(term);
     }
     expect(llmsFull).not.toContain("redact_and_send");
+    // v1.0.0 review: no agent-facing page tells an agent to put the invite on a command line.
+    expect(llmsFull).not.toMatch(/chnl(-dev)? join\b/);
+    expect(llmsFull).not.toContain("--recv");
     const howV1Html = await (await fetch(`${origin}/how-it-works`)).text();
     for (const term of [
       "8 focused MCP tools",
@@ -457,6 +461,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       "2,000 characters",
       '<section id="files"><h2>File transfer boundaries</h2>',
       "No tool argument can set or move them",
+      "A folder cannot be the working directory, a repository, or your home folder.",
       "Any Shield finding blocks it with no override",
       "never file content or paths",
       "zero approval or guard-mutation endpoints",

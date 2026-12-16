@@ -272,10 +272,26 @@ function resolveRecipient(peer: ChannelPeer, to: string | undefined): { to?: str
   return peer.peers[0]?.peer_id === target ? {} : "unknown_recipient";
 }
 
-function publicPeer(info: PeerInfo): { peer_id: string; name?: string } {
+/** Rewrites peer text before it is shown. The session uses it to keep its own invite out of output. */
+type Hide = (text: string) => string;
+
+const INVITE_HIDDEN = "[invite link hidden]";
+
+/**
+ * The strings a peer could echo to make this process print its own invite: the whole link, its
+ * `#fragment` key, and the link without the key. Longest first, so the whole link becomes one marker.
+ */
+function inviteNeedles(url: string): string[] {
+  const whole = url.trim();
+  const hash = whole.indexOf("#");
+  const parts = hash < 0 ? [whole] : [whole, whole.slice(hash + 1), whole.slice(0, hash)];
+  return parts.filter((part) => part.length >= 8);
+}
+
+function publicPeer(info: PeerInfo, hide: Hide): { peer_id: string; name?: string } {
   return {
     peer_id: info.peer_id,
-    ...(info.name ? { name: maskIfSecret(sanitizeInboundText(info.name).text) } : {}),
+    ...(info.name ? { name: hide(maskIfSecret(sanitizeInboundText(info.name).text)) } : {}),
   };
 }
 
@@ -284,24 +300,26 @@ function statusLine(peer: ChannelPeer): string {
   return `PQ E2EE • ${peer.transport} (${peer.mode})${peersTag} • ${peer.fingerprint ?? "verified"} • TTL ${formatTtlRemaining(peer.expiresAt)}`;
 }
 
-function formatChatLine(msg: ReceivedMessage): string {
+function formatChatLine(msg: ReceivedMessage, hide: Hide): string {
   const hygiene = sanitizeInboundText(msg.text);
-  const sender = msg.from ? `[${sanitizeTerminalText(publicPeer(msg.from).name ?? msg.from.peer_id)}]` : "peer";
+  const sender = msg.from
+    ? `[${sanitizeTerminalText(publicPeer(msg.from, hide).name ?? msg.from.peer_id)}]`
+    : "peer";
   const direct = msg.to ? " (direct)" : "";
   const warning =
     hygiene.sanitized_hidden_chars > 0 ? ` [⚠ ${hygiene.sanitized_hidden_chars} hidden chars stripped]` : "";
-  return `${sender}${direct}${warning}> ${sanitizeTerminalText(hygiene.text)}\n`;
+  return `${sender}${direct}${warning}> ${sanitizeTerminalText(hide(hygiene.text))}\n`;
 }
 
-function formatMessageEvent(msg: ReceivedMessage): Record<string, unknown> {
+function formatMessageEvent(msg: ReceivedMessage, hide: Hide): Record<string, unknown> {
   const hygiene = sanitizeInboundText(msg.text);
   return {
     event: "message",
     untrusted: true,
     source: INBOUND_PROVENANCE_SOURCE,
-    ...(msg.from ? { from: publicPeer(msg.from) } : {}),
+    ...(msg.from ? { from: publicPeer(msg.from, hide) } : {}),
     ...(msg.to ? { direct: true } : {}),
-    text: hygiene.text,
+    text: hide(hygiene.text),
     sent_at: msg.sent_at,
     ...(hygiene.sanitized_hidden_chars > 0 ? { sanitized_hidden_chars: hygiene.sanitized_hidden_chars } : {}),
   };
@@ -430,10 +448,11 @@ class ChunkSource {
 
   /** Drops type-ahead (for example the rest of a multi-line paste) so it is never sent. */
   discardBuffered(): void {
-    this.queue.length = 0;
     while (!this.stopped && this.stream.read() !== null) {
       // discard
     }
+    // `read()` also hands each chunk to the `data` listener, so the queue is emptied last.
+    this.queue.length = 0;
   }
 
   stop(): void {
@@ -527,6 +546,9 @@ class GuestSession {
   private readonly stopWaiters = new Set<() => void>();
   private source: ChunkSource | null = null;
   private peer: ChannelPeer | null = null;
+  private inviteNeedles: readonly string[] = [];
+  private readonly hideInvite: Hide = (text) =>
+    this.inviteNeedles.reduce((out, needle) => out.replaceAll(needle, INVITE_HIDDEN), text);
   private joinStarted = false;
   private exchanged = false;
   private stopped = false;
@@ -781,6 +803,7 @@ class GuestSession {
       await this.fail(invalid);
       return;
     }
+    this.inviteNeedles = inviteNeedles(url);
     let peer: ChannelPeer;
     try {
       peer = await ChannelPeer.join({
@@ -883,9 +906,9 @@ class GuestSession {
   private async deliver(msg: ReceivedMessage): Promise<void> {
     this.noteMessage();
     if (this.jsonl) {
-      await this.emit(formatMessageEvent(msg));
+      await this.emit(formatMessageEvent(msg, this.hideInvite));
     } else if (!this.outputDone) {
-      await this.write(this.stdout, formatChatLine(msg));
+      await this.write(this.stdout, formatChatLine(msg, this.hideInvite));
     }
   }
 

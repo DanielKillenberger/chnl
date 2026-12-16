@@ -2996,6 +2996,44 @@ describe("v1.0.0 approve-with-edit, review, and two-step override exploit regres
     expect(got.join("")).not.toContain(OPENAI_CANARY);
   });
 
+  it("v1.0.0 review: a long flagged draft is not approvable through its short masked preview", async () => {
+    // Masking turns this 2,600-character key block into a short placeholder. The override would send
+    // the original, which the human never saw in full, so no prompt may be offered at all.
+    const lines = Array.from({ length: 40 }, (_, i) =>
+      Buffer.from(Array.from({ length: 48 }, (_, j) => (i * 131 + j * 71 + 13) % 256)).toString("base64"),
+    );
+    const pem = ["-----BEGIN RSA PRIVATE KEY-----", ...lines, "-----END RSA PRIVATE KEY-----"].join("\n");
+    const draft = `deploy key:\n${pem}`;
+    expect(draft.length).toBeGreaterThan(2_000);
+
+    for (const options of [{}, { defaultGuard: "strict" as const }]) {
+      const s = await reviewScene(options);
+      s.agent.respond(choose("allow_once", { confirm_override: "send_unredacted_once" }));
+      const res = await s.send({ message: draft });
+      expect(res).toMatchObject({ blocked: true, reason: "review_too_large" });
+      expect(JSON.stringify(res)).not.toContain(lines[3]);
+      expect(s.agent.prompts).toHaveLength(0);
+      expect(s.arrived()).toEqual([]);
+
+      // The same draft as an opening message.
+      const opened = await s.agent.call<{ blocked?: boolean; reason?: string; channel_id?: string }>("channel_open", {
+        initial_message: draft,
+      });
+      expect(opened).toMatchObject({ blocked: true, reason: "review_too_large" });
+      expect(opened.channel_id).toBeUndefined();
+      expect(s.agent.prompts).toHaveLength(0);
+    }
+
+    // A short flagged draft still gets the two-step override, and redact:true still needs nobody.
+    const short = await reviewScene();
+    short.agent.respond(choose("allow_once", { confirm_override: "send_unredacted_once" }));
+    expect(await short.send({ message: `key ${OPENAI_CANARY}` })).toMatchObject({ delivered: true });
+    short.agent.prompts.length = 0;
+    expect(await short.send({ message: draft, redact: true })).toMatchObject({ delivered: true, redacted: true });
+    expect(short.agent.prompts).toHaveLength(0);
+    expect(short.arrived().join("\n")).not.toContain(lines[3]);
+  });
+
   it("review:true fails closed without form elicitation, and cannot be answered by the agent", async () => {
     const s = await reviewScene({ elicitation: false });
     expect(await s.send({ message: ORIGINAL, review: true })).toMatchObject({
@@ -3057,6 +3095,50 @@ describe("v1.0.0 approve-with-edit, review, and two-step override exploit regres
     expect(await s.send({ message })).toMatchObject({ blocked: true, reason: "secret_detected" });
     expect(s.agent.prompts).toHaveLength(1);
     expect(s.arrived()).toEqual([]);
+  });
+
+  it("v1.0.0 review: the override fails closed on a timeout or a closed channel at either step", async () => {
+    const message = `deploy key ${OPENAI_CANARY}`;
+    const never = () => new Promise<ElicitReply>(() => {});
+
+    // No answer at step 1, then no answer at step 2.
+    const slow = await reviewScene({ enableWatchHttp: true, approvalTimeoutMs: 400 });
+    const watch = await openWatchStream(slow.watchUrl!);
+    cleanups.push(() => watch.close());
+    slow.agent.respond(never);
+    expect(await slow.send({ message })).toMatchObject({ blocked: true, reason: "secret_detected" });
+    expect(slow.agent.prompts).toHaveLength(1);
+    slow.agent.prompts.length = 0;
+    slow.agent.respond((prompt) => (prompt.required[0] === "decision" ? choose("allow_once")(prompt) : never()));
+    expect(await slow.send({ message })).toMatchObject({ blocked: true, reason: "secret_detected" });
+    expect(slow.agent.prompts).toHaveLength(2);
+    expect(slow.arrived()).toEqual([]);
+    // The stream trails the tool result: wait until both prompts have been taken off the list.
+    await untilTrue(() => watch.all.filter((e) => e.type === "notice_done").length >= 2);
+    expect(JSON.stringify(watch.all)).not.toContain(OPENAI_CANARY);
+    expect(watch.all.some((e) => e.type === "notice" && String(e.text).startsWith("Blocked by Shield"))).toBe(true);
+    // Nothing is left listed as waiting once the prompts have timed out.
+    const open = watch.all.filter((e) => e.type === "notice" && typeof e.id === "string").map((e) => e.id);
+    const done = watch.all.filter((e) => e.type === "notice_done").map((e) => e.id);
+    expect(open.length).toBeGreaterThan(0);
+    expect(open.every((id) => done.includes(id))).toBe(true);
+
+    // The channel closes while step 1, then step 2, is open: the confirmation that follows is void.
+    for (const closeAt of ["decision", "confirm_override"]) {
+      const s = await reviewScene();
+      s.agent.respond(async (prompt) => {
+        if (prompt.required[0] === closeAt) {
+          await s.peer.close("gone");
+          await untilTrue(() => s.peer.status === "closed");
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return choose(prompt.required[0] === "decision" ? "allow_once" : "send_unredacted_once")(prompt);
+      });
+      const res = await s.send({ message });
+      expect(res.blocked, closeAt).toBe(true);
+      expect(res.delivered, closeAt).toBeUndefined();
+      expect(JSON.stringify(res)).not.toContain(OPENAI_CANARY);
+    }
   });
 
   it("an approval is bound to the audience it was shown for: a peer that leaves mid-review gets nothing", async () => {

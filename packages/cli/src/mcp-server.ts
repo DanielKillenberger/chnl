@@ -30,6 +30,7 @@ import {
   resolveArtifactDirs,
 } from "./artifacts.js";
 import {
+  AudienceChangedError,
   ChannelPeer,
   DEFAULT_PEER_JOIN_GRACE_MS,
   MAX_RECV_BATCH,
@@ -39,6 +40,7 @@ import {
   type PeerInfo,
   type ReceivedMessage,
   type RoomRosterEvent,
+  type SendResult,
 } from "./client.js";
 import { copyToClipboard } from "./clipboard.js";
 import {
@@ -832,12 +834,16 @@ export class AgentChannelMcpRuntime {
       });
     }
 
-    // Never ask a human to approve text they cannot see in full.
+    // Never ask a human to approve text they cannot see in full. A flagged draft is measured
+    // unmasked as well: masking shortens it, and the override would send the original.
     const preview = unredacted ? redactedText : decision.text;
-    if (preview.length > MAX_ELICIT_PREVIEW_CHARS) {
+    if (
+      preview.length > MAX_ELICIT_PREVIEW_CHARS ||
+      (unredacted && decision.text.length > MAX_ELICIT_PREVIEW_CHARS)
+    ) {
       notice("blocked", "Blocked by Shield · Too large to review in full");
       return blocked("review_too_large", {
-        error: `${label} needs human review but is longer than ${MAX_ELICIT_PREVIEW_CHARS} characters, so it cannot be shown in full. Shorten or split it.`,
+        error: `${label} needs human review but is longer than ${MAX_ELICIT_PREVIEW_CHARS} characters, so it cannot be shown in full. Shorten or split it.${unredacted && req.mode !== "strict" && !req.review ? " Or resend it with redact: true to mask the detected secret, which needs no review." : ""}`,
         max_review_chars: MAX_ELICIT_PREVIEW_CHARS,
       });
     }
@@ -2729,19 +2735,30 @@ export class AgentChannelMcpRuntime {
             return jsonToolResult(prepared.payload, prepared.isError === true);
           }
 
+          const blockedAfterReview = (reason: string, error?: string) => {
+            this.watchHttp?.recordNotice(channel_id, {
+              kind: "blocked",
+              text: `Blocked by Shield · ${reason}`,
+            });
+            return jsonToolResult({
+              blocked: true,
+              reason,
+              ...(reason === "channel_closed" ? { decision: "channel_closed" } : {}),
+              ...(error ? { error } : {}),
+            });
+          };
+          const audienceChanged = () =>
+            blockedAfterReview(
+              "audience_changed",
+              "The room's audience changed while this message was being reviewed. Nothing was sent; send it again to review it for the current peers.",
+            );
+          // A reviewed broadcast is bound to the peers the human saw. The room enforces this list
+          // against the peers it actually encrypts for, after its own waits.
+          const approvedAudience =
+            prepared.reviewed && boundPeerId === undefined && audienceIds.size > 0
+              ? [...audienceIds]
+              : undefined;
           if (prepared.reviewed) {
-            const blockedAfterReview = (reason: string, error?: string) => {
-              this.watchHttp?.recordNotice(channel_id, {
-                kind: "blocked",
-                text: `Blocked by Shield · ${reason}`,
-              });
-              return jsonToolResult({
-                blocked: true,
-                reason,
-                ...(reason === "channel_closed" ? { decision: "channel_closed" } : {}),
-                ...(error ? { error } : {}),
-              });
-            };
             if (
               extra?.signal?.aborted ||
               this.channels.get(channel_id) !== peer ||
@@ -2761,19 +2778,25 @@ export class AgentChannelMcpRuntime {
               audienceIds.size > 0 &&
               (present.length === 0 || present.some((id) => !audienceIds.has(id)))
             ) {
-              return blockedAfterReview(
-                "audience_changed",
-                "The room's audience changed while this message was being reviewed. Nothing was sent; send it again to review it for the current peers.",
-              );
+              return audienceChanged();
             }
           }
 
           guardState.hasSentOutbound = true;
-          const result = await peer.send(prepared.text, {
-            ...(boundPeerId !== undefined ? { to: boundPeerId } : {}),
-            ...(prepared.redacted ? { redacted: true } : {}),
-            ...(prepared.mark ? { mark: prepared.mark } : {}),
-          });
+          let result: SendResult;
+          try {
+            result = await peer.send(prepared.text, {
+              ...(boundPeerId !== undefined ? { to: boundPeerId } : {}),
+              ...(approvedAudience ? { audience: approvedAudience } : {}),
+              ...(prepared.redacted ? { redacted: true } : {}),
+              ...(prepared.mark ? { mark: prepared.mark } : {}),
+            });
+          } catch (err) {
+            if (err instanceof AudienceChangedError) {
+              return audienceChanged();
+            }
+            throw err;
+          }
 
           return jsonToolResult({
             message_id: result.message_id,
@@ -3066,18 +3089,18 @@ export class AgentChannelMcpRuntime {
           // prompt-injected agent cannot probe which files exist.
           const { ext } = parseOutboxFilename(path);
           let target: PeerInfo;
-          if (peer.maxPeers > 2) {
-            if (to === undefined) {
-              return jsonToolResult(
-                { error: "`to` is required in a multi-agent room: a file goes to exactly one peer." },
-                true,
-              );
-            }
+          if (to !== undefined) {
+            // Also in a 1:1 channel: a `to` that names nobody present is an error, not ignored.
             const resolved = resolveDirectedPeer(peer, to);
             if ("error" in resolved) {
               return jsonToolResult({ error: resolved.error }, true);
             }
             target = resolved;
+          } else if (peer.maxPeers > 2) {
+            return jsonToolResult(
+              { error: "`to` is required in a multi-agent room: a file goes to exactly one peer." },
+              true,
+            );
           } else {
             const only = peer.peers[0];
             if (!only) {

@@ -867,6 +867,17 @@ describe("CLI install and config helpers", () => {
     expect(statSync(join(loose, ".chnl")).mode & 0o777).toBe(0o700);
     expect(statSync(join(loose, ".chnl", "outbox")).mode & 0o777).toBe(0o700);
 
+    // v1.0.0 review: an owner-only but read-only folder would install and then fail every save.
+    const readOnly = makeTempHome();
+    writeFileSync(join(readOnly, ".claude.json"), "{}", "utf8");
+    mkdirSync(join(readOnly, ".chnl", "inbox"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(readOnly, ".chnl", "outbox"), { mode: 0o700 });
+    chmodSync(join(readOnly, ".chnl", "inbox"), 0o500);
+    chmodSync(join(readOnly, ".chnl", "outbox"), 0o300);
+    runInstall({ homeDir: readOnly, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] });
+    expect(statSync(join(readOnly, ".chnl", "inbox")).mode & 0o777).toBe(0o700);
+    expect(statSync(join(readOnly, ".chnl", "outbox")).mode & 0o777).toBe(0o700);
+
     for (const link of [".chnl", ".chnl/outbox", ".chnl/inbox"]) {
       const home = makeTempHome();
       const elsewhere = makeTempHome();

@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -128,6 +129,43 @@ describe("artifact filesystem containment (artifacts.ts)", () => {
     fails({ exportDir: roots.exportDir, importDir: alias });
     fails({ importDir: open });
     fails({ exportDir: groupWritable });
+  });
+
+  it("v1.0.0 review: refuses the working directory, home, a folder above them, and a repository as a root", () => {
+    const roots = makeRoots();
+    cleanups.push(roots.cleanup);
+    const dedicated = /must be a dedicated folder/;
+    for (const dir of [process.cwd(), dirname(process.cwd()), homedir(), dirname(homedir())]) {
+      expect(() => resolveArtifactDirs({ exportDir: dir }), dir).toThrow();
+      expect(() => resolveArtifactDirs({ importDir: dir }), dir).toThrow();
+    }
+    expect(() => resolveArtifactDirs({ exportDir: process.cwd() })).toThrow(dedicated);
+    expect(() => resolveArtifactDirs({ importDir: "." })).toThrow(dedicated);
+    expect(() => resolveArtifactDirs({ exportDir: homedir() })).toThrow(dedicated);
+
+    const repo = join(dirname(roots.exportDir), "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true, mode: 0o700 });
+    chmodSync(repo, 0o700);
+    expect(() => resolveArtifactDirs({ exportDir: repo })).toThrow(/not a repository/);
+    expect(() => resolveArtifactDirs({ importDir: repo })).toThrow(/not a repository/);
+    // A folder inside a project or home is fine: only the directory itself is off limits.
+    expect(resolveArtifactDirs(roots)).toEqual({ exportDir: roots.exportDir, importDir: roots.importDir });
+  });
+
+  it("v1.0.0 review: a nested inbox whose name starts with two dots is still nested", () => {
+    const roots = makeRoots();
+    cleanups.push(roots.cleanup);
+    const nested = join(roots.exportDir, "..inbox");
+    mkdirSync(nested, { mode: 0o700 });
+    chmodSync(nested, 0o700);
+    const separate = /must be separate/;
+    expect(() => resolveArtifactDirs({ exportDir: roots.exportDir, importDir: nested })).toThrow(separate);
+    expect(() => resolveArtifactDirs({ exportDir: nested, importDir: roots.exportDir })).toThrow(separate);
+    // A sibling with the same odd name is a separate folder.
+    const sibling = join(dirname(roots.exportDir), "..inbox");
+    mkdirSync(sibling, { mode: 0o700 });
+    chmodSync(sibling, 0o700);
+    expect(resolveArtifactDirs({ exportDir: roots.exportDir, importDir: sibling }).importDir).toBe(sibling);
   });
 
   it("reads launch configuration from the environment only when no option is given", () => {
@@ -280,9 +318,20 @@ describe("channel_share / channel_receive over a 1:1 channel", () => {
     const watch = await openWatchStream(open.watch_url!);
     cleanups.push(() => watch.close());
 
+    // v1.0.0 review: a `to` that names nobody present is refused in a 1:1 channel too, unasked.
+    const promptsBefore = a.prompts.length;
+    for (const to of ["p9", "somebody-else"]) {
+      const wrong = await a.call<View>("channel_share", { channel_id: channelId, path: "trace.log", to });
+      expect(wrong.error).toBe("Unknown or disconnected recipient");
+      expect(wrong.state).toBeUndefined();
+    }
+    expect(a.prompts.length).toBe(promptsBefore);
+    expect(a.runtime.getRetainedArtifactBytes()).toBe(0);
+
     const offered = await a.call<View & { to: { peer_id: string } }>("channel_share", {
       channel_id: channelId,
       path: "trace.log",
+      to: "p2",
     });
     expect(offered.state).toBe("offered");
     expect(offered.direction).toBe("outbound");
@@ -323,11 +372,17 @@ describe("channel_share / channel_receive over a 1:1 channel", () => {
 
     // Sender learns the outcome through channel_recv, and its buffer is zeroed and released.
     const states = new Set<string>();
+    const senderEvents: View[] = [];
     await until(async () => {
-      for (const ev of await nextArtifacts(a, channelId)) states.add(ev.state);
+      for (const ev of await nextArtifacts(a, channelId)) {
+        states.add(ev.state);
+        senderEvents.push(ev);
+      }
       return states.has("saved");
     });
     expect(states.has("saved")).toBe(true);
+    // R20: every state change listed by channel_recv carries its provenance, on the sender's side too.
+    expect(senderEvents.every((ev) => ev.source === "external_peer" && ev.direction === "outbound")).toBe(true);
     expect(a.runtime.getRetainedArtifactBytes()).toBe(0);
 
     // Watch: one card that moved Offered -> Sending -> Saved, metadata only.

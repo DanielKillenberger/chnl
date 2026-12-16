@@ -1,4 +1,5 @@
 export {
+  AudienceChangedError,
   ChannelPeer,
   DEFAULT_HTTP_TIMEOUT_MS,
   DEFAULT_PEER_JOIN_GRACE_MS,

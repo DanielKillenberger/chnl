@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { unstable_startWorker } from "wrangler";
 import { type ArtifactEvent, ChannelPeer, setP2pBinaryOverrideForTests } from "../src/index.js";
-import { choose, makeRoots, startAgent, type TestAgent, until } from "./harness.js";
+import { choose, makeRoots, openWatchStream, startAgent, type TestAgent, until } from "./harness.js";
 
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
@@ -210,9 +210,15 @@ describe("file transfer compatibility: older peers, room sizes, relay and P2P", 
 
   it("mixed-version 3-agent room over relay: `to` is mandatory, only the named peer is offered the file, older peers are refused", async () => {
     const a = await agent("alice");
-    const b = await agent("bob");
+    const b = await agent("bob", { enableWatchHttp: true });
     const open = await a.mcp.call<Opened>("channel_open", { max_peers: 3, name: "alice" });
-    await b.mcp.call("channel_join", { url: open.url, name: "bob", expected_max_peers: 3 });
+    const joined = await b.mcp.call<{ watch_url?: string }>("channel_join", {
+      url: open.url,
+      name: "bob",
+      expected_max_peers: 3,
+    });
+    const watch = await openWatchStream(joined.watch_url!);
+    cleanups.push(() => watch.close());
     // A room member that never advertises the capability, as any pre-1.0 client would not.
     const old = await ChannelPeer.join({ url: open.url, mode: "relay", name: "carol", expectedMaxPeers: 3 });
     const oldArtifacts: ArtifactEvent[] = [];
@@ -228,7 +234,15 @@ describe("file transfer compatibility: older peers, room sizes, relay and P2P", 
     expect(a.mcp.runtime.getRetainedArtifactBytes()).toBe(0);
 
     const incoming = await transfer(a, b, open.channel_id, "# for bob only\n", "bob");
-    expect(incoming.from).toMatchObject({ peer_id: "p1", name: "alice" });
+    // v1.0.0 review (invariant 16): an offer names its sender by peer id only. The display name is
+    // peer-chosen text and reaches neither the agent, the save prompt, nor the Watch card.
+    expect(incoming.from).toEqual({ peer_id: "p1" });
+    expect(b.mcp.prompts.at(-1)?.message).toContain("From: p1");
+    expect(b.mcp.prompts.at(-1)?.message).not.toContain("alice");
+    const cards = watch.all.filter((e) => e.type === "artifact");
+    expect(cards.length).toBeGreaterThan(0);
+    expect(JSON.stringify(cards)).not.toContain("alice");
+    expect(cards.every((card) => card.sender === "p1")).toBe(true);
 
     // Carol has spoken on her pairwise session, so her (absent) advertisement cannot still be in flight.
     await old.send("carol here", { to: "alice" });

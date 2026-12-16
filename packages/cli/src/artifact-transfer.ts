@@ -17,7 +17,7 @@ import {
   writeInboxFile,
 } from "./artifacts.js";
 import type { ArtifactEvent, ChannelPeer, PeerInfo } from "./client.js";
-import { maskPeerInfo, scanSecrets } from "./dlp.js";
+import { scanSecrets } from "./dlp.js";
 
 export const MAX_PENDING_OFFERS_PER_CHANNEL = 4;
 export const MAX_PENDING_OFFERS_PER_PEER = 2;
@@ -94,7 +94,8 @@ function sha256Hex(bytes: Uint8Array): string {
 }
 
 export function toArtifactView(record: ArtifactRecord): ArtifactView {
-  const peer = maskPeerInfo(record.peer);
+  // Fixed-format values only: the peer is named by its id, never by its self-chosen display name.
+  const peer: PeerInfo = { peer_id: record.peer.peer_id };
   return {
     artifact_id: record.artifactId,
     direction: record.direction,
@@ -149,6 +150,9 @@ export class ArtifactTransferManager {
       this.peerGone(channelId, peer, peer_id),
     );
     peer.on("closed", () => this.failAll(channelId, peer));
+    for (const early of peer.takeEarlyArtifactOffers()) {
+      this.onEnvelope(channelId, peer, early);
+    }
   }
 
   /** Drop every record, buffer, and queued event for a channel that left the runtime. */
@@ -231,7 +235,7 @@ export class ArtifactTransferManager {
       wireId: toBase64Url(randomBytes(16)),
       channelId,
       direction: "outbound",
-      peer: to,
+      peer: { peer_id: to.peer_id },
       name: formatArtifactName(sha256, ext),
       ext,
       size: bytes.length,
@@ -449,7 +453,7 @@ export class ArtifactTransferManager {
       wireId: envelope.id,
       channelId,
       direction: "inbound",
-      peer: from,
+      peer: { peer_id: from.peer_id },
       name: envelope.name,
       ext: envelope.name.slice(envelope.name.lastIndexOf(".") + 1),
       size: envelope.size,
@@ -639,7 +643,8 @@ export class ArtifactTransferManager {
       if (channel.events.length >= MAX_ARTIFACT_EVENTS) {
         channel.events.shift();
       }
-      channel.events.push(toArtifactView(live));
+      // Every queued state change was caused by the peer or its absence: mark it as such.
+      channel.events.push({ ...toArtifactView(live), source: "external_peer" });
     }
     try {
       this.onChange(live);

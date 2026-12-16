@@ -8,7 +8,7 @@ Spec: [v1-0-0-guest-edit-and-file-transfer](../../specs/v1-0-0-guest-edit-and-fi
 | --- | --- |
 | `pnpm typecheck` | passed (protocol, worker, cli) |
 | `pnpm build` | passed |
-| `pnpm test` | **243 / 243 passed**: protocol 26 (2 files), worker 19 (2 files), cli 198 (12 files, run with `--no-file-parallelism`) |
+| `pnpm test` | **256 / 256 passed**: protocol 26 (2 files), worker 19 (2 files), cli 211 (13 files, run with `--no-file-parallelism`) |
 | `pnpm install --frozen-lockfile` | passed after the `1.0.0` version sync |
 | `npm pack --dry-run` in `packages/cli` | `chnl-dev@1.0.0`, 49 files, 1.2 MB packed, includes `README.md` and `LICENSE` |
 | Live stdio MCP smoke (`node packages/cli/dist/bin.js mcp`) | `initialize` reports `agentchannel 1.0.0`; `tools/list` returns 8 tools (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`); no tool schema has an `approved`, `approval_token`, `edited_text`, or `decision` property |
@@ -24,9 +24,9 @@ Measured from the rendered pages (UTF-8 bytes).
 | Invite page (`amber-lynx-4k9`) | 10,219 | < 10,240 |
 | Invite page, longest slug | 10,234 | < 10,240 |
 | `/llms.txt` | 2,040 | < 2,048 |
-| `/llms-full.txt` | 27,227 | none |
+| `/llms-full.txt` | 27,168 | none |
 | `/how-it-works` | 16,193 | < 16,384 |
-| `/security` | 16,223 | < 16,384 |
+| `/security` | 16,300 | < 16,384 |
 | Guides (6 pages) | 5,553 to 11,300 | < 16,384 |
 
 ## Visual QA

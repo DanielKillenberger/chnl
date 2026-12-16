@@ -4,8 +4,10 @@
 import { ARTIFACT_EXTENSIONS, MAX_ARTIFACT_BYTES } from "@agentchannel/protocol";
 import { randomBytes } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants as fsConstants,
+  existsSync,
   fstatSync,
   fsyncSync,
   linkSync,
@@ -17,7 +19,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { sanitizeInboundText } from "./hygiene.js";
 
 export type ArtifactErrorCode =
@@ -113,7 +116,25 @@ const O_NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
 
 function isInside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep) && resolve(parent, rel) === child);
+  // Only the path component `..` leaves the parent; a folder named `..inbox` does not.
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/** A transfer root is a dedicated folder: it is never one of these, and never contains one. */
+function protectedDirs(): Array<{ readonly path: string; readonly what: string }> {
+  const out: Array<{ path: string; what: string }> = [];
+  const candidates: Array<[() => string, string]> = [
+    [() => process.cwd(), "the working directory"],
+    [() => homedir(), "your home directory"],
+  ];
+  for (const [get, what] of candidates) {
+    try {
+      out.push({ path: realpathSync(get()), what });
+    } catch {
+      // A directory that cannot be resolved cannot be the root either.
+    }
+  }
+  return out;
 }
 
 function resolveRoot(raw: string, label: string): string {
@@ -137,6 +158,16 @@ function resolveRoot(raw: string, label: string): string {
     if ((st.mode & 0o022) !== 0) {
       throw new Error(`${label} must not be group- or world-writable (chmod 700 <dir>)`);
     }
+  }
+  for (const dir of protectedDirs()) {
+    if (isInside(real, dir.path)) {
+      throw new Error(
+        `${label} must be a dedicated folder: it cannot be ${dir.what} or a folder above it`,
+      );
+    }
+  }
+  if (existsSync(join(real, ".git"))) {
+    throw new Error(`${label} must be a dedicated folder, not a repository`);
   }
   return real;
 }
@@ -263,9 +294,17 @@ export function decodeArtifactText(bytes: Uint8Array): string {
   return text;
 }
 
+function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
 /**
  * Write received bytes to a new file with a locally generated name. Never replaces a file.
  * Returns the final path.
+ *
+ * The descriptor stays open until the file is published, and both the temporary name and the
+ * published name are checked against it: if the folder or either entry was swapped meanwhile, the
+ * name this call created is removed and the save fails.
  */
 export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): string {
   const safeExt = (ARTIFACT_EXTENSIONS as readonly string[]).includes(ext) ? ext : "txt";
@@ -273,49 +312,74 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
     const id = randomBytes(8).toString("hex");
     const temp = join(root, `.chnl-${id}.part`);
     const final = join(root, `chnl-${id}.${safeExt}`);
-    let created = false;
+    let fd: number | undefined;
+    let published = false;
     try {
       if (realpathSync(root) !== root) {
         throw new Error("import directory changed");
       }
-      const fd = openSync(
+      fd = openSync(
         temp,
         fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
         0o600,
       );
-      created = true;
-      try {
-        let written = 0;
-        while (written < bytes.length) {
-          written += writeSync(fd, bytes, written, bytes.length - written);
-        }
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+      let written = 0;
+      while (written < bytes.length) {
+        written += writeSync(fd, bytes, written, bytes.length - written);
+      }
+      fsyncSync(fd);
+      const mine = fstatSync(fd, { bigint: true });
+      if (
+        realpathSync(temp) !== temp ||
+        !sameFile(lstatSync(temp, { bigint: true }), mine) ||
+        mine.nlink !== 1n
+      ) {
+        throw new Error("temporary file changed");
       }
       try {
         // link() fails with EEXIST instead of replacing, unlike rename().
         linkSync(temp, final);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "EEXIST") {
-          unlinkSync(temp);
-          created = false;
           continue;
         }
         throw err;
       }
+      published = true;
+      if (realpathSync(final) !== final || !sameFile(lstatSync(final, { bigint: true }), mine)) {
+        throw new Error("published file is not the verified file");
+      }
       unlinkSync(temp);
+      fd = closeQuietly(fd);
       return final;
     } catch {
-      if (created) {
-        try {
-          unlinkSync(temp);
-        } catch {
-          // Temp file already gone.
-        }
+      if (published) {
+        removeQuietly(final);
       }
       throw new ArtifactError("save_failed", "The file could not be saved to the import directory.");
+    } finally {
+      if (fd !== undefined) {
+        closeQuietly(fd);
+        removeQuietly(temp);
+      }
     }
   }
   throw new ArtifactError("save_failed", "The file could not be saved to the import directory.");
+}
+
+function closeQuietly(fd: number): undefined {
+  try {
+    closeSync(fd);
+  } catch {
+    // Already closed.
+  }
+  return undefined;
+}
+
+function removeQuietly(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Already gone.
+  }
 }

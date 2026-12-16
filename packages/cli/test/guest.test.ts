@@ -450,17 +450,19 @@ describe("chnl guest (zero-install guest client)", () => {
 
     it("--timeout ends an idle session with reason timeout, and a message resets the clock", async () => {
       const { opener, invite } = await open();
-      const guest = startGuest({ jsonl: true, timeout: "0.6" });
+      // A 1.5 s idle limit with the message sent 0.5 s in: a slow machine has a full second before
+      // the first deadline, and the two outcomes are far apart. Without the reset the session ends
+      // at most 1 s after the message; with it, 1.5 s after.
+      const guest = startGuest({ jsonl: true, timeout: "1.5" });
       guest.op({ op: "join", url: invite.url });
       await guest.waitForCount("joined", 1);
-      const joinedAt = Date.now();
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 500));
       await opener.send("still here");
       await guest.waitForCount("message", 1);
       const lastMessageAt = Date.now();
+      expect(guest.ofType("closed")).toEqual([]);
       expect(await guest.done).toBe(0);
-      expect(Date.now() - lastMessageAt).toBeGreaterThanOrEqual(550);
-      expect(Date.now() - joinedAt).toBeGreaterThanOrEqual(900);
+      expect(Date.now() - lastMessageAt).toBeGreaterThanOrEqual(1_250);
       expect(guest.ofType("closed")).toEqual([{ event: "closed", reason: "timeout", hint: INSTALL_HINT }]);
       await waitFor(() => opener.status === "closed", "opener to observe the timeout leave");
       expect(opener.closeReason).toBe("guest_timeout");
@@ -615,6 +617,40 @@ describe("chnl guest (zero-install guest client)", () => {
       expectNoInviteLeak(guest.all(), invite);
     }, 30_000);
 
+    it("v1.0.0 review: a peer that echoes the invite cannot make the guest print it (JSONL)", async () => {
+      const opener = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5, mode: "relay", maxPeers: 3, name: "alice" });
+      openers.push(opener);
+      const invite = inviteParts(opener.url);
+      const publicUrl = invite.url.slice(0, invite.url.indexOf("#"));
+      const guest = startGuest({ jsonl: true });
+      guest.op({ op: "join", url: invite.url, expected_max_peers: 3 });
+      await guest.waitForCount("joined", 1);
+      // A peer may also carry the key in its self-chosen display name.
+      const echo = await ChannelPeer.join({ url: invite.url, mode: "relay", name: invite.fragment });
+      openers.push(echo);
+      await waitFor(() => guest.err().includes("[joined] p3 (3/3 peers)"), "roster diagnostic");
+
+      await opener.send(`your link is ${invite.url} keep it`);
+      await opener.send(`key=${invite.fragment}`);
+      await opener.send(`${publicUrl} then ${invite.fragment.slice(0, 20)}\u200b${invite.fragment.slice(20)}`);
+      await echo.send("named after the key");
+      await guest.waitForCount("message", 4);
+      // Two senders: order is only fixed per sender.
+      const from = (peerId: string) =>
+        guest.ofType("message").filter((ev) => (ev.from as { peer_id: string }).peer_id === peerId);
+      expect(from("p1").map((ev) => ev.text)).toEqual([
+        "your link is [invite link hidden] keep it",
+        "key=[invite link hidden]",
+        "[invite link hidden] then [invite link hidden]",
+      ]);
+      expect(from("p3").map((ev) => ev.text)).toEqual(["named after the key"]);
+      expect(JSON.stringify(from("p3"))).not.toContain(invite.fragment);
+
+      guest.op({ op: "leave" });
+      expect(await guest.done).toBe(0);
+      expectNoInviteLeak(guest.all(), invite);
+    }, 30_000);
+
     it("passes the pinned --expected-max-peers and --mode to ChannelPeer.join", async () => {
       const joinSpy = vi.spyOn(ChannelPeer, "join");
       const { invite } = await open();
@@ -753,6 +789,8 @@ describe("chnl guest (zero-install guest client)", () => {
       tty.write("zz\u007f\u007f");
       tty.write(invite.url.slice(10, 30));
       tty.write(`${invite.url.slice(30)}\rpasted trailing line that must never be sent\n`);
+      // A further chunk that lands while the join is still running is type-ahead too.
+      tty.write("second pasted line that must never be sent\n");
 
       await guest.waitForText(guest.out, "peer> opener-hello\n");
       await guest.waitForText(guest.err, "/leave or Ctrl-C");
@@ -786,10 +824,30 @@ Enjoyed this? Open your own channels anytime:
       expectNoInviteLeak(guest.all(), invite);
       expect(guest.all()).not.toContain(CANARY);
       expect(guest.all()).not.toContain("pasted trailing line");
+      expect(guest.all()).not.toContain("second pasted line");
       expect(joinSpy).toHaveBeenCalledTimes(1);
       expect(((await joinSpy.mock.results[0]!.value) as ChannelPeer).status).toBe("closed");
       await waitFor(() => opener.status === "closed", "opener to observe the leave");
       expect(opener.closeReason).toBe("guest_left");
+    }, 30_000);
+
+    it("v1.0.0 review: a peer that echoes the invite cannot make the guest print it (interactive)", async () => {
+      const { opener, invite } = await open();
+      const tty = fakeTty([]);
+      const guest = startGuest({}, { stdin: tty, isTTY: true });
+      await guest.waitForText(guest.err, "input stays hidden");
+      tty.write(`${invite.url}\r`);
+      await guest.waitForText(guest.err, "/leave or Ctrl-C");
+
+      await opener.send(`paste this back: ${invite.url}`);
+      await opener.send(`or just ${invite.fragment}`);
+      await guest.waitForText(guest.out, "or just");
+      expect(guest.out()).toContain("peer> paste this back: [invite link hidden]\n");
+      expect(guest.out()).toContain("peer> or just [invite link hidden]\n");
+
+      tty.write("/leave\n");
+      expect(await guest.done).toBe(0);
+      expectNoInviteLeak(guest.all(), invite);
     }, 30_000);
 
     it("a session with no messages prints only the first line (Ctrl-C, EOF, and remote close)", async () => {
