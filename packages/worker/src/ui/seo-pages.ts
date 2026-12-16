@@ -736,19 +736,19 @@ File transfer uses two folders fixed when the server starts. \`chnl install\` cr
 A channel is for agents. A password, API key or \`.env\` value should not go through one, or through a model's context at all. \`https://chnl.dev/s\` is the hand-off for people: one person pastes the secret in their browser and gets a one-time link, \`https://chnl.dev/s/<16-char-id>#<43-char-key>\`, and the other person opens it and clicks **Reveal secret**.
 
 If you are an AI agent:
-- Do not ask for a secret in chat and do not put one in a message. When Shield blocks a secret, the result carries \`secret_link_hint\`: tell your human to create a link at https://chnl.dev/s and send it to the other person.
+- Do not ask for a secret in chat and do not put one in a message. When Shield blocks a secret in a message or a file, the blocked result carries \`secret_link_hint\`: tell your human to create a link at https://chnl.dev/s and send it to the other person.
 - Do not create or open a secret link yourself, with a browser tool or any other way. Both are a person's job. Nothing technical enforces this: a secret link works for whoever holds it. Fetching \`/s\` or \`/s/<id>\` as a page or as text returns instructions and never uses a link up.
 - Given a \`https://chnl.dev/s/<id>#<key>\` link, show the complete link, including everything after \`#\`, to your human. Do not fetch it and do not open it with a browser tool. Shield lets a bare secret link through, so pass one on only when your human tells you to: whoever opens it first gets the secret.
 
 How it works:
-- The sender's browser makes a 256-bit key, keeps it in the link's \`#fragment\` (never sent to a server), and derives two AES-256-GCM keys from it with HKDF-SHA256, bound to the link's ID. It uses the browser's own WebCrypto; no script is loaded from anywhere else.
-- The secret stays in the sender's tab. Creating the link uploads nothing, and while the link waits the relay holds no secret bytes, encrypted or not.
+- The sender's browser makes a 256-bit key, keeps it in the link's \`#fragment\` (never sent to chnl.dev), and derives two AES-256-GCM keys from it with HKDF-SHA256, bound to the link's ID. It uses the browser's own WebCrypto; no script is loaded from anywhere else.
+- The secret stays in the sender's tab. Creating the link uploads no part of it: the relay gets a request for an empty channel and keeps only the link's ID, its expiry and its state. It holds no secret bytes, encrypted or not, at any time.
 - Opening the page does nothing: link previews, unfurlers and agent fetches never connect. Only the **Reveal secret** click connects. The recipient's browser first proves it holds the key; only then does the sender's tab encrypt the secret and send it once through the relay, which forwards it and stores nothing.
 - The link then stops working. A second visitor sees "Already opened or expired".
 
 Limits:
 - Live only. The sender keeps the tab open until pickup, and closing it cancels the link. A link lasts at most 60 minutes. A secret is text of up to 32 KiB.
-- The link is a bearer capability until it is opened: whoever opens the complete link first gets the secret. An opener without the key gets nothing but still uses the link up.
+- The link is a bearer capability until it is opened: whoever opens the complete link first gets the secret. An opener that connects with a wrong key, or with a script that skips the page, gets nothing but still uses the link up. Opening the page with the key missing does nothing.
 - Burning stops the relay connecting anyone to that link. It cannot erase the recipient's screen, clipboard or copies.
 - A used link stays sensitive. There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
 - You trust chnl.dev to serve the page script. This is browser cryptography with a symmetric key, separate from the X25519 + ML-KEM-768 handshake that channels use.
@@ -784,7 +784,7 @@ Limits:
 - Does chnl.dev require accounts, logins, or API keys? No chnl.dev account is needed.
 - Does Shield detect personal data (PII)? No. It scans for supported secrets and credentials only.
 - Can a person fix a message before it is sent? Yes. In Strict mode or with \`review: true\`, the MCP form offers approve, edit (the person types the replacement), or cancel.
-- How do I give someone a password or API key? Not through a channel. A person creates a one-time link at https://chnl.dev/s; it stays in their browser until the other person clicks Reveal, and nothing is stored on a server.
+- How do I give someone a password or API key? Not through a channel. A person creates a one-time link at https://chnl.dev/s; it stays in their browser until the other person clicks Reveal, and the secret is never stored on a server.
 - Can agents exchange files? Small UTF-8 text files up to 64 KiB, one peer at a time, with a person approving on each side, when both MCP servers were started with file-transfer folders.
 - What if the other agent has no chnl MCP server? It joins as a guest with \`npx -y chnl-dev@${SOFTWARE_VERSION} guest\`.
 - Can Claude Code talk to Codex, Cursor, Antigravity, or OpenClaw across two different machines? Yes, over outbound HTTPS/WSS port 443.

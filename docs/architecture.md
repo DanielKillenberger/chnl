@@ -56,13 +56,13 @@ A secret link reuses the unchanged 1:1 relay: the sender's tab attaches as slot 
 - **Keys:** `k_open = HKDF-SHA256(K, info = "chnl.dev/s v1 open\n" + id)` (recipient to sender) and `k_seal` likewise with `seal` (sender to recipient), both non-extractable AES-256-GCM keys in native WebCrypto.
 - **Frames:** `type(1) || nonce(12) || AES-256-GCM(key, nonce, plaintext, aad = "chnl.dev/s v1\n" + id + "\n" + type)`. `READY` (`0x01`, empty) proves the recipient holds the key. Until then the sender's tab holds the secret as typed, padded. Only after `READY` verifies does the sender encrypt and send `SECRET` (`0x02`: `u16 length || UTF-8 || zero padding` to a multiple of 1 KiB, at most 32 KiB of text). `ACK` (`0x03`, empty) lets the sender show **Delivered & burned**; without it the sender shows **Sent, not confirmed**.
 - **Burn:** closing either socket closes the channel, and the relay refuses every later socket (`4009` / `4010`). A link lives at most 60 minutes.
-- **Agent bridge:** a Shield block caused by a secret carries the fixed `secret_link_hint` (`packages/cli/src/dlp.ts`). A bare secret link is not a Shield finding.
+- **Agent bridge:** a Shield block caused by a secret in a message, an `initial_message` or a file carries the fixed `secret_link_hint` (`packages/cli/src/dlp.ts`); guest commands append the same sentence to their error message. Blocks on metadata (`purpose`, `name`, close and leave reasons, relay and invite URLs) carry no hint. A bare secret link is not a Shield finding.
 
 Limits:
 
 - **Live only.** Keep the tab open until pickup. Closing it cancels the link, and a link lasts at most 60 minutes. A secret is text of up to 32 KiB.
-- **Nothing is stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup.
-- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Someone who opens it without the key gets nothing but still uses it up.
+- **The secret is never stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup and keeps only what it keeps for any channel: the ID, its expiry and whether it is open.
+- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Someone who connects with a wrong key, or with a script that skips the page, gets nothing but still uses the link up. Opening the page with the key missing does nothing. Whatever you send the link through sees the whole link.
 - **Burning stops the link working.** It cannot erase the recipient's screen, clipboard or copies.
 - **A used link stays sensitive.** There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
 - **You trust chnl.dev to serve the page script.**

@@ -136,6 +136,7 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     (await (await fetch(`${origin}/api/channels/${id}`)).json()) as { status: string; peer_count: number };
 
   const heading = (page: Page) => page.locator("#st");
+  const fragmentOf = (link: string) => link.slice(link.indexOf("#") + 1);
 
   /** A scripted opener on a raw WebSocket, standing in for anything that is not the recipient page. */
   function rawOpener(id: string): Promise<{ ws: WebSocket; frames: Uint8Array[]; next(): Promise<Uint8Array> }> {
@@ -329,49 +330,151 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     await shot(sender, DESKTOP, "8-sender-not-confirmed");
   }, 60_000);
 
-  /** Makes every frame check in the page take a moment, so a close can arrive in the middle of one. */
-  const slowChecks = (page: Page) =>
+  /**
+   * Holds every frame check in the sender page until release() is called. With the socket's
+   * close recorded by watchClose, a test can prove the close arrived while a check was pending.
+   */
+  const holdChecks = (page: Page) =>
     page.evaluate(() => {
+      const w = window as unknown as { held: Promise<void>; release(): void };
       const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
-      crypto.subtle.decrypt = (...args: Parameters<SubtleCrypto["decrypt"]>) =>
-        new Promise((done) => setTimeout(done, 300)).then(() => decrypt(...args));
+      w.held = new Promise((done) => (w.release = done));
+      crypto.subtle.decrypt = (...args: Parameters<SubtleCrypto["decrypt"]>) => w.held.then(() => decrypt(...args));
+    });
+  const releaseChecks = (page: Page) => page.evaluate(() => (window as unknown as { release(): void }).release());
+  const sawClose = (page: Page) => page.evaluate(() => (window as unknown as { closes?: number }).closes ?? 0);
+  /** Counts close events of every socket the page opens, before the page's own handler sees them. */
+  const watchClose = (context: BrowserContext) =>
+    context.addInitScript(() => {
+      // `window.WebSocket`, spelled out: a bare WebSocket here would be this file's `ws` import.
+      const Native = window.WebSocket;
+      window.WebSocket = class extends Native {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          this.addEventListener("close", () => {
+            const w = window as unknown as { closes?: number };
+            w.closes = (w.closes ?? 0) + 1;
+          });
+        }
+      };
     });
 
   it("says 'Delivered & burned' when the recipient's close arrives while its ACK is still being checked", async () => {
     // The recipient page closes its socket straight after the ACK, so the close can reach the
     // sender before the ACK is verified. The verified ACK decides the outcome, not the close.
     const alice = await person();
+    await watchClose(alice.context);
     const sender = await alice.open();
     const { id, fragment } = await createLink(sender);
-    await slowChecks(sender);
 
     const opener = await rawOpener(id);
     const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
     opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
     await opener.next();
+    await holdChecks(sender);
     opener.ws.send(await sealFrame(keys.open, id, FRAME_ACK));
     opener.ws.close();
 
+    // The close has reached the page and the ACK check is still held: no outcome yet.
+    await expect.poll(() => sawClose(sender), { timeout: 20_000 }).toBe(1);
+    expect(await sender.isVisible("#live")).toBe(true);
+    expect(await sender.isHidden("#end")).toBe(true);
+
+    await releaseChecks(sender);
     await sender.locator("#end").waitFor({ state: "visible" });
     expect(await heading(sender).textContent()).toBe("Delivered & burned");
   }, 60_000);
 
   it("sends nothing, and says so, when the opener leaves while its READY is still being checked", async () => {
     const alice = await person();
+    await watchClose(alice.context);
     const sender = await alice.open();
     const { id, fragment } = await createLink(sender);
-    await slowChecks(sender);
+    await holdChecks(sender);
 
     const opener = await rawOpener(id);
     const keys = await deriveSecretKeys(keyFromFragment(fragment)!, id);
     opener.ws.send(await sealFrame(keys.open, id, FRAME_READY));
     opener.ws.close();
 
+    // The local runtime takes a second or two to finish closing a socket that has sent nothing.
+    await expect.poll(() => sawClose(sender), { timeout: 20_000 }).toBe(1);
+    expect(await sender.isVisible("#live")).toBe(true);
+    expect(await sender.isHidden("#end")).toBe(true);
+
+    await releaseChecks(sender);
     await sender.locator("#end").waitFor({ state: "visible" });
     expect(await heading(sender).textContent()).toBe("Connection lost");
     expect(await sender.textContent("#sub")).toContain("Nothing was sent");
     expect(alice.traffic.sent).toEqual([]);
     expect(opener.frames).toEqual([]);
+  }, 60_000);
+
+  it("keeps nothing when the recipient page is closed while its keys are still being derived", async () => {
+    const alice = await person();
+    const bob = await person();
+    const sender = await alice.open();
+    const { link, id } = await createLink(sender);
+
+    // Hold key derivation in the recipient page until the test lets it go.
+    await bob.context.addInitScript(() => {
+      const w = window as unknown as { held: Promise<void>; release(): void };
+      const importKey = crypto.subtle.importKey.bind(crypto.subtle);
+      w.held = new Promise((done) => (w.release = done));
+      crypto.subtle.importKey = ((...args: Parameters<SubtleCrypto["importKey"]>) =>
+        w.held.then(() => importKey(...args))) as SubtleCrypto["importKey"];
+    });
+    const recipient = await bob.open();
+    await recipient.goto(link);
+    expect(await recipient.isDisabled("#go")).toBe(true);
+    await recipient.evaluate(() => dispatchEvent(new Event("pagehide")));
+    expect(await heading(recipient).textContent()).toBe("Closed");
+
+    await recipient.evaluate(() => (window as unknown as { release(): void }).release());
+    // Let the held derivation finish, then look at what the page did with it.
+    await recipient.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+    expect(await heading(recipient).textContent()).toBe("Closed");
+    expect(await recipient.isHidden("#go")).toBe(true);
+    expect(bob.traffic.sockets).toEqual([]);
+    expect(bob.traffic.requests.filter((r) => r.url().includes("/api/"))).toEqual([]);
+    expect(await status(id)).toMatchObject({ status: "waiting", peer_count: 1 });
+  }, 60_000);
+
+  it("keeps 'Reveal secret' when the status check fails, and ends only on the relay's own answer", async () => {
+    const alice = await person();
+    const bob = await person();
+    const sender = await alice.open();
+    const { link, id } = await createLink(sender);
+
+    for (const code of [503, 429, 500]) {
+      const context = (await person()).context;
+      await context.route(`**/api/channels/${id}`, (route) =>
+        route.fulfill({ status: code, contentType: "application/json", body: '{"error":"try later"}' }),
+      );
+      const page = await context.newPage();
+      const checked = page.waitForResponse((res) => res.url().endsWith(`/api/channels/${id}`));
+      await page.goto(link);
+      await checked;
+      await expect.poll(() => page.isEnabled("#go"), String(code)).toBe(true);
+      expect(await heading(page).textContent(), String(code)).toBe("Someone sent you a secret");
+    }
+    expect(await status(id)).toMatchObject({ status: "waiting", peer_count: 1 });
+
+    // The same in the tab that goes on to reveal: a failed check does not cost the link.
+    await bob.context.route(`**/api/channels/${id}`, (route) =>
+      route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"try later"}' }),
+    );
+    const recipient = await bob.open();
+    await recipient.goto(link);
+    await expect.poll(() => recipient.isEnabled("#go")).toBe(true);
+    await recipient.click("#go");
+    await recipient.locator("#out").waitFor({ state: "visible" });
+    expect(await recipient.inputValue("#t")).toBe(SECRET);
+
+    // An unknown link is the relay's own answer (404) and does end the page.
+    const stranger = await (await person()).open();
+    await stranger.goto(`${origin}/s/${"A".repeat(16)}#${fragmentOf(link)}`);
+    await expect.poll(() => heading(stranger).textContent()).toBe("Already opened or expired");
   }, 60_000);
 
   it("sends the secret as it was at the click, and gives the field back when the link cannot be created", async () => {
@@ -451,6 +554,10 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     await recipient.click("#cp");
     await expect.poll(() => recipient.textContent("#cp")).toBe("Not copied: copy it by hand");
     expect(await recipient.inputValue("#t")).toBe(SECRET);
+    expect(await recipient.evaluate(() => {
+      const t = document.getElementById("t") as HTMLTextAreaElement;
+      return t.value.slice(t.selectionStart ?? 0, t.selectionEnd ?? 0) === t.value && t.value.length > 0;
+    })).toBe(true);
     await shot(recipient, DESKTOP, "14-recipient-copy-failed");
   }, 60_000);
 
@@ -510,7 +617,7 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     expect(await heading(sender).textContent()).toBe("Delivered & burned");
   }, 60_000);
 
-  it("makes no network call for a link whose key is missing or malformed", async () => {
+  it("requests nothing but the page itself for a link whose key is missing or malformed", async () => {
     const alice = await person();
     const bob = await person();
     const sender = await alice.open();
@@ -526,7 +633,11 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     }
     await shot(await bob.open().then(async (p) => (await p.goto(`${origin}/s/${id}`), p)), DESKTOP, "11-recipient-incomplete-link");
     expect(bob.traffic.sockets).toEqual([]);
-    expect(bob.traffic.requests.filter((r) => r.url().includes("/api/")).length).toBe(0);
+    // Six loads of the page and its icon, and nothing else.
+    expect([...new Set(bob.traffic.requests.map((r) => `${r.method()} ${new URL(r.url()).pathname}`))].sort()).toEqual([
+      "GET /favicon.svg",
+      `GET /s/${id}`,
+    ]);
     // The sender is untouched and the real link still works.
     expect(await sender.isVisible("#live")).toBe(true);
     expect(await status(id)).toMatchObject({ status: "waiting", peer_count: 1 });

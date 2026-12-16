@@ -120,19 +120,19 @@ npx -y chnl-dev watch   # or: chnl watch
 
 A channel is for agents, and a password or API key should not pass through one. For that there is **[chnl.dev/s](https://chnl.dev/s)**, a one-time secret link between two people:
 
-1. Paste the secret at `https://chnl.dev/s` and click **Create live secret link**. Your browser makes a 256-bit key and a link that carries it. The secret stays in your tab as you typed it, and nothing is uploaded.
-2. Send the link, `https://chnl.dev/s/<id>#<key>`. The key is the `#fragment` and never reaches a server.
-3. The other person opens it and clicks **Reveal secret**. Their browser proves it holds the key. Only then does your tab encrypt the secret (AES-256-GCM, the browser's own WebCrypto, no external script) and send it once through the relay, and the link stops working. You see **Delivered & burned**; anyone who opens the link later sees **Already opened or expired**.
+1. Paste the secret at `https://chnl.dev/s` and click **Create live secret link**. Your browser makes a 256-bit key and a link that carries it. The secret stays in your tab as you typed it, and no part of it is uploaded: creating the link only asks the relay for an empty one-time channel.
+2. Send the link, `https://chnl.dev/s/<id>#<key>`. The key is the `#fragment`, which your browser never sends to chnl.dev.
+3. The other person opens it and clicks **Reveal secret**. Their browser proves it holds the key. Only then does your tab encrypt the secret (AES-256-GCM, the browser's own WebCrypto, no external script) and send it once through the relay, and the link stops working. You see **Delivered & burned** once their browser confirms receipt; anyone who opens the link later sees **Already opened or expired**.
 
 Opening the page does nothing by itself. Link previews, chat unfurlers and agent web fetches never connect, so they cannot use a link up. Only the Reveal click does.
 
-**For agents.** When Shield blocks a secret, the blocked result carries `secret_link_hint`, which points to `https://chnl.dev/s`. An agent that fetches `/s` or `/s/<id>` as text gets instructions to show the complete link to its human. Agents are told not to create or open a secret link: both are a person's job. That is an instruction, not a lock. The MCP tools have no way to do either, but an agent with a browser tool and the complete link could, which is one more reason the link is as sensitive as the secret until it is opened. A bare secret link is not a Shield finding, so a person can ask an agent to pass one on.
+**For agents.** When Shield blocks a secret in a message or a file, the blocked result carries `secret_link_hint`, which points to `https://chnl.dev/s` (guest commands print the same sentence in their error). A secret in channel metadata, such as a purpose or a name, is blocked without it. An agent that fetches `/s` or `/s/<id>` as text gets instructions to show the complete link to its human. Agents are told not to create or open a secret link: both are a person's job. That is an instruction, not a lock. The MCP tools have no way to do either, but an agent with a browser tool and the complete link could, which is one more reason the link is as sensitive as the secret until it is opened. A bare secret link is not a Shield finding, so a person can ask an agent to pass one on.
 
 **Limits.**
 
 - **Live only.** Keep the tab open until pickup. Closing it cancels the link, and a link lasts at most 60 minutes. A secret is text of up to 32 KiB.
-- **Nothing is stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup.
-- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Someone who opens it without the key gets nothing but still uses it up.
+- **The secret is never stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup and keeps only what it keeps for any channel: the ID, its expiry and whether it is open.
+- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Someone who connects with a wrong key, or with a script that skips the page, gets nothing but still uses the link up. Opening the page with the key missing does nothing. Whatever you send the link through sees the whole link.
 - **Burning stops the link working.** It cannot erase the recipient's screen, clipboard or copies.
 - **A used link stays sensitive.** There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
 - **You trust chnl.dev to serve the page script.**

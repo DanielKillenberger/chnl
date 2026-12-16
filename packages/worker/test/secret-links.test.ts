@@ -120,6 +120,13 @@ describe("live secret links: chnl.dev/s v1 frames", () => {
       "zero length": mutate((b) => void (b[1] = 0)),
       "length past the buffer": mutate((b) => void (b[0] = 0x7f)),
       "length above the limit": mutate((b) => void ((b[0] = 0x80), (b[1] = 1))),
+      // 32,769 declared in the 33 KiB buffer that length would pad to: only the limit refuses it.
+      "length above the limit in a buffer of the matching size": (() => {
+        const big = new Uint8Array(33 * 1024);
+        big[0] = 0x80;
+        big[1] = 1;
+        return big;
+      })(),
       "non-zero padding": mutate((b) => void (b[b.length - 1] = 1)),
       "non-zero byte right after the secret": mutate((b) => void (b[2 + 7] = 1)),
       "not a multiple of 1 KiB": good.subarray(0, 1000),
@@ -289,8 +296,8 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
         expect(html).not.toMatch(/tab, encrypted|stays encrypted|can't create or open|cannot create or open/);
         // The honest limits are on the page itself (spec R18).
         for (const limit of [
-          "never reaches a server",
-          "is never stored",
+          "is never sent to chnl.dev",
+          "It is never stored: the relay keeps only the link's ID, expiry and state.",
           "Whoever opens the complete link first gets the secret",
           "It can't erase the recipient's screen, clipboard or copies",
           "A used link stays sensitive",

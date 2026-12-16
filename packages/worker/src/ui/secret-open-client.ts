@@ -112,14 +112,23 @@ void (async () => {
   history.replaceState(null, "", l.pathname);
   if (!key)
     return end("This link is incomplete", "The private part after # is missing or damaged. Open the complete link again, or ask the sender for it.");
-  keys = await deriveSecretKeys(key, channelId);
-  key.fill(0);
+  let derived: SecretKeys;
+  try {
+    derived = await deriveSecretKeys(key, channelId);
+  } finally {
+    key.fill(0);
+  }
+  // The page may have been closed while the keys were derived: a closed page keeps nothing.
+  if (stage !== "gate") return;
+  keys = derived;
   reveal.onclick = open;
   reveal.disabled = false;
   try {
     const res = await fetch("/api/channels/" + channelId, { cache: "no-store" });
     const { status, peer_count } = (await res.json()) as { status?: string; peer_count?: number };
-    if (stage === "gate" && !(res.ok && status === "waiting" && peer_count === 1)) gone();
+    // Only the relay's own answer about this link ends the page. A failed or rate-limited check
+    // says nothing about the link, so Reveal stays and reports.
+    if (stage === "gate" && (res.ok || res.status === 404) && !(status === "waiting" && peer_count === 1)) gone();
   } catch {
     // Offline or blocked: the Reveal click reports it.
   }
