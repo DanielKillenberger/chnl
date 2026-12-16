@@ -20,6 +20,7 @@ import {
   parseOutboxFilename,
   readOutboxSnapshot,
   resolveArtifactDirs,
+  SECRET_LINK_HINT,
   writeInboxFile,
 } from "../src/index.js";
 import {
@@ -550,7 +551,7 @@ describe("channel_share / channel_receive over a 1:1 channel", () => {
       channel_id: channelId,
       path: "debug.log",
     });
-    expect(blocked).toMatchObject({ blocked: true, reason: "secret_detected" });
+    expect(blocked).toMatchObject({ blocked: true, reason: "secret_detected", secret_link_hint: SECRET_LINK_HINT });
     expect(blocked.findings[0]).toEqual({
       rule_id: "anthropic-api-key",
       category: expect.any(String),

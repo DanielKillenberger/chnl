@@ -1102,6 +1102,14 @@ function collectCandidateStreams(bounded: string): CandidateMatch[][] {
 }
 
 /**
+ * Fixed text attached to a result that Shield blocked because of a detected secret. It names the
+ * route that needs no agent: a person hands the value to a person. It carries nothing from the
+ * blocked text.
+ */
+export const SECRET_LINK_HINT =
+  "If the other side needs the secret itself, ask your human to create a one-time link at https://chnl.dev/s and send that instead. It goes from their browser to the recipient's once and is never stored on a server.";
+
+/**
  * Scan text locally for secrets/credentials in strictly linear O(N) time.
  * Also guards against stealth-Unicode obfuscation (e.g. zero-width chars inserted anywhere
  * inside a token that inbound hygiene would strip back into a valid secret on the peer),

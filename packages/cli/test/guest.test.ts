@@ -11,6 +11,7 @@ import {
   GUEST_MAX_LINE_BYTES,
   runCli,
   runGuest,
+  SECRET_LINK_HINT,
   type GuestOptions,
   type GuestSignal,
 } from "../src/index.js";
@@ -376,6 +377,7 @@ describe("chnl guest (zero-install guest client)", () => {
       const blocked = guest.ofType("error")[0]!;
       expect(blocked.code).toBe("secret_detected");
       expect(blocked.message).toBe(GUEST_ERROR_MESSAGES.secret_detected);
+      expect(blocked.message).toContain(SECRET_LINK_HINT);
       const findings = blocked.findings as Array<Record<string, string>>;
       expect(findings.map((f) => f.rule_id)).toContain("stripe-secret-key");
       for (const finding of findings) {
@@ -827,7 +829,7 @@ describe("chnl guest (zero-install guest client)", () => {
 
       tty.write(`my key is ${CANARY}\n`);
       await guest.waitForText(guest.err, "Blocked by local secret scanner");
-      expect(guest.err()).toContain("Remove secrets before sending.");
+      expect(guest.err()).toContain(`Remove secrets before sending. ${SECRET_LINK_HINT}`);
       expect(opener.unreadCount).toBe(0);
 
       tty.write("   \n/leave\n");

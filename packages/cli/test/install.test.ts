@@ -575,9 +575,9 @@ describe("CLI install and config helpers", () => {
       version: string;
       mcpName?: string;
     };
-    expect(pkgJson.version).toBe("1.0.0");
+    expect(pkgJson.version).toBe("1.1.0");
     expect(pkgJson.mcpName).toBe("dev.chnl/chnl");
-    expect(PACKAGE_VERSION).toBe("1.0.0");
+    expect(PACKAGE_VERSION).toBe("1.1.0");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -610,7 +610,7 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("1.0.0");
+    expect(packedPkg.version).toBe("1.1.0");
     expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
@@ -636,11 +636,11 @@ describe("CLI install and config helpers", () => {
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "1.0.0",
-      "chnl-dev-linux-arm64": "1.0.0",
-      "chnl-dev-darwin-arm64": "1.0.0",
-      "chnl-dev-darwin-x64": "1.0.0",
-      "chnl-dev-windows-x64": "1.0.0",
+      "chnl-dev-linux-x64": "1.1.0",
+      "chnl-dev-linux-arm64": "1.1.0",
+      "chnl-dev-darwin-arm64": "1.1.0",
+      "chnl-dev-darwin-x64": "1.1.0",
+      "chnl-dev-windows-x64": "1.1.0",
     });
 
     const runtimeDeps = {
@@ -655,10 +655,10 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("1.0.0");
+    expect(cliVersion).toBe("1.1.0");
   }, 20_000);
 
-  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@1.0.0 and MCP registry metadata", () => {
+  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@1.1.0 and MCP registry metadata", () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const repoRoot = resolve(cliDir, "../..");
     const cliPkg = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
@@ -722,7 +722,7 @@ describe("CLI install and config helpers", () => {
     const client = new Client({ name: "smoke-test", version: "0.0.1" });
     try {
       await client.connect(transport);
-      expect(client.getServerVersion()?.version).toBe("1.0.0");
+      expect(client.getServerVersion()?.version).toBe("1.1.0");
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         "channel_close",

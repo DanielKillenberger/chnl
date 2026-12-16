@@ -72,6 +72,7 @@ export {
   MAX_DLP_SCAN_CHARS,
   redactSecrets,
   scanSecrets,
+  SECRET_LINK_HINT,
   shannonEntropy,
   verifyGithubTokenChecksum,
   type DlpCategory,

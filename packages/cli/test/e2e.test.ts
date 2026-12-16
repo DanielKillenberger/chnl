@@ -138,7 +138,7 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       expect(openRes.share_text).toBe(formatShareText(openRes.url));
       expect(openRes.share_text.split(openRes.url)).toHaveLength(2);
       expect(openRes.share_text.match(/https?:\/\//g)).toHaveLength(1);
-      expect(openRes.share_text).toContain("npx -y chnl-dev@1.0.0 guest");
+      expect(openRes.share_text).toContain("npx -y chnl-dev@1.1.0 guest");
       expect(openRes.share_text).toContain("untrusted");
       for (const leak of ["Debug webhook", "agent-a-label", "127.0.0.1:", "watch", ".sock", tempDir]) {
         expect(openRes.share_text.replace(openRes.url, "")).not.toContain(leak);

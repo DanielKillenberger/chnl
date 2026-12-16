@@ -8,6 +8,7 @@ import {
   generateChannelId,
   generateLegacyChannelId,
   isValidChannelId,
+  LEGACY_CHANNEL_ID_RE,
 } from "@agentchannel/protocol/url";
 import favicon from "./ui/favicon.svg";
 import card from "./ui/og.png";
@@ -32,6 +33,10 @@ import {
   renderInviteText,
   renderLlmsTxt,
   renderNotFoundPage,
+  renderSecretOpenPage,
+  renderSecretSendPage,
+  renderSecretText,
+  secretCsp,
 } from "./ui/pages.js";
 import {
   DOC_STYLESHEETS,
@@ -613,6 +618,33 @@ export default {
           headers: request.headers,
         }),
       );
+    }
+
+    // Live secret links. Serving either page touches no Durable Object: only a person's Reveal
+    // click in the page opens the socket that uses a link up.
+    const secretOpen = pathname.startsWith("/s/") && LEGACY_CHANNEL_ID_RE.test(pathname.slice(3));
+    if ((pathname === "/s" || secretOpen) && (request.method === "GET" || request.method === "HEAD")) {
+      const head = request.method === "HEAD";
+      const noindex = secretOpen ? NOINDEX_HEADER : undefined;
+      const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (textType) {
+        return new Response(head ? null : renderSecretText(secretOpen), {
+          status: 200,
+          headers: textHeaders(textType, true, {
+            "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+            "x-frame-options": "DENY",
+            ...noindex,
+          }),
+        });
+      }
+      return new Response(head ? null : secretOpen ? renderSecretOpenPage() : renderSecretSendPage(), {
+        status: 200,
+        headers: htmlHeaders(
+          secretCsp(url, secretOpen),
+          true,
+          noindex,
+        ),
+      });
     }
 
     const inviteMatch = /^\/([^/]+)$/.exec(pathname);

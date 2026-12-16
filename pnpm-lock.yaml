@@ -47,19 +47,19 @@ importers:
         version: 4.173.1(@types/node@22.20.8)(vitest@4.1.12(@types/node@22.20.8)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)))
     optionalDependencies:
       chnl-dev-darwin-arm64:
-        specifier: 1.0.0
+        specifier: 1.1.0
         version: link:../p2p-bin/chnl-dev-darwin-arm64
       chnl-dev-darwin-x64:
-        specifier: 1.0.0
+        specifier: 1.1.0
         version: link:../p2p-bin/chnl-dev-darwin-x64
       chnl-dev-linux-arm64:
-        specifier: 1.0.0
+        specifier: 1.1.0
         version: link:../p2p-bin/chnl-dev-linux-arm64
       chnl-dev-linux-x64:
-        specifier: 1.0.0
+        specifier: 1.1.0
         version: link:../p2p-bin/chnl-dev-linux-x64
       chnl-dev-windows-x64:
-        specifier: 1.0.0
+        specifier: 1.1.0
         version: link:../p2p-bin/chnl-dev-windows-x64
 
   packages/p2p-bin/chnl-dev-darwin-arm64: {}
@@ -101,6 +101,9 @@ importers:
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2
+      playwright-core:
+        specifier: ^1.66.0
+        version: 1.66.0
       wrangler:
         specifier: ^4.173.1
         version: 4.173.1(@types/node@22.20.8)(vitest@4.1.12(@types/node@22.20.8)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)))
@@ -1233,6 +1236,11 @@ packages:
   pkce-challenge@5.0.2:
     resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
     engines: {node: '>=16.20.0'}
+
+  playwright-core@1.66.0:
+    resolution: {integrity: sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   postcss@8.5.35:
     resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
@@ -2474,6 +2482,8 @@ snapshots:
   picomatch@4.0.7: {}
 
   pkce-challenge@5.0.2: {}
+
+  playwright-core@1.66.0: {}
 
   postcss@8.5.35:
     dependencies:

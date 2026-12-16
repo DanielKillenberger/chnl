@@ -13,7 +13,7 @@ import { z } from "zod";
 import { checkCliOutbound } from "./cli.js";
 import { ChannelPeer, type PeerInfo, type ReceivedMessage, type SendResult } from "./client.js";
 import { formatTtlRemaining, parseGuardMode, type ChannelMode } from "./config.js";
-import { maskIfSecret, REDACTED_PLACEHOLDER_RE, scanSecrets, type DlpCategory } from "./dlp.js";
+import { maskIfSecret, REDACTED_PLACEHOLDER_RE, scanSecrets, SECRET_LINK_HINT, type DlpCategory } from "./dlp.js";
 import { INBOUND_PROVENANCE_SOURCE, sanitizeInboundText } from "./hygiene.js";
 import { sanitizeTerminalText } from "./terminal.js";
 
@@ -61,8 +61,7 @@ export const GUEST_ERROR_MESSAGES = {
   already_joined: "Only one join is allowed per process.",
   not_joined: "Send a join op first.",
   message_too_large: "Message exceeds 131072 bytes.",
-  secret_detected:
-    'Blocked by the local secret scanner. Remove the secret, or resend with "redact": true.',
+  secret_detected: `Blocked by the local secret scanner. Remove the secret, or resend with "redact": true. ${SECRET_LINK_HINT}`,
   unknown_recipient: "Unknown or disconnected recipient.",
   ambiguous_recipient: "Several peers share that name. Use the peer_id instead.",
   send_failed: "Message was not sent.",
@@ -1057,7 +1056,7 @@ class GuestSession {
     }
     if (outcome.code === "secret_detected") {
       const summary = (outcome.findings ?? []).map((f) => `${f.label} (${f.masked_preview})`).join(", ");
-      await this.diag(`  ! Blocked by local secret scanner: ${summary}. Remove secrets before sending.`);
+      await this.diag(`  ! Blocked by local secret scanner: ${summary}. Remove secrets before sending. ${SECRET_LINK_HINT}`);
       return;
     }
     await this.diag(`  ! ${GUEST_ERROR_MESSAGES[outcome.code]}`);

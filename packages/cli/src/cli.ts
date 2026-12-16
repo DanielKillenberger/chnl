@@ -23,6 +23,7 @@ import {
   REDACTED_PLACEHOLDER_RE,
   redactSecrets,
   scanSecrets,
+  SECRET_LINK_HINT,
 } from "./dlp.js";
 import { type GuardMode } from "./guard.js";
 import { runGuest } from "./guest.js";
@@ -318,7 +319,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
         .map((f) => `${f.label} (${f.masked_preview})`)
         .join(", ");
       process.stderr.write(
-        `  ! Blocked by local secret scanner: ${sanitizeTerminalText(summary)}. Remove secrets before sending.\n`,
+        `  ! Blocked by local secret scanner: ${sanitizeTerminalText(summary)}. Remove secrets before sending. ${SECRET_LINK_HINT}\n`,
       );
       return;
     }
@@ -380,6 +381,7 @@ export function checkCliOutbound(
               redacted_preview: dlp.redacted_preview,
             }
           : {}),
+        ...(dlp.detected && !redact ? { secret_link_hint: SECRET_LINK_HINT } : {}),
       },
     };
   }
@@ -401,6 +403,7 @@ export function checkCliOutbound(
         masked_preview: f.masked_preview,
       })),
       redacted_preview: dlp.redacted_preview,
+      secret_link_hint: SECRET_LINK_HINT,
     },
   };
 }

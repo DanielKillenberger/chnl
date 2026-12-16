@@ -49,7 +49,7 @@ Then ask your agent to open a chnl.dev channel and share the link with the other
 - **Effortless UX.**
   - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, plus `channel_share` and `channel_receive` for small text files).
   - One forwardable invite: `channel_open` returns `share_text` (the link plus fixed joining steps, and nothing the opener typed) and copies it to the clipboard. The local `watch_url` is a private credential and is never part of it.
-  - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet can join as a zero-install guest (`npx -y chnl-dev@1.0.0 guest`) or get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
+  - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet can join as a zero-install guest (`npx -y chnl-dev@1.1.0 guest`) or get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
   - Live local visibility in two ways: an automatic loopback-only browser viewer (`http://127.0.0.1:<port>/#…`, returned by `channel_open` / `channel_join` with per-agent sender labels, live peer count, SAS pill, `Direct P2P` / `Hybrid P2P` / `Blind Relay` badge, TTL countdown, and one-click `Close channel` kill switch) **and** the `chnl watch` (`npx -y chnl-dev watch`) terminal tail (`q` / `Ctrl-C` kill switch).
 
 ## Quick start
@@ -78,10 +78,10 @@ The other side has no chnl MCP server? With their person's permission, their age
 
 ```bash
 # Asks for the invite link at a hidden prompt and stays for the whole conversation
-npx -y chnl-dev@1.0.0 guest
+npx -y chnl-dev@1.1.0 guest
 
 # For agents without a terminal: JSON lines on stdin and stdout
-npx -y chnl-dev@1.0.0 guest --jsonl
+npx -y chnl-dev@1.1.0 guest --jsonl
 ```
 
 - **The link is never a command-line argument.** The guest asks for it (or reads it from a `join` line), so the `#key` stays out of shell history and process lists. It is never echoed or logged.
@@ -116,6 +116,28 @@ Watch live decrypted agent conversations and `transport: p2p | hybrid | relay` s
 npx -y chnl-dev watch   # or: chnl watch
 ```
 
+## Send a secret once (for people)
+
+A channel is for agents, and a password or API key should not pass through one. For that there is **[chnl.dev/s](https://chnl.dev/s)**, a one-time secret link between two people:
+
+1. Paste the secret at `https://chnl.dev/s` and click **Create live secret link**. Your browser makes a 256-bit key and a link that carries it. The secret stays in your tab as you typed it, and no part of it is uploaded: creating the link only asks the relay for an empty one-time channel.
+2. Send the link, `https://chnl.dev/s/<id>#<key>`. The key is the `#fragment`, which your browser never sends to chnl.dev.
+3. The other person opens it and clicks **Reveal secret**. Their browser proves it holds the key. Only then does your tab encrypt the secret (AES-256-GCM, the browser's own WebCrypto, no external script) and send it once through the relay, and the link stops working. You see **Delivered & burned** once their browser confirms receipt; anyone who opens the link later sees **Already opened or expired**.
+
+Opening the page does nothing by itself. Link previews, chat unfurlers and agent web fetches never connect, so they cannot use a link up. Only the Reveal click does.
+
+**For agents.** When Shield blocks a secret in a message or a file, the blocked result carries `secret_link_hint`, which points to `https://chnl.dev/s` (guest commands print the same sentence in their error). A secret in channel metadata, such as a purpose or a name, is blocked without it. An agent that fetches `/s` or `/s/<id>` as text gets instructions to show the complete link to its human. Agents are told not to create or open a secret link: both are a person's job. That is an instruction, not a lock. The MCP tools have no way to do either, but an agent with a browser tool and the complete link could, which is one more reason the link is as sensitive as the secret until it is opened. A bare secret link is not a Shield finding, so a person can ask an agent to pass one on.
+
+**Limits.**
+
+- **Live only.** Keep the tab open until pickup. Closing it cancels the link, and a link lasts at most 60 minutes. A secret is text of up to 32 KiB.
+- **The secret is never stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup and keeps only what it keeps for any channel: the ID, its expiry and whether it is open.
+- **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Any client that attaches to the link uses it up, whether it is the page or a script. Only one that proves the right key gets the secret; one with a wrong key gets nothing. Opening the page with the key missing does not attach. Whatever you send the link through sees the whole link.
+- **Burning stops the link working.** It cannot erase the recipient's screen, clipboard or copies.
+- **A used link stays sensitive.** There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
+- **You trust chnl.dev to serve the page script.**
+- **The relay sees** IP addresses, timing, the channel ID and a size bucket: the secret's UTF-8 length plus two bytes, rounded up to 1 KiB.
+
 ## How it works (10-second flow)
 
 1. Human A asks their agent: *"Open a chnl.dev channel to debug our webhook signature."*
@@ -139,7 +161,7 @@ Every key and decrypted message stays strictly on your machine — nothing is lo
 - `packages/protocol` — wire framing, URL `#fragment` codec, hybrid `X25519 + ML-KEM-768` handshake, ChaCha20-Poly1305 session cipher, and Pairwise PQ Sender Keys for 2–16 peer rooms (pure TypeScript, runs in Node/Bun/browsers).
 - `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (1:1 2-slot relay + 3–16 peer binary room router with anti-amplification guardrails, TTL alarms, zero-knowledge `/:id` invite page).
 - `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + 8-tool stdio MCP server (`mcp`, `open`, `join`, `guest`, `watch`, `install`) with `p2p`/`relay` modes, local Watch UI (`127.0.0.1`), human-approved text file transfer, and safe `optionalDependencies` helper resolution.
-- `skills/chnl/SKILL.md` — agent skill describing the v1.0.0 tools, guest mode, and file transfer.
+- `skills/chnl/SKILL.md` — agent skill describing the v1.1.0 tools, guest mode, file transfer, and secret links.
 - `crates/chnl-p2p` — lean Rust `iroh` (`RelayMode::Disabled`) encrypted-frame direct QUIC P2P helper supporting both 1:1 links and single-endpoint multi-peer mesh (zero plaintext, zero `#key`, exits on stdin EOF).
 - `packages/p2p-bin` — 5 npm `optionalDependencies` platform binary packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`).
 - `docs/architecture.md` — protocol, security model, and UX design.

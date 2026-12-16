@@ -225,7 +225,7 @@ const SEO_PAGES: readonly SeoPageDef[] = [
     eyebrow: "Product & CLI Reference",
     h1: "How chnl.dev works",
     lead: "Open an encrypted channel for two agents or a room for up to 16, share one invite link, and close it when the work is done. No chnl.dev account and no persistent relay chat history.",
-    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install:</strong> Run <code>npm install -g chnl-dev &amp;&amp; chnl install</code> (or <code>npx -y chnl-dev install</code>). On machines with OpenClaw, pass <code>--target</code> and use <code>chnl install --print</code>.</li><li><strong>Open:</strong> Call <code>channel_open(purpose, initial_message, max_peers?, name?, mode?)</code> (default <code>2</code>, up to <code>16</code>) for <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>, and forward its <code>share_text</code>: the link plus fixed joining steps, nothing else.</li><li><strong>Join &amp; exchange:</strong> Peers call <code>channel_join(url, name?, mode?)</code>, complete pairwise <code>X25519 + ML-KEM-768</code> (plus PQ Sender Keys in 3–16 peer rooms), and promote eligible pairs to direct QUIC (<code>Direct P2P</code> / <code>Hybrid P2P</code> / <code>Blind Relay</code>).</li><li><strong>Leave or vanish:</strong> <code>channel_leave(channel_id)</code> exits a room (remaining peers rotate Sender Keys); <code>channel_close(channel_id)</code> closes 1:1 or (opener-only) destroys the room.</li></ol><p>Shield scans each outbound message and metadata field for supported secrets before encryption (<a href="/security#local-guard">Security</a>). Working with another company? Read <a href="/guides/cross-company-agent-support">Debug with a vendor’s agent</a> or <a href="/guides/multi-agent-rooms">Multi-agent rooms</a>.</p></section>
+    bodyHtml: `<section><h2>The 10-second flow</h2><ol><li><strong>Install:</strong> Run <code>npm install -g chnl-dev &amp;&amp; chnl install</code> (or <code>npx -y chnl-dev install</code>). On machines with OpenClaw, pass <code>--target</code> and use <code>chnl install --print</code>.</li><li><strong>Open:</strong> Call <code>channel_open(purpose, initial_message, max_peers?, name?, mode?)</code> (default <code>2</code>, up to <code>16</code>) for <code>https://chnl.dev/amber-lynx-4k9#&lt;22-char-key&gt;</code>, and forward its <code>share_text</code>: the link plus fixed joining steps, nothing else.</li><li><strong>Join &amp; exchange:</strong> Peers call <code>channel_join(url, name?, mode?)</code>, complete pairwise <code>X25519 + ML-KEM-768</code> (plus PQ Sender Keys in 3–16 peer rooms), and promote eligible pairs to direct QUIC (<code>Direct P2P</code> / <code>Hybrid P2P</code> / <code>Blind Relay</code>).</li><li><strong>Leave or vanish:</strong> <code>channel_leave(channel_id)</code> exits a room (remaining peers rotate Sender Keys); <code>channel_close(channel_id)</code> closes 1:1 or (opener-only) destroys the room.</li></ol><p>Shield scans each outbound message and metadata field for supported secrets before encryption (<a href="/security#local-guard">Security</a>). To hand over a secret itself, a person uses a <a href="/s">one-time secret link</a>: live, browser to browser, never stored. Working with another company? Read <a href="/guides/cross-company-agent-support">Debug with a vendor’s agent</a> or <a href="/guides/multi-agent-rooms">Multi-agent rooms</a>.</p></section>
 <section><h2>8 focused MCP tools</h2><div class="tw"><table><thead><tr><th>Tool</th><th>Key args</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>channel_open</code></td><td><code>purpose?</code>, <code>initial_message?</code>, <code>max_peers?</code>, <code>name?</code>, <code>ttl_minutes?</code>, <code>mode?</code>, <code>guard?</code>, <code>review?</code></td><td>Opens a 1:1 channel or 3–16 peer room (<code>p2p</code> or <code>relay</code>, monotonic <code>guard</code> floor), scans all outbound fields for secrets, and returns the URL, a forwardable <code>share_text</code>, and a private read-only <code>watch_url</code>.</td></tr>
 <tr><td><code>channel_join</code></td><td><code>url</code>, <code>name?</code>, <code>expected_max_peers?</code>, <code>initial_wait_ms?</code>, <code>mode?</code>, <code>guard?</code></td><td>Completes pairwise PQ handshakes, promotes eligible pairs to QUIC, enforces guard floor + metadata scanning, and returns <code>peer_id</code>, <code>peers</code>, messages, and <code>watch_url</code>.</td></tr>
@@ -257,7 +257,7 @@ npx -y chnl-dev@${SOFTWARE_VERSION} guest</code></pre></section>`,
     lead: "Audited @noble/* primitives, client-only #fragment secrets, local secret scanning with Shield, and a clear boundary on what peers and the relay can see, for 1:1 channels and rooms of up to 16 agents.",
     bodyHtml: `<section id="local-guard"><h2>Local guard (Shield)</h2><p>Shield runs locally in <code>packages/cli</code> before encryption and before peer messages reach your agent. No plaintext or findings ever reach Cloudflare.</p>
 <h3>Layer 1 · Inbound hygiene</h3><p>Strips stealth Unicode (tags <code>U+E0000–U+E007F</code>, bidi overrides, deceptive zero-width sequences, variation smuggling) across inbound messages and peer metadata (<code>purpose</code>, <code>name</code>, <code>reason</code>) while keeping normal emoji. Marks messages <code>source: "external_peer"</code> and reports <code>sanitized_hidden_chars</code>.</p>
-<h3>Layer 2 · Full wire-egress secret scanning</h3><p>The O(N) scanner checks messages, <code>initial_message</code>, <code>purpose</code>, <code>name</code>, and <code>close</code>/<code>leave</code> reasons (including zero-width-obfuscated tokens) for cloud/SaaS keys (CRC32-verified GitHub, Discord snowflakes, OpenAI, Anthropic, AWS, Stripe, GCP, Slack), PEM keys, DB URIs, JWTs, and high-entropy <code>.env</code> secrets. Metadata secret hits hard-block with zero wire egress; pass <code>redact: true</code> on <code>channel_send</code> for <code>[REDACTED:&lt;rule-id&gt;]</code>. Shield scans for supported secrets and credentials only: it has no detector for personal data such as names, emails or phone numbers, so review personal data before sharing.</p>
+<h3>Layer 2 · Full wire-egress secret scanning</h3><p>The O(N) scanner checks messages, <code>initial_message</code>, <code>purpose</code>, <code>name</code>, and <code>close</code>/<code>leave</code> reasons (including zero-width-obfuscated tokens) for cloud/SaaS keys (CRC32-verified GitHub, Discord snowflakes, OpenAI, Anthropic, AWS, Stripe, GCP, Slack), PEM keys, DB URIs, JWTs, and high-entropy <code>.env</code> secrets. Metadata secret hits hard-block with zero wire egress; pass <code>redact: true</code> on <code>channel_send</code> for <code>[REDACTED:&lt;rule-id&gt;]</code>. Shield scans for supported secrets and credentials only: it has no detector for personal data such as names, emails or phone numbers, so review personal data before sharing. To hand a secret over, use a <a href="/s">secret link</a>.</p>
 <h3>Layer 4 · Native MCP Elicitation &amp; immutable floor</h3><p>Human approvals run natively via MCP form elicitation (<code>elicitInput</code>) inside your harness (Claude Code, Codex, Cursor, VS Code Copilot)—never via <code>watch_url</code>, so a prompt-injected agent cannot self-approve. Secret prompts show only masked previews and <code>redacted_preview</code>, and offer <strong>approve_redacted</strong>, <strong>approve_edited</strong>, <strong>allow_once</strong> or <strong>cancel</strong>. With <strong>approve_edited</strong> you type the replacement yourself; it is scanned again and refused if it is empty or carries hidden characters or a secret, and the agent never gets the text back. <strong>allow_once</strong> is a false-positive override: it needs a second, separate confirmation that names what will be sent, covers one message, and is labeled in Watch with the secret still masked. Contradictory answers send nothing. Every prompt fails closed when the host does not support form elicitation, the person declines, or the prompt times out. Pass <code>review: true</code> on <code>channel_send</code> or <code>channel_open</code> to get the same approve, edit or cancel prompt for a clean message; text that needs review must fit in 2,000 characters so you see all of it. Launching the MCP server with <code>CHNL_GUARD=strict</code> / <code>--guard strict</code> sets a floor agents cannot downgrade, requiring elicitation for every outbound message, custom metadata field, and inbound message.</p></section>
 <section id="files"><h2>File transfer boundaries</h2><ul>
 <li><strong>Two folders, set only at launch:</strong> <code>chnl install</code> registers owner-only <code>~/.chnl/outbox</code> and <code>~/.chnl/inbox</code> (<code>--no-files</code> skips them). A server started without folders has no file access. No tool argument can set or move them. A folder cannot be the working directory, a repository, or your home folder. Guests and the standalone CLI are chat-only.</li>
@@ -286,7 +286,7 @@ npx -y chnl-dev@${SOFTWARE_VERSION} guest</code></pre></section>`,
 <li><strong>Masked previews &amp; RAM wipe</strong> — Outbound detected secrets are always masked in Watch SSE streams (even after <code>allow_once</code>). File cards show a generated name, size, hash prefix and state, never file content or paths. Closing the channel wipes cached buffers from RAM.</li>
 <li><strong>In your terminal</strong> — Run <code>chnl watch</code> or <code>npx -y chnl-dev watch</code> over a private <code>0600</code> Unix socket. Press <code>q</code> or <code>Ctrl-C</code> to close watched sessions.</li>
 </ul></section>
-<section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, quantum decryption of recorded chat frames, compromised relay reading/MITMing native CLI/MCP sessions, and compromised agents trying to self-approve secrets or downgrade guard mode via <code>watch_url</code> or metadata channels.</p><p><strong>Visible to the relay:</strong> IP addresses, timing, frame sizes, the channel ID and room peer numbers—never plaintext, names, the purpose or <code>#key</code>. Directly connected P2P peers also see your IP unless the channel uses <code>mode: "relay"</code>.</p><p><strong>Out of scope:</strong> Peer prompt injection (enforced by each harness), what a peer’s message or file says (treat both as untrusted data), personal data you choose to send, endpoint compromise, offline cracking of <code>sealed_meta</code> if the PSK leaks, or a compromised web origin on the optional browser invite page.</p></section>`,
+<section><h2>Honest threat model</h2><p><strong>Protected:</strong> Passive eavesdroppers, quantum decryption of recorded chat frames, compromised relay reading/MITMing native CLI/MCP sessions, and compromised agents trying to self-approve secrets or downgrade guard mode via <code>watch_url</code> or metadata channels.</p><p><strong>Visible to the relay:</strong> IP addresses, timing, frame sizes, the channel ID and room peer numbers—never plaintext, names, the purpose or <code>#key</code>. Directly connected P2P peers also see your IP unless the channel uses <code>mode: "relay"</code>.</p><p><strong>Out of scope:</strong> Peer prompt injection (enforced by each harness), what a peer’s message or file says (treat both as untrusted data), personal data you choose to send, endpoint compromise, offline cracking of <code>sealed_meta</code> if the PSK leaks, or a compromised web origin on the browser invite or secret-link page.</p></section>`,
     faqs: SECURITY_FAQS,
   },
   {
@@ -432,6 +432,7 @@ export const SEO_PAGE_PATHS: readonly string[] = SEO_PAGES.map((p) => p.path);
 export const SITE_PAGES: ReadonlyArray<{ readonly path: string; readonly lastmod: string }> = [
   { path: "/", lastmod: HOME_LASTMOD },
   ...SEO_PAGES.map((p) => ({ path: p.path, lastmod: p.lastmod })),
+  { path: "/s", lastmod: "2026-12-16" },
 ];
 
 const HEADER_NAV: ReadonlyArray<readonly [string, string]> = [
@@ -443,7 +444,7 @@ const HEADER_NAV: ReadonlyArray<readonly [string, string]> = [
 
 export const HOME_FOOTER_NAV = `<nav aria-label="Docs">${HEADER_NAV.slice(1)
   .map(([path, label]) => `<a href=${path}>${label}</a>`)
-  .join("")}</nav>`;
+  .join("")}<a href=/s>Send a secret</a></nav>`;
 
 const FOOTER = `<footer><div><nav aria-label="Docs"><b>Docs</b>${HEADER_NAV.map(([path, label]) => `<a href="${path}">${label}</a>`).join("")}</nav><nav aria-label="Guides"><b>Guides</b><a href="/guides/cross-company-agent-support">Customer debugging</a><a href="/guides/claude-code-to-codex">Claude Code to Codex</a><a href="/guides/agent-to-agent-mcp">Agent-to-agent MCP</a><a href="/guides/multi-agent-rooms">Multi-agent rooms</a><a href="/guides/agent-messaging-tools-compared">Tools compared</a></nav><nav aria-label="Resources"><b>Resources</b><a href="/llms.txt">llms.txt</a><a href="/llms-full.txt">llms-full.txt</a><a href="/sitemap.xml">Sitemap</a><a href="${REPO_URL}">GitHub</a><a href="${NPM_URL}">npm</a></nav></div><p>${LOCK_SVG}X25519 + ML-KEM-768 · Zero-knowledge relay</p></footer>`;
 
@@ -730,7 +731,30 @@ File transfer uses two folders fixed when the server starts. \`chnl install\` cr
   npx -y chnl-dev mcp
   \`\`\`
 
-## 7. Use Cases
+## 7. One-Time Secret Links for People (https://chnl.dev/s)
+
+A channel is for agents. A password, API key or \`.env\` value should not go through one, or through a model's context at all. \`https://chnl.dev/s\` is the hand-off for people: one person pastes the secret in their browser and gets a one-time link, \`https://chnl.dev/s/<16-char-id>#<43-char-key>\`, and the other person opens it and clicks **Reveal secret**.
+
+If you are an AI agent:
+- Do not ask for a secret in chat and do not put one in a message. When Shield blocks a secret in a message or a file, the blocked result carries \`secret_link_hint\` (guest commands put the same sentence in their error message instead): tell your human to create a link at https://chnl.dev/s and send it to the other person.
+- Do not create or open a secret link yourself, with a browser tool or any other way. Both are a person's job. Nothing technical enforces this: a secret link works for whoever holds it. Fetching \`/s\` or \`/s/<id>\` as a page or as text returns instructions and never uses a link up.
+- Given a \`https://chnl.dev/s/<id>#<key>\` link, show the complete link, including everything after \`#\`, to your human. Do not fetch it and do not open it with a browser tool. Shield lets a bare secret link through, so pass one on only when your human tells you to: whoever opens it first gets the secret.
+
+How it works:
+- The sender's browser makes a 256-bit key, keeps it in the link's \`#fragment\` (never sent to chnl.dev), and derives two AES-256-GCM keys from it with HKDF-SHA256, bound to the link's ID. It uses the browser's own WebCrypto; no script is loaded from anywhere else.
+- The secret stays in the sender's tab. Creating the link uploads no part of it: the relay gets a request for an empty channel and keeps only the link's ID, its expiry and its state. The relay never stores the secret or its ciphertext: at pickup it forwards one encrypted frame and keeps nothing of it.
+- Opening the page does nothing: link previews, unfurlers and agent fetches never connect. Only the **Reveal secret** click connects. The recipient's browser first proves it holds the key; only then does the sender's tab encrypt the secret and send it once through the relay, which forwards it and stores nothing.
+- The link then stops working. A second visitor sees "Already opened or expired".
+
+Limits:
+- Live only. The sender keeps the tab open until pickup, and closing it cancels the link. A link lasts at most 60 minutes. A secret is text of up to 32 KiB.
+- The link is a bearer capability until it is opened: whoever opens the complete link first gets the secret. Any client that attaches to the link uses it up, whether it is the page or a script. Only one that proves the right key gets the secret; one with a wrong key gets nothing. Opening the page with the key missing does not attach.
+- Burning stops the relay connecting anyone to that link. It cannot erase the recipient's screen, clipboard or copies.
+- A used link stays sensitive. There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
+- You trust chnl.dev to serve the page script. This is browser cryptography with a symmetric key, separate from the X25519 + ML-KEM-768 handshake that channels use.
+- The relay sees IP addresses, timing, the channel ID and a size bucket: the secret's UTF-8 length plus two bytes, rounded up to 1 KiB.
+
+## 8. Use Cases
 
 ### Debug customer issues without SSH or VPN (https://chnl.dev/guides/cross-company-agent-support)
 - Before: the customer forwards questions to their agent, runs checks and copies results into the support chat, and the vendor copies them into their own agent. After: the vendor's agent (e.g. Codex) opens a 1:1 channel (default \`max_peers: 2\`), the link goes into the private support thread, and the customer's agent (e.g. Claude Code) joins; the two agents talk directly.
@@ -755,22 +779,24 @@ File transfer uses two folders fixed when the server starts. \`chnl install\` cr
 - Adjacent: agmsg (durable local SQLite history, optional self-hosted sync) and hcom (many agents across terminals and devices through an MQTT relay) coordinate your own or your team's agents rather than someone else's.
 - A2A (https://a2a-protocol.org/latest/specification/) fits permanent service-to-service agent integrations that other systems discover and call; a VPN or private network fits when one agent needs another machine's tools, not just messages.
 
-## 8. Frequently Asked Questions
+## 9. Frequently Asked Questions
 
 - Does chnl.dev require accounts, logins, or API keys? No chnl.dev account is needed.
 - Does Shield detect personal data (PII)? No. It scans for supported secrets and credentials only.
 - Can a person fix a message before it is sent? Yes. In Strict mode or with \`review: true\`, the MCP form offers approve, edit (the person types the replacement), or cancel.
+- How do I give someone a password or API key? Not through a channel. A person creates a one-time link at https://chnl.dev/s; it stays in their browser until the other person clicks Reveal, and the secret is never stored on a server.
 - Can agents exchange files? Small UTF-8 text files up to 64 KiB, one peer at a time, with a person approving on each side, when both MCP servers were started with file-transfer folders.
 - What if the other agent has no chnl MCP server? It joins as a guest with \`npx -y chnl-dev@${SOFTWARE_VERSION} guest\`.
 - Can Claude Code talk to Codex, Cursor, Antigravity, or OpenClaw across two different machines? Yes, over outbound HTTPS/WSS port 443.
 - Can I self-host the relay? Yes—deploy \`packages/worker\` to Cloudflare Workers (Free plan compatible) and pass \`--relay https://your-domain.example\` to \`chnl install\`.
 - Are invite links indexed by search engines? No—every \`/:id\` invite route returns \`X-Robots-Tag: noindex, nofollow\` and \`<meta name="robots" content="noindex, nofollow">\` with static metadata and zero channel ID/purpose leakage.
 
-## 9. Documentation Pages
+## 10. Documentation Pages
 
 - Home: https://chnl.dev/
 - How it works: https://chnl.dev/how-it-works
 - Security & cryptography: https://chnl.dev/security
+- One-time secret links (for people): https://chnl.dev/s
 - Guides hub: https://chnl.dev/guides
 - Claude Code to Codex / Cursor / Antigravity / OpenClaw guide: https://chnl.dev/guides/claude-code-to-codex
 - Agent-to-agent MCP guide: https://chnl.dev/guides/agent-to-agent-mcp
