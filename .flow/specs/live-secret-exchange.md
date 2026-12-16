@@ -1,0 +1,194 @@
+---
+id: live-secret-exchange
+title: v1.1.0 — live zero-storage secret links (chnl.dev/s) and the zero-context agent bridge
+after: v1-0-0-guest-edit-and-file-transfer
+---
+
+## Goal
+
+A person hands one secret (a password, a token, a `.env` snippet) to another person through a one-time link, and no server ever holds it.
+
+1. **Live secret link.** `https://chnl.dev/s` encrypts in the sender's browser and shows `https://chnl.dev/s/<id>#<key>`. The secret stays in the sender's tab. It crosses the relay once, encrypted, only after the recipient clicks **Reveal secret** and proves they hold the key. The link then never opens again.
+2. **Zero-context agent bridge.** When Shield blocks a secret in `packages/cli`, the result points the agent at `https://chnl.dev/s`, so the human moves the secret and no secret byte enters a model's context. An agent that fetches `/s/<id>` gets instructions to hand the full link to its human, and never consumes it.
+
+The operator approved this design on 16 Dec 2026: live-only, with zero Durable Object storage of secret bytes.
+
+## Threat Model & Invariants
+
+### Adversaries
+
+1. **Link preview, crawler, or agent web-fetch.** Fetches `GET`/`HEAD /s/<id>` with any `Accept`, may run the page's JavaScript, never performs a human click. Sees the path, never the `#fragment`.
+2. **Holder of the channel ID only** (the path, without `#key`): the relay, a proxy log, a chat server that strips fragments. Can call `GET /api/channels/<id>` and open `WS /ws/<id>`.
+3. **Malicious or compromised relay / network observer after TLS termination** (pre-existing): sees every frame, its size and timing, both IP addresses and the channel ID; can drop, replay, reorder, inject, or record frames, and can lie in status responses.
+4. **Prompt-injected local agent** with every `chnl` MCP tool, their results, shell, and loopback HTTP. It may be handed a secret link, may try to move secret bytes through any tool field, and reads every hint and error string.
+5. **Second visitor holding the full link** (the bearer case): a person or tool that opens the complete link before or after the intended recipient.
+6. **Malicious sender.** Crafts a link and its frames to attack the recipient's browser (script injection, oversized or malformed plaintext).
+7. **Malicious recipient / opener.** Holds the link, sends arbitrary frames to the sender's tab.
+
+### Trusted authority
+
+- **The two people**, acting through a real click in their own browser: **Create live secret link**, **Cancel / burn**, **Reveal secret**.
+- **The page origin.** The browser runs the script `chnl.dev` serves. A compromised origin controls script and CSP and could read the key. This is the same trust the invite page already documents; the strict hash-pinned CSP is defence in depth, not a remedy.
+- **Browser WebCrypto** (`crypto.subtle`, `crypto.getRandomValues`).
+- **The local `packages/cli` runtime** for the Shield hint.
+
+### Security invariants
+
+1. **The key and the plaintext never leave the browser.** The `#fragment` appears in no HTTP request, WebSocket URL, header, or `Referer`. A `/s` page makes exactly these requests: `POST /api/channels`, `GET /api/channels/<id>`, `WS /ws/<id>`, and same-origin `/favicon.svg`.
+2. **No ciphertext before proof of key.** The sender tab sends zero WebSocket frames until it has verified a `READY` frame under a key derived from `#key`. Closing the tab, **Cancel / burn**, expiry, or a lost connection before that point means no byte derived from the secret was ever transmitted.
+3. **Zero server storage.** The change touches no Durable Object storage call and does not modify `packages/worker/src/channel-room.ts`. The sender never sends before the recipient attaches, so the slot-0 handshake buffer (a WebSocket attachment) is never used. The relay forwards the one `SECRET` frame from RAM.
+4. **A fetch never burns.** `GET`/`HEAD /s/<id>` reaches no Durable Object for any `Accept` value. Page script runs only a read-only status `GET` until a person clicks **Reveal secret**; no URL parameter, fragment value, or timer triggers a reveal.
+5. **One reveal.** A sender session sends at most one `SECRET` frame. The relay's existing slot accounting gives the channel one opener; every later socket is refused (`4009`/`4010`/`4004`) and the page shows **Already opened or expired**.
+6. **Fail closed, no partial output.** A wrong key, a changed byte in type, nonce, ciphertext or tag, a frame for another channel ID or protocol version, a bad length or padding, invalid UTF-8, an oversized frame, a text frame, or an unexpected frame type renders nothing and ends in a terminal error state.
+7. **No injection from secret content.** The recipient page writes the secret only through `.value` / `textContent`. Neither page uses `innerHTML`, `eval`, inline event handlers, or external resources. CSP is hash-pinned with `default-src 'none'`.
+8. **Hardened responses.** `/s` and `/s/<id>` send the hash-pinned CSP with `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`; `/s/<id>` adds `X-Robots-Tag: noindex, nofollow`.
+9. **Key hygiene.** The recipient page copies the fragment into memory and removes it from the address bar with `history.replaceState` before any network call. Raw key bytes are zeroed after derivation; derived `CryptoKey`s are non-extractable. Every terminal state clears the fields and drops the references. (JavaScript strings cannot be wiped; this is best effort and the docs say so.)
+10. **The bridge adds no channel for secrets.** The Shield hint is one fixed local string with no agent-, peer-, or finding-derived text. No tool gains a parameter. Text responses for `/s` and `/s/<id>` are constants and reflect nothing from the request. Raw secrets stay blocked exactly as in `v1.0.0`.
+11. **Agent channels are unchanged.** `/api/channels`, `/ws/<id>`, `/<id>`, and the `ChannelRoom` class behave as in `v1.0.0` for `v0.4`–`v1.0` clients.
+
+### Protocol `chnl.dev/s v1`
+
+```
+K       32 random bytes; the link fragment is base64url(K), 43 characters
+id      16-character channel ID from POST /api/channels (96 random bits, default id_format)
+k_open  HKDF-SHA256(ikm=K, salt=empty, info="chnl.dev/s v1 open\n"+id) -> AES-256-GCM   recipient -> sender
+k_seal  HKDF-SHA256(ikm=K, salt=empty, info="chnl.dev/s v1 seal\n"+id) -> AES-256-GCM   sender -> recipient
+frame   type(1) || nonce(12 random) || AES-256-GCM(key, nonce, plaintext, aad="chnl.dev/s v1\n"+id+"\n"+type)
+
+READY   0x01  recipient -> sender   k_open  empty plaintext
+SECRET  0x02  sender -> recipient   k_seal  u16be(len) || utf8(secret) || zero padding to a multiple of 1024
+ACK     0x03  recipient -> sender   k_open  empty plaintext
+```
+
+```
+Sender tab                          Relay (ChannelRoom, 1:1)          Recipient tab
+POST /api/channels {ttl 3600}  ->   new id, lifecycle marker only
+WS /ws/<id>                    ->   slot 0, waiting
+show link, hold plaintext, send nothing
+                                                                      GET /s/<id>      static HTML, no DO call
+                                                                      read #key, strip it, status GET (read-only)
+                                                                      person clicks Reveal secret
+                                    slot 1 attaches = burn point  <-  WS /ws/<id>
+0x00 join notice (ignored)     <-
+verify READY                   <-   forward                       <-  READY
+SECRET                         ->   forward from RAM              ->  decrypt, unpad, show
+"Delivered & burned"           <-   forward                       <-  ACK, close
+                                    teardown, status closed
+```
+
+### Complete wire inventory
+
+| Surface | Field | Content | Rule |
+| --- | --- | --- | --- |
+| `GET /s` | none | static page | No Durable Object call. |
+| `GET /s/<id>` | path `id` | 16-char ID | Validated; not reflected into HTML or text; no Durable Object call. `#key` is never sent. |
+| `POST /api/channels` | body | the constant `{"ttl_seconds":3600}` | Unchanged endpoint and rate limit. No `sealed_meta`. |
+| `GET /api/channels/<id>` | path `id` | 16-char ID | Unchanged read-only status. |
+| `WS /ws/<id>` | path `id` | 16-char ID | Unchanged upgrade. |
+| WS frame `READY` | 29 bytes | type, nonce, GCM tag | Recipient to sender. Proves the key. |
+| WS frame `SECRET` | 29 + padded bytes | type, nonce, ciphertext, tag | Sender to recipient, once, only after a valid `READY`. Size is a multiple of 1024 plus 29, at most 33,821 bytes. |
+| WS frame `ACK` | 29 bytes | type, nonce, GCM tag | Recipient to sender. |
+| WS close | code, reason | `1000`, empty reason | No free text. |
+| Browser headers | `Origin`, `User-Agent`, IP | as any page | `Referrer-Policy: no-referrer`. |
+| `packages/cli` tool result | `secret_link_hint` | one fixed string | Local only. No new wire field in `packages/cli`. |
+| Clipboard (local) | link (sender), secret (recipient) | on click only | Never automatic. |
+
+### Whole-repo surface inventory
+
+| Entry point | Touches the boundary how | Change |
+| --- | --- | --- |
+| Worker `GET /s`, `GET /s/<id>` | serve the two pages and their text variants | **new** |
+| Worker `POST /api/channels`, `GET /api/channels/<id>`, `WS /ws/<id>` | used by the pages as-is | none |
+| Worker `GET /<id>` invite page, doc pages, `llms*.txt`, `sitemap.xml` | docs and navigation | copy and one sitemap entry |
+| `ChannelRoom` `/init`, `/status`, `/ws`, slot accounting, teardown, alarm | carries the frames, enforces one opener | none |
+| CLI `prepareOutbound` (`channel_send`, `initial_message`), `channel_share`, one-shot CLI send, guest `send` | Shield blocks; result gains the fixed hint | hint only |
+| CLI `scanSecrets` | must pass a bare secret link, keep blocking secrets | none (verified) |
+
+## Acceptance Criteria
+
+### Crypto and headers
+
+- **R1:** The sender page mints `K` with `crypto.getRandomValues` (32 bytes, 43 base64url characters) and uses only `crypto.subtle` HKDF-SHA256 and AES-256-GCM as laid out in the protocol above. No external script or bundle dependency.
+- **R2:** The recipient page reads `#key`, strips it from the address bar with `history.replaceState` before any network call, and accepts only a 43-character base64url value that decodes to 32 bytes. Anything else shows the missing-key error and makes no network call.
+- **R3:** `/s` and `/s/<id>` send the headers of invariant 8. `connect-src` lists `'self'` and the exact WebSocket origin of the request host (`wss://<host>`, or `ws://<host>` on plain HTTP). `/s` carries no `noindex`, has a canonical link and a meta description, and is listed in `sitemap.xml`.
+- **R4:** `GET`/`HEAD /s/<id>` never connects and never burns (invariant 4). `/s/<id>` matches only a 16-character ID; any other path under `/s/` is a 404.
+- **R5:** Only **Reveal secret** connects. On success the page shows the secret with **Copy** and **Hide / Show** and the line "Burned — this link can never be opened again". A second visitor sees **Already opened or expired**.
+- **R6:** Every failure in invariant 6 ends in a clear terminal state with nothing revealed.
+
+### Human experience
+
+- **R7:** `/s` and `/s/<id>` use the existing page style (same tokens, card, brand link, footer, light and dark) and read comfortably at `1280x900` and `390x844`.
+- **R8 (sender):** A text area with a live size indicator (UTF-8 bytes of 32 KiB) and a **Hide / Show** mask; **Create live secret link** is disabled while empty or over the limit. After creating: the one-time link with **Copy link**, the status "Waiting for recipient — stays in your browser until opened, zero server storage", and **Cancel / burn**. Final states: "Delivered & burned", "Cancelled", expired, connection lost, and "opened without the key — nothing was sent". Leaving the tab while waiting triggers the browser's `beforeunload` warning.
+- **R9 (recipient):** A gate that explains the link is a one-time live secret that burns on reveal, with a prominent **Reveal secret** button. Clear states for a missing or malformed `#key`, a wrong key, a sender who left or an expired link, and an already opened link.
+- **R10:** Each page stays under 10,240 bytes, and every existing byte budget in `worker.test.ts` holds unchanged.
+- **R11 `[inferred]`:** A secret link lives 60 minutes; the sender page says so. The sender must keep the tab open for that time.
+- **R12 `[inferred]`:** The `SECRET` plaintext is padded to a multiple of 1 KiB, so the relay learns a size bucket and not the length of a password.
+- **R13 `[inferred]`:** Secret links use the 96-bit random channel ID, not the friendly three-word ID (2^29 values), so nobody can find and burn a waiting link by guessing IDs.
+- **R14 `[inferred]`:** The sender learns the outcome from an encrypted `ACK`. If the socket closes after the `SECRET` frame without one, the page says the secret was sent and the link is burned, but delivery was not confirmed.
+
+### Agent bridge
+
+- **R15:** When Shield blocks or holds outbound content for a detected secret (`channel_send`, `channel_open.initial_message`, `channel_share`, guest `send`, one-shot CLI send), the result carries one fixed hint pointing to `https://chnl.dev/s`. Raw secrets are still blocked.
+- **R16:** `GET /s/<id>` and `GET /s` with `Accept: text/plain` or `text/markdown` return constant human-only instructions: show the full link including `#…` to your human, to open in their browser. The HTML pages carry the same instruction in static markup and `<noscript>`, for fetchers that convert HTML without running script.
+- **R17:** A bare `https://chnl.dev/s/<id>#<43-char-key>` passes `scanSecrets` with no finding.
+- **R18:** `skills/chnl/SKILL.md`, `README.md`, `llms.txt`, `llms-full.txt`, `/security`, `/how-it-works`, the home footer, and `docs/architecture.md` describe the feature and its limits: live only, zero server storage, the link is a bearer capability until revealed, and the page origin is trusted.
+
+### Release
+
+- **R19:** Version `1.1.0` in `packages/cli/package.json` (and its five optional dependencies), `packages/cli/src/config.ts`, `packages/p2p-bin/*/package.json`, `server.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.mcp.json`, and `skills/chnl/SKILL.md`. `node scripts/check-plugin-manifests.mjs` passes.
+
+### Verification
+
+- **R20:** Worker tests cover: headers on both pages; a plain, `text/plain`, `text/markdown`, and `HEAD` fetch of `/s/<id>` leaves the channel `waiting` with one peer; a second opener is refused; the sender closing before pickup leaves the channel closed with zero frames forwarded; byte budgets.
+- **R21:** Crypto tests cover a round trip and fail-closed behaviour for a wrong key, each tampered frame region, a wrong channel ID, a wrong frame type, a truncated frame, a bad length field, non-zero padding, and an oversized secret.
+- **R22:** CLI tests cover R15 and R17, including that a real secret is still blocked.
+- **R23:** A headless-browser test against a locally started Worker performs a real two-tab handoff: create, reveal, copy, burn, and a third tab sees **Already opened or expired**. It asserts the sender sent zero frames before the recipient clicked, and that the fragment appears in no request. Desktop and mobile screenshots land in `.flow/evidence/live-secret-exchange/`.
+- **R24:** `pnpm typecheck && pnpm build && pnpm test`, `node scripts/check-plugin-manifests.mjs`, and `cargo test --manifest-path crates/chnl-p2p/Cargo.toml` pass.
+
+## Boundaries
+
+- No change to `ChannelRoom`, the room wire format, the PQ agent protocol, or any MCP tool schema.
+- No stored or asynchronous secrets: if the sender's tab is gone, the link is dead.
+- No files, no multiple recipients, no passphrase on top of the link, no sender-chosen lifetime.
+- No MCP tool that creates or opens a secret link. An agent never handles the secret.
+- No npm publish, no Worker deploy, no merge.
+
+## Decision Context
+
+### Phase 0 verification
+
+| Question | Result | Basis |
+| --- | --- | --- |
+| Can the sender hold the plaintext until the recipient connects, with no `ChannelRoom` change? | Yes. Slot 0 may stay silent; when slot 1 attaches the relay sends slot 0 a one-byte `0x00` notice and forwards every later binary frame directly (`channel-room.ts` `handleWebSocket`, `webSocketMessage`). The CLI opener already works this way (`client.ts` holds `ClientHello` until `0x00`). | read |
+| Does the WebSocket attachment size limit apply? | No. Attachments hold only the slot number here. The eager-send buffer (8 KiB, attachment-backed) is never used because the sender sends nothing first. Cloudflare's docs currently give 16,384 bytes for `serializeAttachment`, not 2,048. | read; web search of developers.cloudflare.com |
+| Is `connect-src 'self'` enough for the WebSocket? | Not portably. CSP3 lets `'self'` match `wss:` on the same host and Chromium and Firefox implement it, but MDN still warns it is not uniform and a WebKit report describes Safari refusing it. The pages list the exact `wss://<host>` next to `'self'`. Not tested in Safari or Firefox here. | web search |
+| Does Shield pass a bare secret link? | Yes. 8,000 randomly generated links in four phrasings produced zero findings; an Anthropic-style key, a credentialed database URL and a high-entropy `API_TOKEN=` assignment were still detected. | measured |
+| Does an idle browser WebSocket survive the wait in production? | Not verified. The CLI opener idles on the same socket with no keepalive for up to its TTL, so the browser has parity. No deploy is allowed in this change, so this was not measured against Cloudflare. | inferred |
+
+### Decisions
+
+- **Proof before ciphertext.** The recipient proves the key with `READY` before the sender releases anything. Without it, anyone with only the channel ID could pull the ciphertext. They can still burn a link (they take the one opener slot); the sender then sees "opened without the key — nothing was sent".
+- **Two derived keys plus typed AAD.** One key per direction rules out reflection regardless of parsing, and the AAD binds protocol version, channel ID and frame type against replay across channels and frame kinds.
+- **Recipient shows the secret after Reveal.** The person just asked to see it; **Hide** is one click away.
+- **Clear on every terminal state.** After a lost connection the sender pastes again. The page does not keep a secret in an unattended tab.
+- **Docs fit the existing budgets.** `/security` has 84 bytes and `/how-it-works` 191 bytes of headroom, `llms.txt` 8 bytes, the home page 29. The detailed explanation lives on `/s` itself; the other pages get short entries, trimmed to fit, with no budget raised.
+- **`playwright-core` as a Worker dev dependency.** The browser test drives a system Chrome or Chromium (preinstalled on GitHub's `ubuntu-latest`), so nothing is downloaded at install. It is required in CI and skipped with a notice on a machine with no Chrome.
+
+### Rejected
+
+- **Storing ciphertext in the Durable Object** (classic burn-after-read): breaks the zero-storage claim.
+- **Buffering the `SECRET` frame at the relay before pickup**: puts ciphertext on Cloudflare before anyone asked for it, and caps the size at the attachment limit.
+- **Forward secrecy through an ephemeral ECDH exchange**: not part of the approved primitive set (HKDF-SHA256 + AES-256-GCM). Consequence, stated in the docs: someone who recorded the encrypted frame in transit and later obtains the link can decrypt it, so a used link stays sensitive. Recommended as a follow-up.
+- **A friendly three-word ID** for secret links: guessable (R13).
+
+## Open Questions
+
+None blocking. The forward-secrecy follow-up above is a recommendation for the operator, listed in the PR.
+
+## Digest
+
+- **`[inferred]`:** 60-minute lifetime (R11); 1 KiB padding (R12); 96-bit IDs only (R13); encrypted `ACK` drives "Delivered" (R14); `READY` key proof before any ciphertext (invariant 2); the hint covers message, file, guest and one-shot sends but not metadata fields (R15).
+- **Thesis:** the secret stays in the sender's tab and crosses the unchanged relay once, encrypted, only after a human click and a key proof.
+- **Criteria at a glance:** crypto and headers R1–R6; human flow R7–R14; agent bridge R15–R18; version R19; tests and live proof R20–R24.
+- **In:** two Worker pages and their text variants, the Shield hint, docs, version bump. **Out:** `ChannelRoom` changes, storage, files, MCP secret tools, publish, deploy, merge.
+- **Open questions:** none blocking; forward secrecy is a follow-up for the operator.
