@@ -6,12 +6,22 @@ Read [PRINCIPLES.md](PRINCIPLES.md) first. Run these from the repository root on
 npm install --prefix /tmp/chnl-video playwright
 export NODE_PATH=/tmp/chnl-video/node_modules
 node video/lib/render.mjs video/episodes/01-locked-in --check-only
+node video/lib/render.mjs video/episodes/01-locked-in \
+  --out ~/Videos/chnl-promo-v1-locked-in-1080p60.mp4 \
+  --stills-dir ~/Videos/chnl-promo-v1-locked-in-stills
 node video/lib/render.mjs video/episodes/02-guest-mode \
   --out ~/Videos/chnl-promo-02-guest-mode-1080p60.mp4 \
   --stills-dir ~/Videos/chnl-promo-02-guest-mode-stills
 ```
 
 The defaults are ~/Videos/chnl-promo-<episode>-1080p60.mp4 and the sibling chnl-promo-<episode>-stills directory. Open scene.html directly to scrub a silent preview. The CLI loads trusted local episode code, seeks Chromium by frame number and renders the score separately.
+
+## Simplicity checklist
+
+1. Tell one 24-second story. Use one headline or message at full contrast, with half the screen open. Remove extra chrome and feature grids.
+2. Wrap the active SVG group with `focus(...)` and use `quiet(...)` for context. Let the shared Watch scene dim history to 0.22 and the feed behind Shield to 0.16.
+3. Include the recommended optional manifest entry `"focusBudget": {"maxWordsPerBeat": 16, "maxFocalElements": 1}`. Both render modes then check every frame. The renderer counts marked groups and whitespace-separated tokens containing letters or digits in their SVG text. It rejects missing focus, over-budget copy and unmarked text above 0.70 effective opacity. Group only one reading target at a time.
+4. Check composition by eye at both sizes. The counters cannot tell whether two unrelated items share a group, whether a graphic steals attention or whether the negative space feels sufficient.
 
 ## QA
 

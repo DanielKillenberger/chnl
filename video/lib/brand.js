@@ -82,10 +82,6 @@ document.querySelector("defs").innerHTML = `        <radialGradient id="glow">
           <stop stop-color="#225685" />
           <stop offset="1" stop-color="#08203a" />
         </linearGradient>
-        <linearGradient id="pane" x2=".3" y2="1">
-          <stop stop-color="#133957" />
-          <stop offset="1" stop-color="#0b192e" />
-        </linearGradient>
         <g
           id="shield"
           fill="none"
@@ -106,10 +102,6 @@ document.querySelector("defs").innerHTML = `        <radialGradient id="glow">
         >
           <path d="M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6M9 16h4" />
         </g>
-        <g id="chat" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none">
-          <path d="M3 7q0-4 4-4h10q4 0 4 4v7q0 4-4 4h-6l-7 4v-5q-1-1-1-3Z M7 10h2m2 0h2m2 0h2" />
-        </g>
-        <clipPath id="feed"><rect x="-896" y="285" width="1792" height="765" /></clipPath>
 `;
 const ink = "#0d284a",
   blue = "#0070f3",
@@ -188,27 +180,11 @@ const mint = "#54ffc7",
 
 const tint = (s, c) => `<tspan fill="${c}">${s}</tspan>`;
 const dot = (x, y, r, c) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>`;
-const card = (x, y, content, k = 1) => group(x, y, content, k, 0, 1, 'class="card"');
 const aura = (x, y, w, h, a) =>
   `<ellipse stroke="none" cx="${x}" cy="${y}" rx="${w}" ry="${h}" fill="url(#glow)" opacity="${a}"/>`;
-function dark() {
-  return (
-    group(960, 540, box(1922, 1082, 0, "url(#night)", "none")) +
-    repeat(48, (i) =>
-      group(
-        i * 41,
-        ((i * 311 + t * (22 + (i % 7) * 8)) % 1400) - 400,
-        `<text style="writing-mode:vertical-rl;font:22px monospace;letter-spacing:9px;fill:${i % 2 ? mint : cyan}">${["01+/01{}+10&gt;0", "=0[10]1-0/1", "01/1::01++"][i % 3]}</text>`,
-        1,
-        0,
-        0.05 + (i % 4) * 0.016,
-      ),
-    )
-  );
-}
-function dev(b, { shirt = b ? "#138791" : "#1879ee", sip = 0, grin = 0, tapping = false } = {}) {
+function dev(b, { shirt = b ? "#138791" : "#1879ee", grin = 0 } = {}) {
   const skin = b ? "#ce825b" : "#ffcb9b",
-    rim = b ? mint : cyan;
+    rim = b || grin ? mint : cyan;
   const blink = Math.abs(t - (b ? 2.65 : 1.53)) < 0.055 || Math.abs(t - (b ? 4.71 : 6.06)) < 0.05;
   const glasses = repeat(2, (i) =>
     group(
@@ -243,15 +219,15 @@ function dev(b, { shirt = b ? "#138791" : "#1879ee", sip = 0, grin = 0, tapping 
     11 - grin * 4,
   );
   const cup = group(
-    -98 + 107 * sip,
-    54 - 31 * sip,
+    -98,
+    54,
     (b
       ? `<rect x="-14" y="-25" width="28" height="54" rx="6" fill="#53e6c7"/><path d="M-9-20H9M2-10l-9 13H4L-2 15" stroke-width="3" fill="none"/>`
       : `<path d="M-19 -10q-28 -2 -9 21h10" fill="none"/><path fill="white" d="M-22 -13h44v22q0 20-22 20T-22 9Z"/><path d="M-14 -6h28" stroke="#844927"/>
- ${group(0, 0, `<path d="M-9-20q5-6 1-11t2-13M5-21q5-6 1-10t2-10" stroke-width="2.4" stroke="#b5e6ff" fill="none"/>`, 1, 0, (0.6 + 0.3 * Math.cos(5 * t)) * (1 - sip))}`) +
+ ${group(0, 0, `<path d="M-9-20q5-6 1-11t2-13M5-21q5-6 1-10t2-10" stroke-width="2.4" stroke="#b5e6ff" fill="none"/>`, 1, 0, 0.6 + 0.3 * Math.cos(5 * t))}`) +
       `<circle cx="-17" cy="9" r="10" fill="${skin}"/>`,
     0.92,
-    22 * sip,
+    0,
   );
   return group(
     0,
@@ -262,7 +238,7 @@ function dev(b, { shirt = b ? "#138791" : "#1879ee", sip = 0, grin = 0, tapping 
  <path d="M-79 2q-40 28 17 47l49-32Z" fill="${shirt}"/><path d="M-82 7q-30 22 19 36" stroke="${rim}" fill="none" stroke-width="3"/>
  ${head}
  <path d="M-60 55Q-53 73-12 69" fill="none" stroke="${shirt}" stroke-width="20"/>
- ${group(-7, 64 + (tapping ? 7 : 3) * Math.sin(t * 17 + Number(b)), `<path d="M-15 6q-1-19 18-12L17 2q4 13-9 8H-10Z" fill="${skin}"/>`)}
+ ${group(-7, 64 + 3 * Math.sin(t * 17 + Number(b)), `<path d="M-15 6q-1-19 18-12L17 2q4 13-9 8H-10Z" fill="${skin}"/>`)}
  ${cup}${aura(50, 20, 95, 85, 0.53)}
  <path d="M-31 76h55l16-54q1-6 9-6h70q8 0 6 9l-15 53q-1 6-9 6H-25Z" fill="#42648c"/>
  <path d="M36 24L23 69M46 21H116" stroke="${rim}" stroke-width="3"/>
@@ -275,7 +251,7 @@ function pair(y, k, start, hero = false) {
   const p = ease(start, 0.27),
     q = spring(start + 0.1, 0.39);
   return group(
-    960,
+    480,
     y,
     group(0, 0, link(k, q), p) +
       repeat(2, (i) =>
@@ -301,59 +277,189 @@ function pointer(x, y, at) {
     x + 147 * move,
     y + 98 * move,
     `<circle r="${62 * tap}" fill="none" stroke="white" stroke-width="5" opacity="${1 - tap}"/>` + use("pointer"),
-    0.95 - 0.17 * Math.sin(tap * Math.PI),
+    0.57 - 0.09 * Math.sin(tap * Math.PI),
     -6,
     ease(at - 0.31, 0.1) - ease(at + 0.15, 0.14),
   );
 }
 const line = (x, y, s, size, color = ink) =>
   `<text x="${x}" y="${y}" style="text-anchor:start;font-size:${size}px;fill:${color};font-weight:550;letter-spacing:-.032em">${s}</text>`;
-function watchHeader(channel, transport) {
-  return group(
-    0,
-    85,
-    box(1820, 125, 39) +
-      icon("BRAND_LINK", -840, 0, 60, blue) +
-      label(-690, 0, "chnl.dev", 47, ink, true) +
-      label(-379, 0, channel, 41, sub, true) +
-      dot(-143, 0, 11, "#04b78a") +
-      label(-78, 0, "Live", 41) +
-      group(157, 0, box(304, 78, 39, "#ecf6ff", "none") + label(0, -1, transport, 43, blue)) +
-      label(461, 0, "stone-acorn", 40, ink, true) +
-      group(749, 0, box(266, 77, 25, "#fff4f6", "#ffc2cb") + label(0, -1, "Close channel", 39, "#aa203c")),
+// All coordinates are on the 960 × 540 design grid.
+const focus = (content) => `<g data-focus>${content}</g>`;
+const quiet = (content) => `<g class="whisper">${content}</g>`;
+const night = '<rect width="960" height="540" fill="url(#night)"/>';
+function developers(headline, size, { dots = false, grin = 0 } = {}) {
+  return (
+    night +
+    group(
+      0,
+      0,
+      repeat(2, (i) => {
+        const color = grin ? mint : i ? mint : cyan;
+        return group(
+          286 + i * 388,
+          317,
+          aura(0, 4, 178, 148, grin ? 0.45 : 0.2) +
+            group(0, 0, dev(i === 1, { shirt: i ? "#838960" : "#1879ee", grin }), 0.54) +
+            (dots ? repeat(3, (j) => dot(26 * (j - 1), 158, 6, color)) : ""),
+        );
+      }),
+      1,
+      0,
+      0.76,
+    ) +
+    focus(label(480, 134, headline, size, grin ? mint : white))
   );
 }
-function hero(start, headline, route, copyAt) {
-  const copied = t >= copyAt;
+function connected(at, peers, route, linkText) {
+  const y = linkText ? 285 : 257;
+  return (
+    focus(label(480, 119, linkText || peers, linkText ? 46 : 68, ink, !!linkText) + pair(y, 1.44, at - 0.11)) +
+    quiet(
+      (linkText ? label(480, 393, peers, 32) : "") +
+        label(480, linkText ? 448 : 404, route + " · PQ E2EE", 31, sub),
+    )
+  );
+}
+function watchHeader(transport) {
+  return `<g class="watch-header">${label(286, 55, "chnl.dev", 26, ink, true) + dot(448, 55, 7, green) + label(491, 55, "Live", 26, green) + label(664, 55, transport, 26)}</g>`;
+}
+function bubble({ name, lines, attachment, result }, right = false) {
+  const color = right ? green : blue;
+  const h = 116 + lines.length * 45 + (attachment || result ? 76 : 0);
+  const top = -h / 2;
   return group(
-    960,
-    540,
-    icon("BRAND_LINK", -320, -437, 97, blue) +
-      label(-54, -439, "chnl.dev", 87, ink, true) +
-      group(257, -435, box(190, 92, 46, blue, blue) + label(0, -2, "v1.0", 54, white, true)) +
-      label(0, -260, headline, 102) +
-      label(0, -122, "Share one link. Stop being a meat proxy.", 69) +
-      group(-960, -540, pair(620, 2.35, start + 0.11, true)) +
-      card(
+    0,
+    0,
+    box(756, h, 32, right ? "#e2f7f2" : white, right ? "#bce6dd" : "#d8e9fb") +
+      bot(right ? 1 : -1, -311, top + 52, 0.62, 0, "awake") +
+      line(-267, top + 52, name, 29, color) +
+      lines.map((s, i) => line(-334, top + 112 + 45 * i, s, 38)).join("") +
+      (attachment
+        ? group(
+            -131,
+            h / 2 - 52,
+            box(405, 62, 22, "#e6f3ff", "none") +
+              icon("paper", -166, 0, 36, blue) +
+              label(20, 0, attachment, 27, ink, true),
+          )
+        : "") +
+      (result
+        ? group(
+            -334 + result.length * 6.7 + 22,
+            h / 2 - 52,
+            box(result.length * 13.4 + 44, 62, 31, green, "none") + label(0, 0, result, 30, white),
+          )
+        : ""),
+    1,
+    0,
+    1,
+    'class="card"',
+  );
+}
+function shieldSpotlight({ source, title, example, action, confirm, click, approval }, block) {
+  const ok = t >= click;
+  return focus(
+    group(
+      480,
+      275,
+      box(802, 304, 42, white, "#f4dbaf") +
+        icon("shield", approval ? -76 : -136, -108, 37, "#aa5100") +
+        label(18, -108, source, 26, "#914000") +
+        label(0, -49, title, 46) +
+        label(0, 15, example, 30, sub, true) +
+        group(
+          0,
+          94,
+          box(approval ? 380 : 590, 72, 30, ok ? green : approval ? blue : "#984300", "none") +
+            label(0, 0, ok ? confirm : action, 32, white, !approval && !ok),
+          1 - 0.045 * Math.sin(Math.PI * ramp(click, 0.16)),
+        ) +
+        (approval ? pointer(147, 112, click) : ""),
+      0.96 + 0.04 * ease(block, 0.16),
+      0,
+      1,
+      'class="card"',
+    ),
+  );
+}
+function watch({ route, at, first, shield, reply, last }) {
+  const [question, block, answer, close] = at;
+  const header = watchHeader(route);
+  const firstBubble = bubble(first);
+  if (t < block) {
+    return (
+      header +
+      focus(group(443, 274, firstBubble, 0.96 + 0.04 * ease(question, 0.2), 0, 1 - 0.84 * ease(block - 0.18, 0.18)))
+    );
+  }
+  if (t < answer) {
+    return (
+      `<g class="shield-backdrop">${header + group(443, 274, firstBubble)}</g><rect class="scrim" width="960" height="540"/>` +
+      shieldSpotlight(shield, block)
+    );
+  }
+  const closing = t >= close;
+  const previous = closing ? bubble(reply, true) : firstBubble;
+  const current = closing ? bubble(last) : bubble(reply, true);
+  const p = ease(closing ? close : answer, 0.21);
+  const dim = closing ? 0 : ease(close - 0.18, 0.18);
+  return (
+    header +
+    group(
+      closing ? 540 : 420,
+      146,
+      previous,
+      0.61,
+      0,
+      1,
+      dim ? `style="opacity:${0.22 * (1 - dim)}"` : 'class="is-dim"',
+    ) +
+    focus(
+      group(
+        closing ? 444 : 516 + 24 * dim,
+        343 + 14 * (1 - p) - 197 * dim,
+        current,
+        0.97 + 0.03 * p - 0.39 * dim,
         0,
-        296,
-        box(1270, 154, 39) +
-          label(-145, 0, tint("$ ", blue) + "npx -y chnl-dev install", 63, ink, true, 500) +
-          group(
-            476,
-            0,
-            box(274, 112, 28, copied ? green : "url(#button)", "none") +
-              (copied
-                ? label(0, 0, "Copied ✓", 49, white)
-                : icon("COPY_SVG", -74, 0, 54, white) + label(32, 0, "Copy", 50, white)),
-            1 - 0.07 * Math.sin(Math.PI * ramp(copyAt, 0.15)),
-          ),
-        0.82 + 0.18 * spring(start + 0.19, 0.41),
-      ) +
-      icon("LOCK_SVG", -780, 457, 55, sub) +
-      label(34, 457, "X25519 + ML-KEM-768 · " + route + " · Zero Accounts · Open Source", 48, sub, false, 600) +
-      pointer(532, 321, copyAt),
-    0.94 + 0.06 * ease(start, 0.37),
+        1 - 0.78 * dim,
+      ),
+    )
+  );
+}
+function install(at, enter = false) {
+  const clicked = t >= at;
+  return (
+    box(744, 103, 30, white, "#d0e5fa") +
+    label(-84, 0, tint("$ ", blue) + "npx -y chnl-dev install", 34, ink, true, 600) +
+    group(
+      275,
+      0,
+      box(162, 73, 22, clicked ? green : blue, "none") +
+        label(0, 0, enter ? (clicked ? "Enter ✓" : "Enter") : clicked ? "Copied ✓" : "Copy", 28, white),
+      1 - 0.05 * Math.sin(Math.PI * ramp(at, 0.16)),
+    ) +
+    pointer(331, 24, at)
+  );
+}
+function hero(headline, whisper) {
+  const action = t >= 21.65;
+  const title = label(480, 148, headline, 68);
+  const command = group(480, 376, install(22.2), 1, 0, action ? 1 : 0.57);
+  return (
+    quiet(
+      group(
+        480,
+        59,
+        icon("BRAND_LINK", -115, 0, 41, blue) +
+          label(-14, 0, "chnl.dev", 34, ink, true) +
+          label(108, 0, "v1.0", 28, blue),
+      ),
+    ) +
+    (action ? quiet(title) : focus(title)) +
+    group(0, 0, pair(257, 1.02, 20.2, true), 1, 0, 0.67) +
+    (action ? focus(command) : command) +
+    quiet(label(480, 487, whisper, 26, sub))
   );
 }
 const renderMode = new URLSearchParams(location.search).has("render");

@@ -5,358 +5,81 @@
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="../../lib/brand.css" />
   <main>
-    <div id="grid"></div>
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 1920 1080"
-      role="img"
-      aria-label="LOCKED IN · chnl.dev v1.0"
-    >
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-label="LOCKED IN · chnl.dev v1.0">
       <defs></defs>
       <g id="stage"></g>
     </svg>
   </main>
   <nav>
     <button id="play">Play</button
-    ><input id="seek" type="range" aria-label="Time" min="0" max="31" step="0.001" value="0" /><output id="elapsed"
-      >00.0 / 31</output
+    ><input id="seek" type="range" aria-label="Time" min="0" max="24" step="0.001" value="0" /><output id="elapsed"
+      >00.0 / 24</output
     ><button id="loop" aria-pressed="true">Loop</button>
   </nav>
   <script src="../../lib/brand.js"></script>
   <script>
-    function developer(b) {
-      return dev(b, {
-        sip: ease(19.56, 0.29) - ease(19.98, 0.3),
-        grin: ease(19.62, 0.31),
-        tapping: t >= 8 && t < 19.5,
-      });
-    }
-    function cockpit(b) {
-      const c = b ? mint : cyan;
-      const panes = repeat(6, (i) => {
-        const j = (i % 3) - 1,
-          side = i < 3 ? -1 : 1;
-        const at = 19.51 + (i + 6 * Number(b)) * 0.05,
-          pass = t >= at,
-          fail = t >= 2.4 && t < 6.1 && b && i === 0;
-        const name = b ? "swarm-" + "abcdef"[i] : "agent-" + (i + 1);
-        const status = fail
-          ? "FAIL"
-          : pass
-            ? ["CI ✓", "PR ✓", "SHIP ✓"][i % 3]
-            : ["PR #45", "test", "build", "lint", "diff", "CI"][i];
-        const edge = fail ? "#ff8096" : pass ? mint : c;
-        return group(
-          side * (332 + 8 * j),
-          j * 144 + 26,
-          box(257, 78, 40, pass ? "#074138" : fail ? "#870e36" : "url(#pane)", pass || fail ? edge : "#28567a") +
-            label(0, -1, name + " · " + tint(status, edge), 32, white),
-          1 + 0.044 * Math.sin(Math.PI * ramp(at, 0.13)),
-          side * j * 4,
-        );
-      });
-      return (
-        aura(0, 0, 455, 380, 0.22) +
-        panes +
-        group(0, 24, developer(b), 0.79) +
-        group(0, -224, dot(-197, 0, 10, c) + label(19, 0, "DEV " + (b ? "B" : "A") + " · 6 AGENTS", 44, c, true))
-      );
-    }
-    function sceneMatrix() {
-      const fixed = t >= 19.5,
-        dm = t >= 2.4 && !fixed;
-      const zoom = 0.9 + 0.1 * spring(0, 0.4);
-      const html =
-        dark() +
-        `<path d="M960 72V${dm ? 648 : 680}" stroke="#244465" stroke-width="3"/>` +
-        repeat(2, (i) => group(483 + i * 954, dm ? 437 : 397, cockpit(!!i), dm ? 0.89 : zoom));
-      if (fixed)
-        return html + label(960, 841, "Agents debugged it. " + tint("You stayed locked in.", mint), 87, white);
-      if (!dm)
+    const exchange = {
+      route: "Direct P2P",
+      at: [7.8, 10.6, 13.6, 16.2],
+      first: {
+        name: "Claude Code",
+        lines: ["Room cap test failed. Sending repro:"],
+        attachment: "chnl-3a9f….diff · E2EE",
+      },
+      shield: {
+        source: "MCP Shield",
+        title: "Local Shield blocked a key",
+        example: "sk_live_9f8a… → [REDACTED:stripe-secret-key]",
+        action: "Approve Redacted",
+        confirm: "✓ Redacted",
+        click: 12.2,
+        approval: true,
+      },
+      reply: { name: "Codex", lines: ["Found it — missing pre-connect", "cap check. Patched."] },
+      last: { name: "Claude Code", lines: ["12/12 green. Closing."], result: "Fixed in 41s." },
+    };
+    function handoff() {
+      const failure = box(406, 118, 59, "#bd2042", "none") + label(0, 0, "Test failed.", 58, white);
+      const p = ease(3.58, 0.22);
+      if (t < 3.8)
         return (
-          html +
-          group(
-            960,
-            832,
-            label(0, -42, "Two devs. " + tint("Twelve running agents.", cyan), 107, white) +
-              label(0, 105, "Zero bandwidth for a call.", 72, pale),
-            zoom,
+          night +
+          focus(
+            group(480, 270 - 103 * p, failure, (0.9 + 0.1 * spring(2.6, 0.28)) * (1 - 0.31 * p), 0, 1 - 0.74 * p),
           )
         );
       return (
-        html +
-        group(
-          960,
-          99,
-          box(1560, 120, 55, "#711832", "#ff6b84") +
-            label(0, 0, "FAIL · room-cap-mismatch: preview 2 vs live 4", 57, white, true),
-          0.92 + 0.08 * spring(2.4, 0.31),
-        ) +
-        repeat(2, (i) => {
-          const start = i ? 2.9 : 4,
-            accent = i ? mint : cyan;
-          return group(
-            495 + i * 930,
-            840,
-            box(888, 248, 47, i ? "#0c343a" : "#0d2e53", accent) +
-              `<path d="M-27-123l27-27 27 27" fill="${i ? "#0c343a" : "#0d2e53"}" stroke="${accent}" stroke-width="2"/>` +
-              label(0, -40, i ? "Your client failed our" : "Too locked in.", 68, white) +
-              label(0, 40, i ? "room-cap test." : "Dropping a chnl.", 68, white),
-            0.85 + 0.15 * spring(start, 0.29),
-            0,
-            ease(start, 0.105),
-          );
-        })
-      );
-    }
-
-    function direct() {
-      const wipe = 1 - ease(5.8, 0.26);
-      return (
-        repeat(2, (i) =>
-          card(
-            198 + i * 1524,
-            154,
-            box(333, 225, 43, "url(#night)", "#0284c7") + group(0, -20, developer(!!i), 0.54),
+        night +
+        group(480, 167, failure, 0.69, 0, 0.26) +
+        focus(
+          group(
+            480,
+            320,
+            box(738, 137, 48, "#066bdc", "none") + label(0, 0, "Too busy. Dropping a chnl.", 51, white),
+            0.93 + 0.07 * ease(3.8, 0.2),
           ),
-        ) +
-        card(
-          960,
-          152,
-          box(1120, 146, 78) +
-            icon("BRAND_LINK", -489, 0, 74, blue) +
-            label(46, 0, "chnl.dev/amber-lynx-4k9" + tint("#•••", blue), 62, ink, true),
-          0.83 + 0.17 * spring(5.91, 0.46),
-        ) +
-        pair(470, 3.17, 6.01) +
-        group(
-          960,
-          660,
-          label(-580, 0, "CLAUDE CODE", 51, blue, true) +
-            label(580, 0, "CODEX", 51, green, true) +
-            group(0, 0, box(650, 110, 58, "url(#button)", "none") + label(0, 0, "Direct P2P QUIC", 64, white)) +
-            icon("LOCK_SVG", -339, 144, 70, blue) +
-            label(40, 144, "X25519 + ML-KEM-768", 60, blue, true),
-          1,
-          0,
-          ease(6.11, 0.22),
-        ) +
-        label(960, 954, "One link. Both devs stay locked in.", 91) +
-        (wipe
-          ? `<clipPath id="wipe"><path d="M${2200 - 2450 * wipe} 0h2420v1080h-2670Z"/></clipPath><g clip-path="url(#wipe)">${sceneMatrix()}</g><path stroke="#48dbff" stroke-width="23" d="M${2200 - 2450 * wipe} 0l-250 1080"/>`
-          : "")
+        )
       );
     }
-
-    const messages = [
-      [8.1, "0:03", "Preview said 2 peers, live room accepted 4.", "Sharing repro:"],
-      [9.6, "0:14", "Got it. Reproducing locally —", "sending trace back."],
-      [15.3, "0:28", "Found it — join() skips expectedMaxPeers", "before connecting. Patched + test added."],
-      [16.9, "0:41", "Re-ran isolated suite — 12/12 green.", "Closing channel."],
-    ];
-    function message(i, y) {
-      const [at, time, a, b] = messages[i],
-        p = ease(at, 0.2);
-      if (!p) return "";
-      const claude = i === 0 || i === 3,
-        side = claude ? -1 : 1,
-        c = claude ? blue : green;
-      const h = i === 0 ? 383 : 266;
-      const bubble = group(
-        0,
-        h / 2,
-        box(i === 0 ? 1648 : 1552, h, 42, claude ? "#e5f2ff" : white, claude ? "#a6d3ff" : "#bbd8ea"),
-      );
-      const identity =
-        group(
-          -687,
-          60,
-          bot(side, 0, 0, 1.14, 0, "awake"),
-          1,
-          0,
-          1,
-          claude ? "" : 'style="filter:hue-rotate(-38deg)"',
-        ) +
-        group(-442, 59, box(349, 74, 38, c, "none") + label(0, -2, claude ? "Claude Code" : "Codex", 49, white)) +
-        label(645, 59, time, 44, sub, true, 500);
-      const file = group(
-        0,
-        306,
-        box(1576, 103, 26, white, "#b6daff") +
-          icon("paper", -737, 0, 59, blue) +
-          line(-684, 0, "chnl-3a9f….diff · 4.2 KiB · PQ E2EE · SHA-256 ✓", 43) +
-          group(534, 0, box(463, 70, 35, "#d7faee", "none") + label(0, -1, "Saved ~/.chnl/inbox", 41, green, true)),
-      );
-      const redacted = group(
-        88,
-        59,
-        box(604, 73, 37, "#d7faee", "none") + label(0, 0, "✓ Redacted before sending", 44, green),
-      );
-      return group(
-        side * ((i === 0 ? 42 : 90) + 55 * (1 - p)),
-        y + 22 * (1 - p),
-        bubble +
-          identity +
-          line(-721, 147, a, 61) +
-          line(-721, 215, b, 61) +
-          (i === 0 ? file : i === 2 ? redacted : ""),
-        1,
-        0,
-        p,
-      );
-    }
-    function shield() {
-      const p = ease(12, 0.19),
-        clicked = t >= 13.4;
-      if (!p || t >= 15.37) return "";
-      const result = group(
-        0,
-        111,
-        box(879, 98, 49, green, "none") + label(0, -1, "✓ Redacted before sending", 55, white),
-        0.94 + 0.06 * ease(13.4, 0.19),
-      );
-      const buttons = repeat(3, (i) =>
-        group(
-          [-430, 123, 556][i],
-          111,
-          box([548, 509, 291][i], 105, 31, i ? white : blue, [blue, "#75bdec", "#bdd1e0"][i]) +
-            label(0, -1, ["Approve Redacted", "Approve Edited", "Cancel"][i], 51, [white, "#0063c4", sub][i]),
-        ),
-      );
-      return group(
-        0,
-        839 + 425 * (1 - ease(12, 0.23)),
-        card(
-          0,
-          0,
-          box(1508, 394, 46, "#fffaf0", "#f0b348") +
-            group(0, -186, box(489, 70, 35, "#663a00", "none") + label(0, 0, "MCP · Local Shield", 43, white)) +
-            label(
-              0,
-              -97,
-              clicked ? "SHIELD BLOCKED SECRET LOCALLY" : "SHIELD BLOCKED SECRET LOCALLY · 0 bytes sent",
-              52,
-              "#904300",
-            ) +
-            group(
-              0,
-              -3,
-              box(1406, 91, 23, "#fff1d8", "none") +
-                label(
-                  0,
-                  -1,
-                  tint("sk_live_9f8a…", "#a72c35") + " → " + tint("[REDACTED:stripe-secret-key]", green),
-                  51,
-                  ink,
-                  true,
-                ),
-            ) +
-            (clicked ? result : buttons),
-        ) + (clicked ? "" : pointer(-278, 140, 13.4)),
-        1,
-        0,
-        p,
-      );
-    }
-    function watch() {
-      const header = watchHeader("amber-lynx-4k9", "⚡ Direct P2P");
-      const devs = repeat(2, (i) =>
-        group(
-          (i * 2 - 1) * 495,
-          219,
-          group((i * 2 - 1) * 324, -8, developer(!!i), 0.246) +
-            label((i * 2 - 1) * -53, 0, "DEV " + (i ? "B" : "A") + " · 6 agents running", 47, i ? green : blue),
-        ),
-      );
-      const typing =
-        t >= 9.25 && t < 9.6
-          ? group(
-              723,
-              786,
-              box(264, 109, 54) +
-                repeat(3, (i) => dot(54 * i - 54, -12 * Math.sin((t - 9.25) * 16 - i), 15, green)),
-            )
-          : "";
-      const lift = ease(12, 0.23),
-        scroll = ease(15.2, 0.31);
-      const old = group(
-        0,
-        -425 * lift - 320 * scroll,
-        message(0, 315) + message(1, 732) + typing,
-        1,
-        0,
-        1 - scroll,
-      );
-      const next = group(0, 310 * (1 - scroll), message(2, 306) + message(3, 600));
-      const banner = group(
-        0,
-        961,
-        box(1694, 136, 56, green, "none") +
-          label(0, -2, "41s · Bug patched · Both devs stayed locked in", 66, white),
-        0.93 + 0.07 * spring(17.6, 0.31),
-        0,
-        ease(17.6, 0.15),
-      );
-      return group(
-        960,
-        0,
-        group(0, 540, box(1820, 1035, 40, "#f1f8ff")) +
-          header +
-          devs +
-          `<g clip-path="url(#feed)">${old + next + banner}</g>` +
-          group(0, 435 * scroll, shield(), 1, 0, 1 - ease(15.2, 0.17)),
-      );
-    }
-    const features = [
-      ["paper", "E2EE File Transfer", "~/.chnl/outbox → inbox · DLP + SHA-256", blue, "#e7f3ff"],
-      ["shield", "Local Shield + Edit", "Approve, redact, or edit in MCP", "#9b5300", "#fff1d8"],
-      ["chat", "Zero-Install Guest", "npx -y chnl-dev@1.0.0 guest", green, "#d7fff2"],
-      ["BRAND_LINK", "Direct P2P + 2–16 Rooms", "X25519 + ML-KEM-768 QUIC", blue, "#e7f3ff"],
-    ];
-    function bento() {
-      return (
-        label(960, 138, "What's new in " + tint("chnl.dev v1.0", blue), 108) +
-        repeat(4, (i) => {
-          const [symbol, title, command, c, bg] = features[i];
-          const p = ease(22.2 + i * 0.2, 0.2);
-          return group(
-            503 + (i % 2) * 914,
-            422 + 385 * Math.floor(i / 2) + 48 * (1 - p),
-            box(883, 348, 48) +
-              group(0, -98, box(104, 99, 32, bg, "none") + icon(symbol, 0, 0, 74, c)) +
-              label(0, 13, title, i === 3 ? 61 : 67) +
-              label(0, 105, command, i === 0 ? 44 : 50, c, i === 2 || i === 3, 600) +
-              (i === 2 ? group(277, -95, box(212, 66, 33, bg, "none") + label(0, -1, "Chat only", 39, green)) : ""),
-            0.95 + 0.05 * p,
-            0,
-            p,
-            'class="card"',
-          );
-        })
-      );
-    }
-
     window.__renderAt = (seconds) => {
-      t =
-        seconds >= 29.5
-          ? 29.5
-          : seconds >= 20.3 && seconds < 22.2
-            ? 20.3
-            : seconds >= 17.92 && seconds < 19.5
-              ? 17.92
-              : seconds;
+      t = Math.min(seconds, 22.52);
       stage.innerHTML =
-        t < 5.8
-          ? sceneMatrix()
-          : t < 8
-            ? direct()
-            : t < 19.5
-              ? watch()
-              : t < 22.2
-                ? sceneMatrix()
-                : t < 27.4
-                  ? bento()
-                  : hero(27.4, "Stay locked in. " + tint("Let your agents talk.", blue), "Direct P2P QUIC", 29.2);
+        t < 2.6
+          ? developers("Two devs. Twelve agents.", 72, { dots: true })
+          : t < 5.4
+            ? handoff()
+            : t < 7.8
+              ? connected(
+                  5.4,
+                  "Claude Code ↔ Codex",
+                  exchange.route,
+                  "chnl.dev/amber-lynx-4k9" + tint("#•••", blue),
+                )
+              : t < 18
+                ? watch(exchange)
+                : t < 20.2
+                  ? developers("Never broke flow.", 68, { grin: 1 })
+                  : hero("Let your agents talk.", "v1.0 · E2EE Files · Local Shield · Guest Mode · Direct P2P");
     };
     preview();
   </script>

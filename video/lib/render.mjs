@@ -22,7 +22,12 @@ assert.equal(
 );
 const episode = resolve(positionals[0]);
 const url = (name) => pathToFileURL(join(episode, name));
-const { duration, stills } = JSON.parse(readFileSync(url("manifest.json")));
+const { duration, stills, focusBudget } = JSON.parse(readFileSync(url("manifest.json")));
+if (focusBudget !== undefined) {
+  for (const key of ["maxWordsPerBeat", "maxFocalElements"]) {
+    assert(Number.isInteger(focusBudget?.[key]) && focusBudget[key] > 0, "Invalid focusBudget." + key);
+  }
+}
 const frames = duration * 60;
 assert(Number.isInteger(frames) && frames > 0);
 assert(Array.isArray(stills) && stills.length === 16);
@@ -37,6 +42,28 @@ function ffmpeg(args, input) {
   if (result.status !== 0) throw result.error ?? Error(result.stderr.toString());
   return { stdout: result.stdout, stderr: result.stderr.toString() };
 }
+// Runs in Chromium. Measure displayed SVG text, not a duplicate script in the manifest.
+function draw({ n, budget }) {
+  window.__renderAt(n / 60);
+  const stage = document.querySelector("#stage");
+  if (!stage?.querySelector("text")) throw Error("Empty frame " + n);
+  if (!budget) return;
+  const active = stage.querySelectorAll("[data-focus]");
+  if (!active.length || active.length > budget.maxFocalElements)
+    throw Error("Frame " + n + ": " + active.length + " focal elements");
+  let words = 0;
+  for (const node of stage.querySelectorAll("text")) {
+    if (node.closest("[data-focus]")) {
+      words += node.textContent.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+      continue;
+    }
+    let opacity = 1;
+    for (let el = node; el !== stage; el = el.parentElement) opacity *= Number(getComputedStyle(el).opacity);
+    if (opacity > 0.7) throw Error("Frame " + n + ": competing copy " + node.textContent);
+  }
+  if (!words || words > budget.maxWordsPerBeat) throw Error("Frame " + n + ": " + words + " active words");
+  return words;
+}
 async function capture(wav, mp4) {
   const browser = await chromium.launch({ executablePath: "/usr/bin/chromium" });
   try {
@@ -50,18 +77,21 @@ async function capture(wav, mp4) {
     await page.goto(url("scene.html").href + "?render=1");
     await page.evaluate(() => document.fonts.ready);
     const cdp = await page.context().newCDPSession(page);
+    let maxWords = 0;
     async function* screenshots() {
       for (let i = 0; i < frames; i++) {
-        if (values["check-only"] && !selected.includes(i)) continue;
-        await page.evaluate((n) => {
-          window.__renderAt(n / 60);
-          if (!document.querySelector("#stage text")) throw Error("Empty frame " + n);
-        }, i);
+        const skip = values["check-only"] && !selected.includes(i);
+        if (skip && !focusBudget) continue;
+        const words = await page.evaluate(draw, { n: i, budget: focusBudget });
+        if (focusBudget) maxWords = Math.max(maxWords, words);
+        if (skip) continue;
         const { data } = await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true });
         assert.deepEqual(errors, []);
         if (i % 120 === 0) console.log("Frame", i, "/", frames);
         yield Buffer.from(data, "base64");
       }
+      assert.deepEqual(errors, []);
+      if (focusBudget) console.log("Focus checked", frames, "frames, maximum active words", maxWords);
     }
     if (values["check-only"]) {
       for await (const png of screenshots()) assert(png.length > 0);

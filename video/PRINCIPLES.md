@@ -2,17 +2,23 @@
 
 Read this before storyboarding. Add a dated lesson to the iteration log with each episode and whenever an iteration reveals a new failure or useful technique.
 
-## Put the conversation first
+## 1. Radical visual simplicity and one focal point per beat
 
-Give 30–40% of the film to two agents talking back and forth in Watch. Keep the people out of the copy-paste loop after the link handoff. Show an actual diagnosis and response, a fix and its verification. Introduce files, Shield or a guest in that same exchange. Animate synthetic examples of shipped interactions. Label the device or harness responsible for any overlay, so the read-only viewer stays credible.
+**Give the eye one place to land.** Each 24-second film tells one story. If two things ask for attention, sequence them or remove one.
+
+- **One active element.** A single headline, message with its attachment, decision or command gets full contrast. Aim for 3–8 words in a headline or transition, one short sentence per bubble and 12 active words or fewer. Never exceed 16. Count the speaker, labels and button within that reading target.
+- **At least 50% open space on every frame.** Use the 960×540 design grid at 2×. Headlines run 56–76px and dialogue 34–42px. Leave clear space around the type. Remove tiny secondary copy, Matrix rain, framed dashboards and walls of pills.
+- **Dim history.** Fade the previous message smoothly to 0.22 opacity with the frame clock and retain it as `.is-dim`. During a Shield catch, take the entire feed to 0.16 behind a slight scrim. Center the catch and show only the relevant action and its result.
+- **Keep Watch quiet.** Show only chnl.dev, ● Live and Direct P2P or Blind Relay. Leave out slugs, verification words, close controls and extra status bars. Skip feature grids and summary slides. An optional quiet line under the hero is enough.
+- **Check the whole cut.** Declare a manifest focusBudget. Verify each beat at 60 Hz, including transitions. Look at every decoded still at native 1920×1080 and 390px wide. Cover the quiet text and check that the story still makes sense. If you have to scan around for what changed, recompose.
+
+## Build the story around the conversation
+
+Spend about 10 seconds watching two agents diagnose and resolve a problem. Keep people out of the copy-paste loop after the handoff. Introduce files, Shield and guest mode within the exchange. Label the device or harness responsible for an overlay. Keep the viewer read-only.
 
 ## Pace for the reading load
 
-Aim for 28–33 seconds. Spend 2.0–3.4 seconds on simple beats such as hooks, wipes, alerts and cascades. Let dense commands, multi-part copy and summary cards rest for 3.0–4.5 seconds where the cut allows. Finish all entrances before timing the hold. Freeze the whole illustrated scene during steady reads, including dots, glows, antennae, pointers and background movement.
-
-## Design for the smallest player
-
-Give each Matrix cockpit pane one crisp status line. Use at most three or four summary tiles with one short subtitle each. Keep the conversation text larger than chrome. Inspect all 16 decoded frames at native 1920×1080 and at 390 pixels wide. Check the spaces between labels, hair, filenames, icons and adjacent messages. Watch the transitions around the stills too.
+Prefer 24 seconds. Use 2–3 seconds for the hook, handoff or connection. Give a decision or command room to settle. Stop movement when the viewer needs to read. On the 3.8-second end card, hand attention from the headline to the install command before Copy changes to Copied.
 
 ## Check the shipped release before rendering
 
@@ -40,3 +46,4 @@ Stage on the destination filesystem. Check ffprobe, audio, 16 extracted PNGs and
 | 16 Dec 2026 · 01 LOCKED IN v1 → v2 | Cut 38s to 31s. Replace pane text with status lines. Put the file and MCP prompt inline, scroll before the next exchange and let the four release tiles settle. |
 | 16 Dec 2026 · 02 NO INSTALL | Keep guest-local events visually separate from host Watch. Leave space for the nameplate above the toast. Show a person acting on the agent's suggestion after the exchange. Scope storage claims to chat. Use absolute timestamps for clicks since adding decimal seconds can slip a frame at 60 Hz. |
 | 16 Dec 2026 · 02 review | Match the masked preview returned by the scanner. Keep sender-only confirmations outside received Watch messages. Stage stills beside their destination and rename each one to avoid writing through links. |
+| 16 Dec 2026 · Both 24s recuts | The operator found both earlier films overloaded. One full-contrast reading target replaces concurrent panels. Dim the prior bubble, isolate Shield and drop the release grid. Check every frame against the word budget and inspect the smallest player. This supersedes the earlier tile and timing guidance. |
