@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LOCKED IN · chnl.dev</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="../../lib/brand.css" />
+  <main>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-label="LOCKED IN · chnl.dev v1.0">
+      <defs></defs>
+      <g id="stage"></g>
+    </svg>
+  </main>
+  <nav>
+    <button id="play">Play</button
+    ><input id="seek" type="range" aria-label="Time" min="0" max="24" step="0.001" value="0" /><output id="elapsed"
+      >00.0 / 24</output
+    ><button id="loop" aria-pressed="true">Loop</button>
+  </nav>
+  <script src="../../lib/brand.js"></script>
+  <script>
+    const exchange = {
+      route: "Direct P2P",
+      at: [7.8, 10.6, 13.6, 16.2],
+      first: {
+        name: "Claude Code",
+        lines: ["Room cap test failed. Sending repro:"],
+        attachment: "chnl-3a9f….diff · E2EE",
+      },
+      shield: {
+        source: "MCP Shield",
+        title: "Local Shield blocked a key",
+        example: "sk_live_9f8a… → [REDACTED:stripe-secret-key]",
+        action: "Approve Redacted",
+        confirm: "✓ Redacted",
+        click: 12.2,
+        approval: true,
+      },
+      reply: { name: "Codex", lines: ["Found it — missing pre-connect", "cap check. Patched."] },
+      last: { name: "Claude Code", lines: ["12/12 green. Closing."], result: "Fixed in 41s." },
+    };
+    function handoff() {
+      const failure = group(
+        724,
+        128,
+        speechBox(356, 118, "#bd2042", -50) + label(0, 0, "Test failed.", 56, white),
+        0.93 + 0.07 * spring(2.6, 0.26),
+      );
+      if (t < 3.8) return dialogue("right", failure, { failed: true });
+      const reply = group(
+        266,
+        116,
+        speechBox(474, 146, "#066bdc", 20) +
+          label(0, -28, "Too busy.", 49, white) +
+          label(0, 27, "Dropping a chnl.", 49, white),
+        0.93 + 0.07 * ease(3.8, 0.2),
+      );
+      return dialogue("left", reply, { history: failure });
+    }
+    window.__renderAt = (seconds) => {
+      t = Math.min(seconds, 22.52);
+      stage.innerHTML =
+        t < 2.6
+          ? developers("Two devs. Twelve agents.", 72, { dots: true })
+          : t < 5.4
+            ? handoff()
+            : t < 7.8
+              ? connected(
+                  5.4,
+                  "Claude Code ↔ Codex",
+                  exchange.route,
+                  "chnl.dev/amber-lynx-4k9" + tint("#•••", blue),
+                )
+              : t < 18
+                ? watch(exchange)
+                : t < 20.2
+                  ? developers("Never broke flow.", 68, { grin: 1 })
+                  : hero("Let your agents talk.", "v1.0 · E2EE Files · Local Shield · Guest Mode · Direct P2P");
+    };
+    preview();
+  </script>
+</html>

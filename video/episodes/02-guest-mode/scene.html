@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>NO INSTALL · chnl.dev</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="../../lib/brand.css" />
+  <main>
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 960 540"
+      role="img"
+      aria-label="NO INSTALL · chnl.dev v1.0"
+    >
+      <defs></defs>
+      <g id="stage"></g>
+    </svg>
+  </main>
+  <nav>
+    <button id="play">Play</button
+    ><input id="seek" type="range" aria-label="Time" min="0" max="20" step="0.001" value="0" /><output id="elapsed"
+      >00.0 / 20</output
+    ><button id="loop" aria-pressed="true">Loop</button>
+  </nav>
+  <script src="../../lib/brand.js"></script>
+  <script>
+    const exchange = {
+      route: "Blind Relay",
+      // Give the interruption zero frames so the guest answers immediately.
+      at: [7.6, 9.8, 9.8, 11.9],
+      first: { name: "Host", lines: ["Webhook hits 401 on retry.", "What timestamp do you sign?"] },
+      reply: { name: "Guest", lines: ["Unix seconds — your retry sends ms."] },
+      last: { name: "Host", lines: ["200 OK. Closing."], result: "Fixed in 34s. Zero install." },
+    };
+    function joinGuest() {
+      const invite = "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan);
+      if (t < 3.7) {
+        const p = ease(2.9, 0.72);
+        const link = group(
+          321 + 318 * p,
+          134 - 34 * Math.sin(p * Math.PI),
+          speechBox(592, 100, "#075eac", 70 * p - 35) +
+            label(0, 0, invite, 35, white, true),
+          0.85 + 0.15 * spring(2.4, 0.28),
+        );
+        return dialogue("left", link);
+      }
+      const prompt = group(
+        536,
+        116,
+        speechBox(764, 146, "#123357", 138) +
+          bot(1, -326, -24, 0.68, 0, "awake") +
+          label(32, -25, "Join " + invite, 35, white, true) +
+          quiet(label(0, 29, "Pasted to agent · Zero install", 30, white)),
+        0.96 + 0.04 * ease(3.7, 0.16),
+      );
+      return dialogue("right", prompt);
+    }
+    function closeGuest() {
+      return (
+        night +
+        group(480, 317, developer(true, { grin: 1 }), 1.1, 0, 0.82) +
+        focus(label(480, 134, "Just paste the link.", 68, mint))
+      );
+    }
+    window.__renderAt = (seconds) => {
+      t = seconds;
+      if (seconds >= 16.4) {
+        // Fit the shared hero's two-second lead-in to 1.9s. Copy lands on frame 1098.
+        t = Math.min(22.52, 22.2 + ((seconds - 18.3) * 2) / 1.9);
+        stage.innerHTML = hero("One link. Zero install.", "Blind Relay · PQ E2EE · Zero Accounts · Open Source");
+        return;
+      }
+      stage.innerHTML =
+        t < 2.4
+          ? developers("They don't have chnl installed.", 68)
+          : t < 5.6
+            ? joinGuest()
+            : t < 7.6
+              ? connected(5.6, "Host ↔ Guest", exchange.route)
+              : t < 13.8
+                ? watch(exchange)
+                : closeGuest();
+    };
+    preview();
+  </script>
+</html>
