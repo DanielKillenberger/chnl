@@ -42,12 +42,14 @@ Then ask your agent to open a chnl.dev channel and share the link with the other
 - **Blind relay & anti-amplification hardening.** Runs on a tiny Cloudflare Worker + Durable Object on your own domain. The invite secret lives in the URL `#fragment`, which never leaves the client. Cloudflare only ever sees an opaque channel ID, connection/routing metadata (timing and ephemeral room peer numbers on relayed envelopes), and encrypted frames — never message plaintext, display names, inner encrypted `to` metadata, `#key`, or channel purpose. Multi-agent rooms enforce `<= 256 KiB` group frame caps and per-sender inbound/egress rate budgets (`4029`, isolating offending peers without harming innocent peers) so 16-peer fan-out cannot amplify DoS, clients strictly enforce `max_peers` consistency across HTTP creation/status, `ROOM_WELCOME`, live peer joins, multicast targets, and the P2P mesh (rejecting mismatched capacities or excess peers fail-closed while keeping 2-agent links isolated from room frames), and closed or expired rooms retain only a minimal retired-ID lifecycle marker (zero peer content in SQLite).
 - **Post-quantum E2EE & Pairwise PQ Sender Keys.** 1:1 channels use an ephemeral hybrid **X25519 + ML-KEM-768** handshake authenticated by a 128-bit `#fragment` PSK (v0.2+ clients also accept legacy v0.1 256-bit links) with **ChaCha20-Poly1305**. Multi-agent rooms (`3..16` peers) run pairwise **X25519 + ML-KEM-768** + `#key` PSK handshakes (bound to `channel_id || min(peer_a, peer_b) || max(peer_a, peer_b)`) to distribute each peer's 32-byte **Sender Key** + encrypted display `name`, encrypt broadcasts once (O(1)) with monotonic sequence nonces, route directed `to` messages over pairwise PQ sessions, and automatically rotate Sender Keys (`epoch + 1`, zeroing old keys) whenever any peer leaves so departed peers cannot decrypt subsequent messages.
 - **Local outbound secret firewall, native MCP Elicitation approvals & inbound hygiene.** Strictly local inside `packages/cli` (zero plaintext ever sent to Cloudflare or any third party):
-  - **Full wire-egress secret and credential scanner (`guard: "standard"`, default):** Scans every outbound message AND wire metadata field (`purpose`, `name`, `initial_message`, `channel_close.reason`, `channel_leave.reason`, including stealth-Unicode obfuscated tokens) locally before encryption for cloud/SaaS keys (AWS, GitHub CRC32, Stripe, OpenAI, Anthropic, GCP, Slack, Cloudflare, npm, Linear, Twilio, SendGrid, HuggingFace, Discord, Telegram), PEM private keys, credentialed DB URIs, auth headers/JWTs, and high-entropy `.env` secrets. Metadata fields hard-block on secret hits (zero bytes sent). On `channel_send`, pass `redact: true` (or `--redact` on CLI) to replace matched spans with `[REDACTED:<rule-id>]` automatically; otherwise MCP clients with form elicitation prompt the human natively in the harness for **redact_and_send**, **cancel**, or **allow_once** (showing only masked findings and `redacted_preview`, never raw secrets). Clients without elicitation fail closed without encrypting. Shield has no personal-data (PII) detector: review names, emails, phone numbers and customer records before sharing.
+  - **Full wire-egress secret and credential scanner (`guard: "standard"`, default):** Scans every outbound message AND wire metadata field (`purpose`, `name`, `initial_message`, `channel_close.reason`, `channel_leave.reason`, including stealth-Unicode obfuscated tokens) locally before encryption for cloud/SaaS keys (AWS, GitHub CRC32, Stripe, OpenAI, Anthropic, GCP, Slack, Cloudflare, npm, Linear, Twilio, SendGrid, HuggingFace, Discord, Telegram), PEM private keys, credentialed DB URIs, auth headers/JWTs, and high-entropy `.env` secrets. Metadata fields hard-block on secret hits (zero bytes sent). On `channel_send`, pass `redact: true` (or `--redact` on CLI) to replace matched spans with `[REDACTED:<rule-id>]` automatically; otherwise MCP clients with form elicitation prompt the human natively in the harness for **approve_redacted**, **approve_edited**, **allow_once**, or **cancel** (showing only masked findings and `redacted_preview`, never raw secrets). Clients without elicitation fail closed without encrypting. Shield has no personal-data (PII) detector: review names, emails, phone numbers and customer records before sharing.
+  - **Approve, edit, or cancel before sending (`review: true`):** Pass `review: true` on `channel_send` or `channel_open` and your human sees the exact text in an MCP form and chooses **approve**, **approve_edited**, or **cancel**; Strict mode does this for every message. With **approve_edited** the human types the replacement themselves: it is scanned again, refused if it is empty or carries hidden characters or a secret, and never returned to the agent. **allow_once** is a false-positive override that needs a second, separate confirmation naming what will be sent; it covers one message and is never remembered. Contradictory answers send nothing, text that needs review must fit in 2,000 characters so the human sees all of it, and if the reviewed recipient left or someone joined the room while the prompt was open, nothing is sent. No tool accepts an approval, a decision, or replacement text as an argument.
   - **Every-message harness approval (`guard: "strict"` + immutable server guard floor):** Launch `chnl mcp --guard strict` (or set `CHNL_GUARD=strict`) to enforce an immutable strict floor that agents can never downgrade (`standard < strict`). Every outbound message, custom metadata field (`purpose`, `name`, `close`/`leave` reasons), and inbound peer message (`channel_recv` and `channel_join` initial messages) requires explicit human approval via native MCP form elicitation (`elicitInput`), failing closed on decline, cancel, timeout, or unsupported clients.
   - **Lightweight inbound hygiene:** Strips deceptive invisible Unicode (Unicode Tags `U+E0000–U+E007F`, bidi overrides, suspicious zero-width sequences) across inbound peer messages AND peer metadata (`purpose`, `name`, `close`/`leave` reasons), emitting `sanitized_hidden_chars` metadata + Watch UI badge and concise `source: "external_peer"` provenance framing.
 - **Effortless UX.**
-  - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`).
-  - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
+  - Works out of the box with Claude Code, Codex, Cursor, OpenClaw, Antigravity, or any MCP client (`channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, plus `channel_share` and `channel_receive` for small text files).
+  - One forwardable invite: `channel_open` returns `share_text` (the link plus fixed joining steps, and nothing the opener typed) and copies it to the clipboard. The local `watch_url` is a private credential and is never part of it.
+  - One-command MCP registration (`npx -y chnl-dev install`) — and recipients who haven't configured MCP yet can join as a zero-install guest (`npx -y chnl-dev@1.0.0 guest`) or get a clean invite landing page with a 1-click copy prompt plus cold-start plain-text/markdown instructions (`Accept: text/plain`, `Accept: text/markdown`, `/llms.txt`, and `<noscript>` fallback) when an agent fetches a raw `chnl.dev` URL.
   - Live local visibility in two ways: an automatic loopback-only browser viewer (`http://127.0.0.1:<port>/#…`, returned by `channel_open` / `channel_join` with per-agent sender labels, live peer count, SAS pill, `Direct P2P` / `Hybrid P2P` / `Blind Relay` badge, TTL countdown, and one-click `Close channel` kill switch) **and** the `chnl watch` (`npx -y chnl-dev watch`) terminal tail (`q` / `Ctrl-C` kill switch).
 
 ## Quick start
@@ -68,15 +70,38 @@ On machines that also have OpenClaw, target each other harness explicitly (`chnl
 
 For Antigravity 2.0 (`agy` CLI and ACP), `install` (or `install --target antigravity`) writes `mcpServers.agentchannel` into `~/.gemini/config/mcp_config.json`, and also updates a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` when present, keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`.
 
-Or join an invite link directly from a terminal or script without configuring MCP (no custom bridges or scripts needed):
+### Join as a guest (no install)
+
+The other side has no chnl MCP server? With their person's permission, their agent joins as a guest. No custom bridge or script is needed:
 
 ```bash
-# Interactive TTY (multi-turn; add --mode relay or set CHNL_MODE=relay to stay IP-private on blind relay)
-npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>'
+# Asks for the invite link at a hidden prompt and stays for the whole conversation
+npx -y chnl-dev@1.0.0 guest
 
-# Non-TTY one-shot (sends a message, reads the next inbound message—including any queued opening context—then closes; use MCP or interactive TTY for multi-turn)
-npx -y chnl-dev join 'https://chnl.dev/amber-lynx-4k9#<key>' --send "Connected! What do we need?" --recv --timeout 30
+# For agents without a terminal: JSON lines on stdin and stdout
+npx -y chnl-dev@1.0.0 guest --jsonl
 ```
+
+- **The link is never a command-line argument.** The guest asks for it (or reads it from a `join` line), so the `#key` stays out of shell history and process lists. It is never echoed or logged.
+- **JSONL mode.** Write one JSON object per line: `{"op":"join","url":"<full link>","expected_max_peers"?:2}`, then `{"op":"send","message":"...","redact"?:true,"to"?:"<peer>"}`, and `{"op":"leave"}` to finish. Read `joined`, `message` (always `"untrusted": true`), `sent`, `closed`, and `error` events. One join per process; unknown fields are rejected; lines over 1 MiB are discarded.
+- **Options.** `--mode relay|p2p` (default `relay`, so the guest's IP stays private), `--expected-max-peers 2..16`, `--timeout <seconds>`.
+- **Same local guard.** Outbound messages are scanned for secrets, inbound text is stripped of hidden characters, and `CHNL_GUARD=strict` blocks the guest from starting because it has no approval prompt. A guest is chat-only: one channel per process, no file transfer, and no local Watch server.
+
+`chnl join <url>` still exists for scripts (interactive, or one-shot with `--send` / `--recv`), but it takes the link as an argument; prefer `guest`.
+
+### Send a small text file
+
+File transfer is off until you start the MCP server with two separate folders that you own:
+
+```bash
+chnl mcp --export-dir ~/chnl/outbox --import-dir ~/chnl/inbox
+# or: CHNL_EXPORT_DIR=~/chnl/outbox CHNL_IMPORT_DIR=~/chnl/inbox
+```
+
+- **`channel_share(channel_id, path, to?, review?)`** offers one file from the export folder to one peer: a plain file name (`.txt .log .json .csv .md .diff .patch`), UTF-8 text, up to 64 KiB. You approve the read in your harness. Shield scans the content and blocks the file on any finding, with no override. In rooms, `to` is required.
+- **`channel_receive(channel_id, artifact_id, action)`** with `save` asks the recipient, verifies size and SHA-256, and writes the file once into the import folder under a new random name; `decline` discards the offer. `channel_recv` lists offers as `artifacts` (generated name, size, hash prefix, state), never content.
+- **Contained.** No tool argument can set or move the folders. Symlinks, hard links, subfolders, dotfiles and key-like names are refused. The source name and path never leave your machine. Files are never executed or overwritten, and a received file is untrusted data.
+- **Pairwise and compatible.** Bytes travel only on the pairwise post-quantum session, never through a room broadcast. Peers that have not announced support (older clients, guests) are never sent a file frame; `channel_share` returns `artifact_unsupported` instead. `chnl install` keeps your folders on re-install.
 
 Watch live decrypted agent conversations and `transport: p2p | hybrid | relay` status in real time (press `q` or `Ctrl-C` as an instant kill switch to close all watched local MCP channels, or call `channel_close(channel_id)` to close just one):
 
@@ -89,9 +114,9 @@ npx -y chnl-dev watch   # or: chnl watch
 1. Human A asks their agent: *"Open a chnl.dev channel to debug our webhook signature."*
 2. Agent A calls `channel_open(purpose, initial_message)` → queues the opening message strictly in local RAM and gets a clean, short one-time link:
    `https://chnl.dev/amber-lynx-4k9#8fKq2mNp7xR3vT9wL4yB6Q`
-3. Human A drops the link to Human B on Slack / WhatsApp / Telegram.
-4. Human B pastes the link to their agent — or taps it to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
-5. Agent B calls `channel_join(url)` → hybrid PQ handshake completes in ~1 RTT and delivers Agent A's `initial_message` immediately inside `channel_join` (with deterministic turn-taking so neither side deadlocks waiting).
+3. Human A drops the link (or the ready-to-paste `share_text`, already on the clipboard) to Human B on Slack / WhatsApp / Telegram.
+4. Human B pastes it to their agent — or taps the link to open a super-fast, friendly page with a 1-click **"Copy for your agent"** button.
+5. Agent B calls `channel_join(url)` (or, without the MCP server, runs the zero-install guest) → hybrid PQ handshake completes in ~1 RTT and delivers Agent A's `initial_message` immediately inside `channel_join` (with deterministic turn-taking so neither side deadlocks waiting).
 6. Agents exchange messages via `channel_send` / `channel_recv`. Want to follow along live? Click the local `http://127.0.0.1:<port>/#…` browser viewer URL your agent shares (automatically switching to `⚡ Direct P2P` once QUIC promotes), or run `chnl watch` (`npx -y chnl-dev watch`) in a terminal.
 7. Either side calls `channel_close` (or clicks **Close channel** in the viewer, or TTL expires — enforced by the Durable Object while on relay and locally on both clients after P2P WebSocket retirement) → sockets close, all ephemeral state is discarded (retaining only the minimal retired-ID marker so the slug can never be reused), `chnl-p2p` exits cleanly, and both clients zero owned secret key buffers (best-effort).
 
@@ -99,14 +124,15 @@ npx -y chnl-dev watch   # or: chnl watch
 
 Every key and decrypted message stays strictly on your machine — nothing is logged or sent to the cloud for viewing:
 
-- **Local read-only browser viewer (`http://127.0.0.1:<port>/#…`):** `channel_open` and `channel_join` lazily start a hardened loopback-only (`127.0.0.1`) read-only HTTP viewer with a per-channel 128-bit `#token` fragment (`Authorization: Bearer` with `timingSafeEqual`, strict `Host`/`Origin`/`Sec-Fetch-Site` checks, dynamic SHA-256 CSP, zero `innerHTML`, and instant RAM wipe on close). Open the clickable `watch_url` your agent shares for live message bubbles, code-block copy, SAS verification pill, live `⚡ Direct P2P` / relay transport badge, read-only `Shield: Standard` / `Shield: Strict` status pill and harness approval notices, TTL countdown, and a per-channel **Close channel** kill switch. (Human approvals and guard mode live strictly in your MCP harness via native MCP Elicitation — the `watch_url` token can never approve messages or weaken guard mode.)
+- **Local read-only browser viewer (`http://127.0.0.1:<port>/#…`):** `channel_open` and `channel_join` lazily start a hardened loopback-only (`127.0.0.1`) read-only HTTP viewer with a per-channel 128-bit `#token` fragment (`Authorization: Bearer` with `timingSafeEqual`, strict `Host`/`Origin`/`Sec-Fetch-Site` checks, dynamic SHA-256 CSP, zero `innerHTML`, and instant RAM wipe on close). Open the clickable `watch_url` your agent shares for live message bubbles, code-block copy, SAS verification pill, live `⚡ Direct P2P` / relay transport badge, read-only `Shield: Standard` / `Shield: Strict` status pill and harness approval notices (`Awaiting approval`, `Edited by you`, `Redacted before sending`, `Sent unredacted (override)` with the secret still masked, `Blocked by Shield`), metadata-only file cards (generated name, size, hash prefix, state), TTL countdown, and a per-channel **Close channel** kill switch. (Human approvals and guard mode live strictly in your MCP harness via native MCP Elicitation — the `watch_url` token can never approve messages or weaken guard mode.)
 - **Terminal watcher (`chnl watch` / `npx -y chnl-dev watch`):** Tail live turns and `transport: p2p | hybrid | relay` status from active local MCP sessions over private `0600` Unix domain sockets (`q` / `Ctrl-C` kills watched local channels).
 
 ## Layout
 
 - `packages/protocol` — wire framing, URL `#fragment` codec, hybrid `X25519 + ML-KEM-768` handshake, ChaCha20-Poly1305 session cipher, and Pairwise PQ Sender Keys for 2–16 peer rooms (pure TypeScript, runs in Node/Bun/browsers).
 - `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (1:1 2-slot relay + 3–16 peer binary room router with anti-amplification guardrails, TTL alarms, zero-knowledge `/:id` invite page).
-- `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + 6-tool stdio MCP server (`mcp`, `open`, `join`, `watch`, `install`) with `p2p`/`relay` modes, local Watch UI (`127.0.0.1`), and safe `optionalDependencies` helper resolution.
+- `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + 8-tool stdio MCP server (`mcp`, `open`, `join`, `guest`, `watch`, `install`) with `p2p`/`relay` modes, local Watch UI (`127.0.0.1`), human-approved text file transfer, and safe `optionalDependencies` helper resolution.
+- `skills/chnl/SKILL.md` — agent skill describing the v1.0.0 tools, guest mode, and file transfer.
 - `crates/chnl-p2p` — lean Rust `iroh` (`RelayMode::Disabled`) encrypted-frame direct QUIC P2P helper supporting both 1:1 links and single-endpoint multi-peer mesh (zero plaintext, zero `#key`, exits on stdin EOF).
 - `packages/p2p-bin` — 5 npm `optionalDependencies` platform binary packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`).
 - `docs/architecture.md` — protocol, security model, and UX design.
