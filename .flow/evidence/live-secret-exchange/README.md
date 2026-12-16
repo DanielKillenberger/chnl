@@ -14,6 +14,8 @@ All runs on omarchy, 16 Dec 2026, Node 26, Chromium 159 (headless), against a Wo
 
 The CLI suite needs the Rust helper built first (`cargo build --manifest-path crates/chnl-p2p/Cargo.toml`), as CI does; without it three direct-P2P tests fail for a missing binary.
 
+The Worker suite also passes from a checkout with no `packages/worker/.wrangler` state, which is how CI starts: 3 of 3 runs, 46 tests each. The two secret-link test files start their Worker with `persist: false`. Before that, three test files started Workers against one new on-disk SQLite state and one of them failed with `SQLITE_BUSY` in 3 of 3 fresh runs; a checkout that already had the state passed.
+
 New tests in this change:
 
 - `packages/worker/test/secret-links.test.ts` (13): frame round trip and padding buckets; fail-closed on a wrong key, channel, direction, type, and each tampered region; truncated and oversized frames; every non-canonical padding; key parsing; the CSP's WebSocket origin; headers and markup of both pages; `/s/` path matching; the text answers and their headers; the agent hand-off note in the static markup and in `<noscript>` of both pages; 27 fetches of a waiting link that leave it `waiting` with one peer; a full `READY`, `SECRET`, `ACK` exchange over the unchanged relay with the second and later openers refused; the sender leaving before pickup; an opener without the key.

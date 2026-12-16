@@ -70,7 +70,8 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     if (!CHROME) throw new Error("CI needs Chrome or Chromium for the secret-link browser test");
     worker = await unstable_startWorker({
       config: resolve(import.meta.dirname, "../wrangler.jsonc"),
-      dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, logLevel: "error" },
+      // No on-disk state: three test files start a Worker at once, and a fresh checkout cannot share one SQLite file.
+      dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, logLevel: "error", persist: false },
     });
     origin = (await worker.url).origin;
     browser = await chromium.launch({ executablePath: CHROME, headless: true });
