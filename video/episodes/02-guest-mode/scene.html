@@ -17,48 +17,40 @@
   </main>
   <nav>
     <button id="play">Play</button
-    ><input id="seek" type="range" aria-label="Time" min="0" max="24" step="0.001" value="0" /><output id="elapsed"
-      >00.0 / 24</output
+    ><input id="seek" type="range" aria-label="Time" min="0" max="20" step="0.001" value="0" /><output id="elapsed"
+      >00.0 / 20</output
     ><button id="loop" aria-pressed="true">Loop</button>
   </nav>
   <script src="../../lib/brand.js"></script>
   <script>
     const exchange = {
       route: "Blind Relay",
-      at: [7.9, 10.5, 13.3, 15.7],
+      // Give the interruption zero frames so the guest answers immediately.
+      at: [7.6, 9.8, 9.8, 11.9],
       first: { name: "Host", lines: ["Webhook hits 401 on retry.", "What timestamp do you sign?"] },
-      shield: {
-        source: "Guest CLI · Local Shield",
-        title: "Local Shield blocked a secret",
-        example: "whsec_…uBVz → stripe-secret-key",
-        action: 'Retrying with "redact": true',
-        confirm: "✓ Redacted locally",
-        click: 12,
-      },
       reply: { name: "Guest", lines: ["Unix seconds — your retry sends ms."] },
       last: { name: "Host", lines: ["200 OK. Closing."], result: "Fixed in 34s. Zero install." },
     };
     function joinGuest() {
-      if (t < 3.7) {
-        const p = ease(2.96, 0.68);
+      if (t < 3.6) {
+        const p = ease(2.86, 0.68);
         const link = group(
           321 + 318 * p,
           134 - 34 * Math.sin(p * Math.PI),
           speechBox(592, 100, "#075eac", 70 * p - 35) +
             label(0, 0, "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan), 35, white, true),
-          0.85 + 0.15 * spring(2.5, 0.28),
+          0.85 + 0.15 * spring(2.4, 0.28),
         );
         return dialogue("left", link);
       }
-      const jsonl = t >= 4.55;
-      const command = tint("$ ", cyan) + "npx -y chnl-dev@1.0.0 guest" + (jsonl ? " --jsonl" : "");
+      const command = tint("$ ", cyan) + "npx -y chnl-dev@1.0.0 guest";
       const terminal = group(
-        516,
+        557,
         116,
-        speechBox(812, 146, "#123357", 158) +
-          label(jsonl ? 0 : -78.4, -25, command, 35, white, true) +
+        speechBox(730, 146, "#123357", 117) +
+          label(0, -25, command, 38, white, true) +
           quiet(label(0, 29, "No MCP setup · #key never in CLI args", 30, white)),
-        0.96 + 0.04 * ease(3.7, 0.16),
+        0.96 + 0.04 * ease(3.6, 0.16),
       );
       return dialogue("right", terminal);
     }
@@ -67,23 +59,27 @@
         night +
         group(815, 292, developer(true, { grin: 1 }), 0.91, 0, 0.88) +
         quiet(label(352, 190, "Channel closed · Want your own?", 40, white)) +
-        focus(group(352, 301, install(19.2, true), 0.87))
+        focus(group(352, 301, install(15.5, true), 0.87))
       );
     }
     window.__renderAt = (seconds) => {
-      t = Math.min(seconds, 22.52);
+      t = seconds;
+      if (seconds >= 16.4) {
+        // Fit the shared hero's two-second lead-in to 1.9s. Copy lands on frame 1098.
+        t = Math.min(22.52, 22.2 + ((seconds - 18.3) * 2) / 1.9);
+        stage.innerHTML = hero("One link. Zero install.", "Blind Relay · PQ E2EE · Zero Accounts · Open Source");
+        return;
+      }
       stage.innerHTML =
-        t < 2.5
+        t < 2.4
           ? developers("They don't have chnl installed.", 68)
-          : t < 5.7
+          : t < 5.6
             ? joinGuest()
-            : t < 7.9
-              ? connected(5.7, "Host ↔ Guest", exchange.route)
-              : t < 17.5
+            : t < 7.6
+              ? connected(5.6, "Host ↔ Guest", exchange.route)
+              : t < 13.8
                 ? watch(exchange)
-                : t < 20.2
-                  ? closeGuest()
-                  : hero("One link. Zero install.", "Blind Relay · PQ E2EE · Local Shield · Open Source");
+                : closeGuest();
     };
     preview();
   </script>
