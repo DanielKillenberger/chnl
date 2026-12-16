@@ -25,11 +25,11 @@ export const hkdf = (ikm: Bytes, info: Bytes | string): Buffer =>
 
 const aad = (protocol: string, id: string, type: number) => Buffer.from(`${protocol}\n${id}\n${type}`, "utf8");
 
-/** type || head || nonce || AES-256-GCM ciphertext || tag */
-export function sealFrame(key: Bytes, id: string, type: number, head: Bytes, plaintext: Bytes): Buffer {
+/** type || head || nonce || AES-256-GCM ciphertext || tag. `protocol` lets a test build a frame as the v1 pages did. */
+export function sealFrame(key: Bytes, id: string, type: number, head: Bytes, plaintext: Bytes, protocol = V2): Buffer {
   const nonce = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  cipher.setAAD(aad(V2, id, type));
+  cipher.setAAD(aad(protocol, id, type));
   return cat(new Uint8Array([type]), head, nonce, cipher.update(plaintext), cipher.final(), cipher.getAuthTag());
 }
 

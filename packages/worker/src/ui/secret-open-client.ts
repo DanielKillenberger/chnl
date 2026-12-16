@@ -28,6 +28,7 @@ const agentNote = d.querySelector("small")!;
 let stage = "gate";
 let lib: SecretLib | undefined;
 let pickup: Pickup | undefined;
+let ws: WebSocket | undefined;
 
 /** Overwrites the one-time ML-KEM key and drops the pickup: after each attempt, used or not. */
 const dropPickup = () => {
@@ -38,6 +39,12 @@ const dropPickup = () => {
 /** A final state: nothing can be revealed any more, so the keys and any shown secret are dropped. */
 const end = (heading: string, body: string) => {
   stage = "done";
+  // A socket that is still connecting must not send READY for keys this page no longer holds.
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+    ws = undefined;
+  }
   key?.fill(0);
   key = null;
   dropPickup();
@@ -57,6 +64,16 @@ const failed = () =>
     "Either the key in your link didn't match, or the sender closed their tab. Nothing was revealed. Ask the sender for a new link.",
   );
 
+/** An attempt that never reached the relay: the link is untouched, so Reveal comes back. */
+const retry = (heading: string) => {
+  stage = "gate";
+  dropPickup();
+  reveal.disabled = false;
+  reveal.textContent = "Try again";
+  title.textContent = heading;
+  detail.textContent = "Nothing was revealed, and the link may still work. Check your connection and try again.";
+};
+
 const open = async () => {
   if (stage !== "gate") return;
   stage = "opening";
@@ -64,25 +81,29 @@ const open = async () => {
   reveal.textContent = "Opening…";
   title.textContent = gateTitle;
   // Fresh one-time keys for every attempt.
-  const ready = await lib!.createReady(key!, channelId);
-  pickup = ready.pickup;
+  let frame: Uint8Array;
+  try {
+    ({ frame, pickup } = await lib!.createReady(key!, channelId));
+  } catch {
+    return stage === "opening" ? retry("Could not start") : undefined;
+  }
   // The page may have been closed while the keys were made: a closed page keeps nothing.
   if (stage !== "opening") return dropPickup();
   let attached = false;
-  const ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`);
-  ws.binaryType = "arraybuffer";
-  ws.onopen = () => {
+  const socket = (ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`));
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => {
     attached = true;
-    ws.send(ready.frame);
+    socket.send(frame);
   };
-  ws.onmessage = async (ev) => {
+  socket.onmessage = async (ev) => {
     if (stage !== "opening") return;
     stage = "decrypting";
     let got;
     try {
       got = await lib!.openSecret(key!, channelId, pickup!, new Uint8Array(ev.data instanceof ArrayBuffer ? ev.data : 0));
     } catch {
-      ws.close();
+      socket.close();
       // A page closed meanwhile has already dropped its keys and said so.
       return stage === "decrypting" ? failed() : undefined;
     }
@@ -97,20 +118,14 @@ const open = async () => {
     title.textContent = "Here's your secret";
     detail.textContent = "Copy it now. It's gone when you leave this page.";
     // Without it the sender reports "Sent, not confirmed", which is accurate.
-    ws.send(got.ack);
-    ws.close();
+    socket.send(got.ack);
+    socket.close();
   };
-  ws.onclose = (ev) => {
+  socket.onclose = (ev) => {
     if (stage !== "opening") return;
-    if (!attached) {
-      // The socket never opened, so the page cannot know whether the relay counted the attempt.
-      stage = "gate";
-      dropPickup();
-      reveal.disabled = false;
-      reveal.textContent = "Try again";
-      title.textContent = "Could not connect";
-      detail.textContent = "Nothing was revealed, and the link may still work. Check your connection and try again.";
-    } else if ([4004, 4008, 4009, 4010].includes(ev.code)) gone();
+    // The socket never opened, so the page cannot know whether the relay counted the attempt.
+    if (!attached) retry("Could not connect");
+    else if ([4004, 4008, 4009, 4010].includes(ev.code)) gone();
     else failed();
   };
 };

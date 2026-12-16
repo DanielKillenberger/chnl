@@ -8,7 +8,7 @@ All runs on omarchy, 16 Dec 2026, Node 26.13, Chromium 159 (headless), against a
 | --- | --- |
 | `pnpm typecheck` | pass |
 | `pnpm build` | pass |
-| `pnpm test` | pass: protocol 26 tests, Worker 56 tests in 4 files, CLI 221 tests in 14 files |
+| `pnpm test` | pass: protocol 26 tests, Worker 60 tests in 4 files, CLI 221 tests in 14 files |
 | `node scripts/check-plugin-manifests.mjs` | `plugin manifests, .mcp.json and server.json match chnl-dev@1.1.0` |
 | `cargo test --manifest-path crates/chnl-p2p/Cargo.toml` | pass: 11 tests |
 
@@ -18,8 +18,8 @@ The CLI suite needs the Rust helper built first (`cargo build --manifest-path cr
 
 ## Tests in this change
 
-- `packages/worker/test/secret-links.test.ts` (21, was 13): the `v2` frame functions and the Worker routes.
-- `packages/worker/test/secret-links.e2e.test.ts` (16, was 14): the browser run below.
+- `packages/worker/test/secret-links.test.ts` (22, was 13): the `v2` frame functions and the Worker routes.
+- `packages/worker/test/secret-links.e2e.test.ts` (19, was 14): the browser run below.
 - `packages/worker/test/secret-reference.ts`: a second implementation of the `v2` key schedule, written from the spec with `node:crypto` and `@noble/post-quantum` directly. It shares no derivation code with `src/ui/secret-crypto.ts`.
 
 What the Node tests prove:
@@ -28,11 +28,11 @@ What the Node tests prove:
 | --- | --- |
 | The page module derives the spec's keys (R16) | The reference recipient opens the module's `SECRET` and the module's sender accepts the reference's `ACK`; the reference sender's `SECRET` opens in the module and the reference accepts the module's `ACK`. |
 | Forward secrecy (R16) | A recorder with all three frames, `K` and the ID opens `READY` and reads every public value, then fails to open `SECRET` with the `v1` derivation, with `k_ready`, with the right ECDH secret and no ML-KEM secret (a quantum break of P-256), with the right ML-KEM secret and no ECDH secret, and with neither. The same derivation with both one-time secrets opens it. Two handoffs under one `K` and ID give different keys. |
-| Nothing is sent for a bad `READY` (R2, R17) | Flipped bytes in the type, nonce, ciphertext and tag; truncated and extended frames; authentic frames one byte short and one byte long; another link's ID; a wrong key; a `v1` `READY`; a `SECRET` relabelled as `READY`. `sealSecret` throws and returns no frame. Also an authentic `READY` whose P-256 key is off the curve, compressed, hybrid-encoded or all zero, and whose ML-KEM key has a coefficient out of range. |
+| Nothing is sent for a bad `READY` (R2, R17) | Flipped bytes in the type, nonce, ciphertext and tag; truncated and extended frames; authentic frames one byte short and one byte long; another link's ID; a wrong key; the `READY` a `v1` page sends (its key and its associated data); a `v1` key under `v2` associated data at the right length; a `SECRET` in its place, as it is and with its type byte rewritten to `READY`. `sealSecret` throws and returns no frame. Also an authentic `READY` whose P-256 key is off the curve, compressed, hybrid-encoded or all zero, and whose ML-KEM key has a coefficient out of range. |
 | Nothing is shown for a bad `SECRET` (R3, R17) | A different valid `pk_s`, a different valid `kem_ct`, flipped bytes in each region, a `SECRET` from another handoff, wrong sizes, bad padding and invalid UTF-8 sealed with the right keys. `openSecret` throws, returns no text and no `ACK`, and has overwritten the ML-KEM secret key. |
-| `ACK` (R4) | Only the `ACK` of this handoff verifies: not one with a flipped byte, from another handoff or another link, not a `READY` or `SECRET` in its place, and not one sealed with `k_ready`, the `v1` key or `K` itself. |
-| Asset and CSP (R8, R9) | `/secret.<sha256>.js` has the hash of its own bytes in its path, the integrity value both inline scripts carry, `immutable` caching and `nosniff`; another hash is a 404 and `POST` a 405. Every other same-origin response sends `nosniff` with a non-script type; `/favicon.ico` redirects to one that does. |
-| Docs (R14) | `README.md`, `docs/architecture.md` and `/llms-full.txt` carry the claim with each limit beside it and none of the `v1` sentences; `/security` and `/how-it-works` say "forward-secret once opened". |
+| `ACK` (R4) | Only the `ACK` of this handoff verifies: not one with a flipped byte, from another handoff or another link, not a `READY` or `SECRET` in its place, not one sealed with `k_ready`, the `v1` key or `K` itself, and not the `ACK` a `v1` page sends. |
+| Asset and CSP (R8, R9) | `/secret.<sha256>.js` has the hash of its own bytes in its path, the integrity value both inline scripts carry, `immutable` caching and `nosniff`; another hash is a 404 and `POST` a 405. Every other same-origin response sends `nosniff` with a non-script type, every registered doc page included (the list comes from `SEO_PAGE_PATHS`, the one the router and the sitemap use); `/favicon.ico` redirects to one that does. |
+| Docs (R14) | `README.md`, `docs/architecture.md` and `/llms-full.txt` carry the claim with each limit beside it and none of the `v1` sentences. `/security` and `/how-it-works` name the key exchange and say "forward-secret once opened, not while it waits". Outside the limits list, neither secret page mentions forward secrecy: the footer reads `ECDH P-256 + ML-KEM-768 · Zero server storage`. |
 
 ### Mutation checks (measured)
 
@@ -50,11 +50,22 @@ Each change to `src/ui/secret-crypto.ts` was applied alone and the Node tests ru
 | Derive from `K` alone, as `v1` did | yes |
 | Drop the check that `pk_c` starts with `0x04` | yes (Node's WebCrypto accepts compressed and hybrid points) |
 
+The fixes from change review round 1 were checked the same way, each reverted alone:
+
+| Reverted | Test that fails |
+| --- | --- |
+| `createReady` overwrites the new ML-KEM key when `READY` cannot be sealed | Node: "overwrites the new ML-KEM secret key when READY cannot be sealed" |
+| The recipient's final states close a socket that is still opening | browser: "sends no READY when the recipient's page leaves while its socket is still opening" |
+| The sender's `pagehide` handler | browser: "burns the link and keeps nothing when the sender's page is leaving…" |
+| The sender drops the link once `SECRET` went out | same test, third part |
+| A creation interrupted by leaving stops before it opens a socket | same test, second part (a page error is recorded) |
+| A failed key preparation gives **Reveal secret** back | browser: "gives 'Reveal secret' back, with the link untouched, when the one-time keys cannot be made" |
+
 The browser test's collector for console and CSP errors was checked the same way: with `'self'` removed from the CSP it records `console error: Loading the script … violates the following Content Security Policy directive` and `csp: script-src-elem blocked …/secret.<hash>.js`.
 
 ## Browser run (measured)
 
-`packages/worker/test/secret-links.e2e.test.ts` drives the system Chromium through `playwright-core`. Sixteen cases, passing in 3 of 3 consecutive runs (about 14 s each):
+`packages/worker/test/secret-links.e2e.test.ts` drives the system Chromium through `playwright-core`. Nineteen cases, passing in 4 of 4 consecutive runs (about 20 s each):
 
 | Case | Result |
 | --- | --- |
@@ -65,6 +76,9 @@ The browser test's collector for console and CSP errors was checked the same way
 | Recipient closes while its `ACK` is still being checked | No outcome while the check is held, then **Delivered & burned**. |
 | Opener leaves while its `READY` is still being checked | **Connection lost**, nothing sent, 0 frames. |
 | `ACK` that does not verify; sender's own Cancel after the secret went out (R12) | Both show **Sent, not confirmed** with "The secret was sent, but its delivery was never confirmed. The link is used up." |
+| Sender page leaving (`pagehide`) while waiting, while the link is being created, and after the secret went out (R5) | Waiting: **Cancelled**, the link field is empty, a later recipient sees **Already opened or expired**. Creating: **Cancelled**, and no socket is opened when the relay's answer arrives. Sent, `ACK` outstanding: the link field is already empty before leaving; leaving shows **Sent, not confirmed**. |
+| Recipient page leaving while its socket is still opening (the open event is held back until the page has left) | **Closed**; the page sends no `READY`; the sender shows **Connection lost**, nothing sent, 0 frames. |
+| The browser refuses to make the one-time keys (first `generateKey` rejects) | **Could not start**, **Try again**, no socket, the link still `waiting`; the second click completes the handoff. |
 | Asset request held open (R8a) | The address bar already shows no `#key`, **Reveal secret** is disabled, no socket and no `/api/` request. Closing the page while it loads leaves nothing behind. Releasing the asset enables the button and the handoff completes. |
 | Asset blocked, and asset served with changed bytes (R10) | The integrity check refuses the changed script. Sender: "This page didn't load completely. Check your connection and reload.", **Create live secret link** disabled, no `POST`. Recipient: "This page didn't load completely", no socket and no `/api/` request, the address bar already without the `#key`, the link still `waiting`; the same link then opens normally in a browser that gets the asset. |
 | Status check answers `503`, `429`, `500` or `202` with a body saying `closed` (R13) | **Reveal secret** stays and the click completes the handoff; `404` shows **Already opened or expired**. |
@@ -88,19 +102,19 @@ Measured inside the two-tab handoff:
 
 | Item | Bytes | Budget |
 | --- | --- | --- |
-| `/s` (sender page) | 10,895 | under 11,264 |
-| `/s/<id>` (recipient page) | 8,758 | under 10,240 |
-| `/secret.<sha256>.js` | 31,168 (10,975 gzip, 9,600 brotli) | under 32,768 |
-| Inline script, sender / recipient | 3,429 / 3,343 | part of the pages above |
-| `/security` | 16,367 | under 16,384 |
-| `/how-it-works` | 16,346 | under 16,384 |
+| `/s` (sender page) | 11,048 | under 11,264 |
+| `/s/<id>` (recipient page) | 8,899 | under 10,240 |
+| `/secret.<sha256>.js` | 31,210 (10,990 gzip, 9,601 brotli) | under 32,768 |
+| Inline script, sender / recipient | 3,505 / 3,480 | part of the pages above |
+| `/security` | 16,381 | under 16,384 |
+| `/how-it-works` | 16,377 | under 16,384 |
 | `READY` | 1,278 | relay limit 921,600 |
 | `SECRET` | 1,182 + padded secret, at most 34,974 | relay limit 921,600 |
 | `ACK` | 29 | relay limit 921,600 |
 
 The pages got smaller than in `v1` (11,141 and 9,362) because the frame code moved into the asset.
 
-`/security` had 21 bytes to spare before this change. To fit the secret-link sentence, the Layer 2 paragraph now says "not personal data" without the examples "such as names, emails or phone numbers"; the FAQ on the same page still lists them.
+`/security` and `/how-it-works` had 21 and 65 bytes to spare before this change and now have 2 and 6. Each carries one sentence: the key exchange, "forward-secret once opened, not while it waits". To fit it, the Layer 2 paragraph of `/security` says "not personal data" without the examples "such as names, emails or phone numbers" (the FAQ on the same page still lists them), and the `/how-it-works` sentence opens "For a secret itself" and no longer says "live". A fuller statement on either page needs a larger budget or other copy cut.
 
 ## Screenshots
 

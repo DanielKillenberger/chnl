@@ -135,10 +135,15 @@ export async function createReady(key: Uint8Array, channelId: string): Promise<{
   const ec = await newEcdh();
   const kem = ml_kem768.keygen();
   const publicKeys = concat(ec.publicKey, kem.publicKey);
-  return {
-    frame: await seal(await readyKey(key, channelId), channelId, FRAME_READY, NONE, publicKeys),
-    pickup: { ecdh: ec.privateKey, kem: kem.secretKey, publicKeys },
-  };
+  try {
+    return {
+      frame: await seal(await readyKey(key, channelId), channelId, FRAME_READY, NONE, publicKeys),
+      pickup: { ecdh: ec.privateKey, kem: kem.secretKey, publicKeys },
+    };
+  } catch (error) {
+    kem.secretKey.fill(0);
+    throw error;
+  }
 }
 
 /**

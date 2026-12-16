@@ -45,14 +45,15 @@ const measure = () => {
   create.disabled = stage !== "edit" || !lib || !n || over > 0;
 };
 
-/** Overwrites the #key and the padded secret: after SECRET went out, and on every final state. */
+/** Overwrites the #key and the padded secret and drops the link: after SECRET went out, and on every final state. */
 const wipe = () => {
   key?.fill(0);
   padded?.fill(0);
   key = padded = undefined;
+  link.value = "";
 };
 
-/** Closes the socket and drops its handlers, which hold the link, along with the secret and keys. */
+/** Closes the socket and drops its handlers, along with the secret, the link and the keys. */
 const release = () => {
   if (ws) {
     ws.onopen = ws.onmessage = ws.onclose = null;
@@ -67,7 +68,7 @@ const finish = (cls: string, heading: string, body: string) => {
   if (stage === "done") return;
   stage = "done";
   release();
-  link.value = text.value = "";
+  text.value = "";
   title.className = cls;
   title.textContent = heading;
   detail.textContent = body;
@@ -138,15 +139,17 @@ create.onclick = async () => {
     channelId = ((await res.json()) as { channel_id: string }).channel_id;
     if (!res.ok || !/^[\w-]{16}$/.test(channelId)) throw 0;
   } catch {
-    return failedToStart();
+    return stage === "creating" ? failedToStart() : undefined;
   }
-  const url = `${l.origin}/s/${channelId}#${toBase64Url(key)}`;
+  // The page may have been closed while the link was made: a closed page opens nothing.
+  if (stage !== "creating") return;
+  // Held by the hidden field only, so that wipe() drops it: no handler keeps a copy.
+  link.value = `${l.origin}/s/${channelId}#${toBase64Url(key)}`;
 
   ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     text.value = "";
-    link.value = url;
     stage = "waiting";
     show("live");
   };
@@ -159,8 +162,9 @@ create.onclick = async () => {
   };
 };
 
-$("x").onclick = () =>
-  stage === "sent" ? unconfirmed() : finish("no", "Cancelled", "The link is burned. Nothing was sent.");
+const cancel = () => (stage === "sent" ? unconfirmed() : finish("no", "Cancelled", "The link is burned. Nothing was sent."));
+
+$("x").onclick = cancel;
 
 $("again").onclick = () => l.reload();
 
@@ -189,6 +193,11 @@ loadSecretLib()
     () => (lib = null),
   )
   .then(measure);
+
+// A page that is leaving keeps nothing: the link is burned, and the key and the secret are overwritten.
+onpagehide = () => {
+  if (stage !== "edit") cancel();
+};
 
 onbeforeunload = (ev) => {
   if (/waiting|proving|sent/.test(stage)) {

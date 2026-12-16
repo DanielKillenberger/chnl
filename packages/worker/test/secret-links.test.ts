@@ -6,7 +6,7 @@ import { createECDH, createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
 import {
@@ -31,6 +31,7 @@ import {
   utf8,
 } from "../src/ui/secret-crypto.js";
 import { secretCsp } from "../src/ui/pages.js";
+import { SEO_PAGE_PATHS } from "../src/ui/seo-pages.js";
 import * as ref from "./secret-reference.js";
 
 const ID = "IBrFaKXiZR4wMzPD";
@@ -39,6 +40,10 @@ const SECRET = "DATABASE_URL=postgres://app:pässwörd-🔑@db.internal/prod\nAP
 const newKey = () => new Uint8Array(randomBytes(32));
 /** openSecret overwrites the pickup's ML-KEM key, so a test that tries several frames hands it a copy each time. */
 const fresh = (pickup: Pickup): Pickup => ({ ...pickup, kem: pickup.kem.slice() });
+const V1 = "chnl.dev/s v1";
+/** A frame exactly as the v1 pages sent it from recipient to sender: READY and ACK, both empty, under k_open with v1 associated data. */
+const v1Frame = (key: Uint8Array, type: number) =>
+  ref.sealFrame(ref.hkdf(key, `${V1} open\n${ID}`), ID, type, new Uint8Array(), new Uint8Array(), V1);
 const flip = (frame: Uint8Array, index: number) => {
   const copy = frame.slice();
   copy[index]! ^= 1;
@@ -91,6 +96,25 @@ describe("live secret links: chnl.dev/s v2 frames", () => {
     expect(Buffer.from(h1.pkS).equals(Buffer.from(h2.pkS))).toBe(false);
     expect(Buffer.from(h1.kemCt).equals(Buffer.from(h2.kemCt))).toBe(false);
     expect(s1.ack.extractable).toBe(false);
+  });
+
+  it("overwrites the new ML-KEM secret key when READY cannot be sealed", async () => {
+    // The key never leaves createReady on this path, so the test watches for the overwrite itself.
+    const fill = vi.spyOn(Uint8Array.prototype, "fill");
+    const encrypt = vi.spyOn(crypto.subtle, "encrypt").mockRejectedValueOnce(new Error("refused"));
+    try {
+      await expect(createReady(newKey(), ID)).rejects.toThrow("refused");
+      const wiped = fill.mock.contexts.filter((bytes) => bytes.length === 2400);
+      expect(wiped).toHaveLength(1);
+      expect(wiped[0]!.every((b) => b === 0)).toBe(true);
+    } finally {
+      fill.mockRestore();
+      encrypt.mockRestore();
+    }
+    // Control: 2,400 bytes is the ML-KEM-768 secret key, and a READY that succeeds keeps it for the pickup.
+    const kept = (await createReady(newKey(), ID)).pickup.kem;
+    expect(kept).toHaveLength(2400);
+    expect(kept.some(Boolean)).toBe(true);
   });
 
   it("derives exactly the spec's keys: a sender and a recipient written independently interoperate with the page module, through the ACK", async () => {
@@ -175,7 +199,8 @@ describe("live secret links: chnl.dev/s v2 frames", () => {
       "type byte only": new Uint8Array([FRAME_READY]),
       truncated: frame.subarray(0, frame.length - 1),
       extended: Buffer.concat([frame, new Uint8Array(1)]),
-      "v1 READY (29 bytes, empty plaintext)": ref.sealFrame(ref.hkdf(key, `chnl.dev/s v1 open\n${ID}`), ID, FRAME_READY, new Uint8Array(), new Uint8Array()),
+      "a READY from a v1 page (29 bytes, empty, v1 key and associated data)": v1Frame(key, FRAME_READY),
+      "a v1 key under v2 associated data": ref.sealFrame(ref.hkdf(key, `${V1} open\n${ID}`), ID, FRAME_READY, new Uint8Array(), new Uint8Array(1249)),
       "authentic but one byte short": ref.sealFrame(ref.readyKey(key, ID), ID, FRAME_READY, new Uint8Array(), new Uint8Array(1248)),
       "authentic but one byte long": ref.sealFrame(ref.readyKey(key, ID), ID, FRAME_READY, new Uint8Array(), new Uint8Array(1250)),
     })) {
@@ -184,9 +209,13 @@ describe("live secret links: chnl.dev/s v2 frames", () => {
     // A wrong link key, and the right key on another link.
     await expect(sealSecret(newKey(), ID, frame, padded)).rejects.toThrow();
     await expect(sealSecret(key, OTHER_ID, frame, padded)).rejects.toThrow();
-    // An ACK or SECRET relabelled as READY.
+    // A SECRET in READY's place, as it is and with its type byte rewritten to READY.
     const done = await sealSecret(key, ID, frame, padded);
     await expect(sealSecret(key, ID, done.frame, padded)).rejects.toThrow();
+    const relabelled = done.frame.slice();
+    relabelled[0] = FRAME_READY;
+    await expect(sealSecret(key, ID, relabelled, padded)).rejects.toThrow();
+    await expect(sealSecret(key, ID, relabelled.subarray(0, READY_FRAME_BYTES), padded)).rejects.toThrow();
   });
 
   it("sends nothing when an authentic READY carries a malformed public key", async () => {
@@ -294,9 +323,11 @@ describe("live secret links: chnl.dev/s v2 frames", () => {
     // READY and SECRET cannot stand in for an ACK, and neither can an ACK made from the link key alone.
     await expect(openAck(sealed.ack, ID, ready.frame)).rejects.toThrow();
     await expect(openAck(sealed.ack, ID, sealed.frame)).rejects.toThrow();
-    for (const forged of [ref.readyKey(key, ID), ref.hkdf(key, `chnl.dev/s v1 open\n${ID}`), key]) {
+    for (const forged of [ref.readyKey(key, ID), ref.hkdf(key, `${V1} open\n${ID}`), key]) {
       await expect(openAck(sealed.ack, ID, ref.sealFrame(forged, ID, FRAME_ACK, new Uint8Array(), new Uint8Array()))).rejects.toThrow();
     }
+    // The ACK a v1 page would send, v1 key and v1 associated data.
+    await expect(openAck(sealed.ack, ID, v1Frame(key, FRAME_ACK))).rejects.toThrow();
     // The ACK of another handoff under the same link key and ID.
     const other = await createReady(key, ID);
     const otherSealed = await sealSecret(key, ID, other.frame, padSecret(utf8.encode(SECRET)));
@@ -511,10 +542,8 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       [`/${id}`],
       [`/${id}`, { headers: { accept: "text/plain" } }],
       ["/amber-lynx-4k9"],
-      ["/how-it-works"],
-      ["/security"],
-      ["/guides"],
-      ["/guides/claude-code-to-codex"],
+      // Every doc page the Worker registers, from the list its router and sitemap use.
+      ...SEO_PAGE_PATHS.map((path): [string] => [path]),
       ["/llms.txt"],
       ["/llms-full.txt"],
       ["/robots.txt"],
@@ -541,7 +570,9 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       expect([301, 302, 303, 307, 308], label).not.toContain(res.status);
       expect(res.headers.get("x-content-type-options"), label).toBe("nosniff");
       expect(res.headers.get("content-type") ?? "", label).not.toMatch(javascript);
+      if (SEO_PAGE_PATHS.includes(path)) expect(res.status, label).toBe(200);
     }
+    expect(SEO_PAGE_PATHS).toEqual(expect.arrayContaining(["/how-it-works", "/security", "/guides", "/guides/multi-agent-rooms"]));
     // The one redirect the Worker serves leads to a same-origin path that is in the list above.
     const ico = await fetch(`${origin}/favicon.ico`, { redirect: "manual" });
     expect(ico.status).toBe(301);
@@ -624,7 +655,8 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
           "It can't erase the recipient's screen, clipboard or copies",
           // Forward secrecy, with its limits beside it.
           "both browsers discard their one-time keys after the handoff, so recorded traffic plus the used link is not enough to decrypt it, even for a future quantum computer",
-          "This covers a finished handoff, not a link that still waits, and browsers can only discard keys best effort.",
+          "This covers a finished handoff, not a link that still waits: someone who holds it and controls the connection can pose as the other side.",
+          "Browsers can only discard keys best effort.",
           "You trust chnl.dev to serve this page and its script",
           "The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
         ]) {
@@ -674,8 +706,21 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
     expect(long["docs/architecture.md"]).toContain('`k_seal = HKDF-SHA256(ss_c || ss_pq || K, salt = empty, info = "chnl.dev/s v2 seal\\n" || th)`');
     expect(long["docs/architecture.md"]).toContain("`GET /secret.<sha256-hex>.js`");
     // The two doc pages have a few bytes each: the claim there is scoped to an opened link.
-    expect(await text("/security")).toContain('<a href="/s">secret link</a>: one-time ECDH P-256 + ML-KEM-768 keys, forward-secret once opened.');
-    expect(await text("/how-it-works")).toContain('<a href="/s">one-time secret link</a>: live, browser to browser, never stored, forward-secret once opened.');
+    // The two doc pages are within a few bytes of their 16 KiB budget: the claim there names the
+    // key exchange and is scoped to an opened link, and says outright that a waiting one is not covered.
+    expect(await text("/security")).toContain(
+      '<a href="/s">secret link</a>: one-time ECDH P-256 + ML-KEM-768 keys, forward-secret once opened, not while it waits.',
+    );
+    expect(await text("/security")).toContain("a compromised web origin on the browser invite or secret-link page");
+    expect(await text("/how-it-works")).toContain(
+      '<a href="/s">one-time secret link</a>: browser to browser, never stored, forward-secret once opened (ECDH P-256 + ML-KEM-768), not while it waits.',
+    );
+    // No page claims forward secrecy without a limit beside it: the footer of both secret pages names the key exchange instead.
+    for (const path of ["/s", `/s/${ID}`]) {
+      const html = await text(path);
+      expect(html, path).toContain("ECDH P-256 + ML-KEM-768 · Zero server storage");
+      expect(html.replace(/<details>[\s\S]*?<\/details>/, ""), path).not.toMatch(/forward.secre/i);
+    }
     for (const path of ["/security", "/how-it-works", "/"]) expect(await text(path), path).not.toMatch(/no forward secrecy/i);
   });
 

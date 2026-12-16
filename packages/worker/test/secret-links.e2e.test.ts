@@ -482,6 +482,135 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
     }
   }, 60_000);
 
+  const leave = (page: Page) => page.evaluate(() => dispatchEvent(new Event("pagehide")));
+  const settle = (page: Page) => page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+
+  it("burns the link and keeps nothing when the sender's page is leaving, and holds no link once the secret went out", async () => {
+    // Waiting: leaving burns the link and clears the field that showed it.
+    const alice = await person();
+    const sender = await alice.open();
+    const { link, id } = await createLink(sender);
+    await leave(sender);
+    expect(await heading(sender).textContent()).toBe("Cancelled");
+    expect(await sender.inputValue("#u")).toBe("");
+    expect(await sender.inputValue("#t")).toBe("");
+    expect(alice.traffic.sent).toEqual([]);
+    const late = await (await person()).open();
+    await late.goto(link);
+    await expect.poll(() => heading(late).textContent()).toBe("Already opened or expired");
+    expect(id).toHaveLength(16);
+
+    // Creating: a page that left while the relay was still answering opens no socket afterwards.
+    const carol = await person();
+    let answer = () => {};
+    await carol.context.route("**/api/channels", async (route) => {
+      await new Promise<void>((done) => (answer = done));
+      await route.continue();
+    });
+    const creating = await carol.open();
+    await creating.goto(`${origin}/s`);
+    await creating.fill("#t", SECRET);
+    await creating.click("#go");
+    await expect.poll(() => carol.traffic.requests.filter((r) => r.method() === "POST").length).toBe(1);
+    await leave(creating);
+    expect(await heading(creating).textContent()).toBe("Cancelled");
+    answer();
+    await creating.waitForResponse((res) => res.url().endsWith("/api/channels"));
+    await settle(creating);
+    expect(carol.traffic.sockets).toEqual([]);
+    // The interrupted creation stopped cleanly, not on an error.
+    expect(carol.traffic.problems).toEqual([]);
+    expect(await heading(creating).textContent()).toBe("Cancelled");
+    expect(await creating.isVisible("#end")).toBe(true);
+
+    // Sent, ACK outstanding: the page already holds no link (spec R5), and leaving says what is true.
+    const dave = await person();
+    const sent = await dave.open();
+    const made = await createLink(sent);
+    const opener = await keyedOpener(made.id, made.fragment);
+    expect((await opener.take()).text).toBe(SECRET);
+    await expect.poll(() => dave.traffic.sent.length).toBe(1);
+    expect(await sent.isVisible("#live")).toBe(true);
+    expect(await sent.inputValue("#u")).toBe("");
+    await leave(sent);
+    expect(await heading(sent).textContent()).toBe("Sent, not confirmed");
+    expect(await sent.textContent("#sub")).toBe(UNCONFIRMED);
+  }, 60_000);
+
+  it("sends no READY when the recipient's page leaves while its socket is still opening", async () => {
+    const alice = await person();
+    const bob = await person();
+    const sender = await alice.open();
+    const { link } = await createLink(sender);
+
+    // Hold the socket's open event back from the page until the test lets it through.
+    await bob.context.addInitScript(() => {
+      const w = window as unknown as { opened: Promise<void>; sawOpen(): void; letOpen: Promise<void>; releaseOpen(): void };
+      w.opened = new Promise((seen) => (w.sawOpen = seen));
+      w.letOpen = new Promise((go) => (w.releaseOpen = go));
+      const Native = window.WebSocket;
+      window.WebSocket = class extends Native {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          // Registered before the page sets onopen, so it runs first.
+          this.addEventListener("open", (ev) => {
+            if (!ev.isTrusted) return;
+            ev.stopImmediatePropagation();
+            w.sawOpen();
+            void w.letOpen.then(() => this.dispatchEvent(new Event("open")));
+          });
+        }
+      };
+    });
+    const recipient = await bob.open();
+    await recipient.goto(link);
+    await expect.poll(() => recipient.isEnabled("#go")).toBe(true);
+    await recipient.click("#go");
+    await recipient.evaluate(() => (window as unknown as { opened: Promise<void> }).opened);
+
+    await leave(recipient);
+    expect(await heading(recipient).textContent()).toBe("Closed");
+    await recipient.evaluate(() => (window as unknown as { releaseOpen(): void }).releaseOpen());
+    await settle(recipient);
+
+    // The page that dropped its keys asked for nothing, so the sender sent nothing.
+    expect(bob.traffic.sent).toEqual([]);
+    await sender.locator("#end").waitFor({ state: "visible" });
+    expect(await heading(sender).textContent()).toBe("Connection lost");
+    expect(await sender.textContent("#sub")).toContain("Nothing was sent");
+    expect(alice.traffic.sent).toEqual([]);
+  }, 60_000);
+
+  it("gives 'Reveal secret' back, with the link untouched, when the one-time keys cannot be made", async () => {
+    const alice = await person();
+    const bob = await person();
+    const sender = await alice.open();
+    const { link, id } = await createLink(sender);
+    const recipient = await bob.open();
+    await recipient.goto(link);
+    await expect.poll(() => recipient.isEnabled("#go")).toBe(true);
+    await recipient.evaluate(() => {
+      const real = crypto.subtle.generateKey.bind(crypto.subtle);
+      let refused = false;
+      crypto.subtle.generateKey = ((...args: Parameters<typeof real>) =>
+        refused ? real(...args) : ((refused = true), Promise.reject(new Error("refused")))) as typeof crypto.subtle.generateKey;
+    });
+
+    await recipient.click("#go");
+    await expect.poll(() => heading(recipient).textContent()).toBe("Could not start");
+    expect(await recipient.textContent("#go")).toBe("Try again");
+    expect(await recipient.isEnabled("#go")).toBe(true);
+    expect(await recipient.textContent("#sub")).toContain("the link may still work");
+    expect(bob.traffic.sockets).toEqual([]);
+    expect(await status(id)).toMatchObject({ status: "waiting", peer_count: 1 });
+
+    await recipient.click("#go");
+    await recipient.locator("#out").waitFor({ state: "visible" });
+    expect(await recipient.inputValue("#t")).toBe(SECRET);
+    await sender.locator("#end").waitFor({ state: "visible" });
+    expect(await heading(sender).textContent()).toBe("Delivered & burned");
+  }, 60_000);
+
   it("strips the #key at once and keeps 'Reveal secret' disabled while the crypto asset is still loading", async () => {
     const alice = await person();
     const bob = await person();
