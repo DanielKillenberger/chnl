@@ -42,7 +42,7 @@ button{width:100%;height:54px;font-size:18px}button:disabled{opacity:1;backgroun
 .t{width:auto;height:40px;background:none;border:0;color:var(--blue)}
 b{display:inline-block;background:var(--bg);padding:6px 14px;border-radius:24px;margin-top:20px}
 b:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:9px;background:#f59e0b}.ok:before{background:#06bd92}.no:before{background:gray}
-details,small{display:block;margin-top:22px;padding-top:18px;border-top:1px solid var(--line);font-size:15px;color:var(--sub)}
+details,small{display:block;margin-top:22px;border-top:1px solid var(--line);font-size:15px;color:var(--sub)}summary,small{padding-top:18px}
 summary::-webkit-details-marker{display:none}summary:after{content:"";width:7px;height:7px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}[open] summary:after{transform:rotate(225deg)}
 ul{text-align:left;padding-left:20px;margin-bottom:0}li{margin-top:14px}
 footer{gap:10px 20px}footer div{width:100%;text-wrap:balance}footer svg{vertical-align:middle;margin-right:6px}[hidden]{display:none!important}`.replaceAll("\n", "");
