@@ -6,7 +6,7 @@ Read this before storyboarding. Add a dated lesson to the iteration log with eac
 
 **Give the eye one place to land.** Each film tells one story. If two things ask for attention, sequence them or remove one.
 
-- **One active element.** A single headline, message with its attachment, decision or command gets full contrast. Aim for 3–8 words in a headline or transition, one short sentence per bubble and 12 active words or fewer. Cap these cuts at 15. Count the speaker, labels and button within that reading target.
+- **One active element.** A single headline, message with its attachment, decision or command gets full contrast. Aim for 3–8 words in a headline or transition, one short sentence per bubble and 12 active words or fewer. The manifests cap LOCKED IN at 15 active words and NO INSTALL at 12. Count the speaker, labels and button within that reading target.
 - **Anchor every action and line to its speaker.** Remove chrome, borders and secondary copy first. Keep the people on screen throughout human dialogue and handoffs. Hold both developers on the same baseline from the opening through the handoff. Point a speech tail at the speaker and dim the listener and previous line to 0.25 opacity. Move a link from sender to recipient, then light the person pasting it into their agent.
 - **Paste one link. Never show raw CLI commands mid-story.** Show the human pasting a clean `chnl.dev/<slug>#•••` link straight into their agent. Reserve `$ npx -y chnl-dev install` for the final hero card.
 - **At least 50% open space on every frame.** Use the 960×540 design grid at 2×. Headlines run 56–76px and dialogue 34–42px. Leave clear space around the type. Remove tiny secondary copy, Matrix rain, framed dashboards and walls of pills.
