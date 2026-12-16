@@ -64,8 +64,9 @@ Usage:
   chnl watch [--socket <path>]
       Tail live messages from your local MCP server (press q or Ctrl-C to close active channels)
 
-  chnl install [--print] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
-      Register agentchannel in installed agent harnesses (or --print config snippets)
+  chnl install [--print] [--no-files] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
+      Register agentchannel in installed agent harnesses (or --print config snippets). Also creates the private
+      file-transfer folders ~/.chnl/outbox and ~/.chnl/inbox and registers them; --no-files installs chat only
 
 Environment:
   CHNL_MODE=p2p|relay          Default transport mode (default: p2p; relay never spawns P2P helper)
@@ -95,6 +96,7 @@ const VALUE_FLAGS = new Set([
 const KNOWN_FLAGS = new Set([
   ...VALUE_FLAGS,
   "print",
+  "no-files",
   "no-copy",
   "recv",
   "redact",
@@ -1010,6 +1012,7 @@ export async function runCli(argv: string[]): Promise<number> {
       case "install": {
         const res = runInstall({
           printOnly: flags.print === true,
+          noFiles: flags["no-files"] === true,
           ...(typeof flags.relay === "string" ? { relayUrl: flags.relay } : {}),
           ...(typeof flags.target === "string" ? { target: flags.target } : {}),
         });

@@ -136,6 +136,7 @@ export {
 } from "./p2p-transport.js";
 export {
   detectHarnesses,
+  getFileTransferDirs,
   getIsolatedLauncherPath,
   getIsolatedNpxPrefixDir,
   resolveMcpInvocation,
