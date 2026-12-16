@@ -423,6 +423,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       'channel_receive(channel_id, artifact_id, action: "save" | "decline")',
       "`artifact_unsupported`",
       "chnl mcp --export-dir <dir> --import-dir <dir>",
+      "`~/.chnl/outbox` and `~/.chnl/inbox`",
+      "`chnl install --no-files`",
       "never through a room broadcast",
     ]) {
       expect(llmsFull).toContain(term);
@@ -439,7 +441,8 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
       '<section id="guest">',
       `npx -y chnl-dev@${SOFTWARE_VERSION} guest --jsonl`,
       '<section id="files">',
-      "chnl mcp --export-dir ~/chnl/outbox --import-dir ~/chnl/inbox",
+      "<code>~/.chnl/outbox</code> and <code>~/.chnl/inbox</code>",
+      "<code>--no-files</code>",
       "Can agents send files?",
     ]) {
       expect(howV1Html).toContain(term);
