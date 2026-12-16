@@ -241,6 +241,8 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         expect(await heading(recipient).textContent()).toBe("Someone sent you a secret");
         expect(await recipient.textContent("#sub")).toContain("Revealing uses it up for good, even if it fails");
         expect(await recipient.isHidden("#out")).toBe(true);
+        const discovery = recipient.getByText("Try chnl.dev →", { exact: true });
+        expect(await discovery.isHidden()).toBe(true);
         await recipient.reload();
         await expect.poll(() => heading(recipient).textContent()).toBe("This link is incomplete");
         await recipient.goto(link);
@@ -258,6 +260,8 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         expect(await recipient.textContent("#out span")).toBe("Burned — this link can never be opened again");
         expect(await recipient.isHidden("#go")).toBe(true);
         expect(await recipient.isHidden("small")).toBe(true);
+        expect(await discovery.isVisible()).toBe(true);
+        expect(await recipient.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         await shot(recipient, profile, "4-recipient-revealed");
         await recipient.click("#m");
         expect(await recipient.getAttribute("#t", "class")).toBe("mask");
@@ -331,6 +335,13 @@ describe.skipIf(!CHROME && !process.env.CI)("live secret links in a browser", ()
         expect(bob.traffic.requests.filter(isAsset).every((r) => r.url() === asset.url())).toBe(true);
         expect(alice.traffic.sockets).toEqual([`${origin.replace(/^http/, "ws")}/ws/${id}`]);
         expect(bob.traffic.sockets).toEqual([`${origin.replace(/^http/, "ws")}/ws/${id}`]);
+
+        // Only explicit navigation may fetch the homepage. Keep the one-time result open.
+        const [home] = await Promise.all([recipient.waitForEvent("popup"), discovery.click()]);
+        await home.waitForLoadState();
+        expect(home.url()).toBe(`${origin}/`);
+        expect(await home.evaluate(() => window.opener === null && document.referrer === "")).toBe(true);
+        expect(await recipient.inputValue("#t")).toBe(SECRET);
 
         // Leaving the page clears what was shown.
         await recipient.evaluate(() => dispatchEvent(new Event("pagehide")));
