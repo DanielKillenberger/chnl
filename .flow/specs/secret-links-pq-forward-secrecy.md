@@ -87,7 +87,9 @@ verify READY under k_ready    <-   forward                        <-   READY
 new (sk_s, pk_s); encapsulate; derive k_seal, k_ack
 SECRET                        ->   forward from RAM               ->   decapsulate, ECDH, derive, open, unpad, show
 overwrite K, ss_c, ss_pq, ikm, padded; drop sk_s, k_seal               overwrite K, sk_pq, ss_c, ss_pq, ikm; drop sk_c, k_seal
-verify ACK under k_ack        <-   forward                        <-   ACK, close
+keep k_ack only
+verify ACK under k_ack        <-   forward                        <-   ACK, drop k_ack, close
+drop k_ack
 ```
 
 Still three frames, one in each turn, and the same relay.
@@ -99,7 +101,8 @@ Rows that change against `live-secret-exchange`; every other row there is unchan
 | Surface | Field | Content | Rule |
 | --- | --- | --- | --- |
 | `GET /secret.<sha256-hex>.js` | path | the asset's own SHA-256 | **New.** Static, same bytes for everyone, no Durable Object call. `Content-Type: text/javascript; charset=utf-8`, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`. Any other hash is a 404. |
-| `GET /s`, `GET /s/<id>` | response headers | CSP | `script-src` gains `'self'` beside the inline script's hash. The script tag carries `integrity="sha256-…"` of the asset. |
+| `GET /s`, `GET /s/<id>` | response headers | CSP | `script-src` gains `'self'` beside the inline script's hash. The inline script names the asset's path and its `sha256-…` integrity value. |
+| Page requests (`v1` invariant 1) | request list | adds `GET /secret.<sha256-hex>.js` | Each page with a usable `#key` (recipient) or on load (sender) requests the asset once, same origin, no credentials beyond what the page itself sends. The `#fragment` is in no part of that request. |
 | WS frame `READY` | 1,278 bytes | type, nonce, ciphertext of `pk_c \|\| pk_pq`, tag | Recipient to sender. Proves the `#key` and carries the one-time public keys, encrypted. |
 | WS frame `SECRET` | 1,182 + padded bytes | type, `pk_s`, `kem_ct`, nonce, ciphertext, tag | Sender to recipient, once, only after a valid `READY`. A multiple of 1024 plus 1,182; at most 34,974 bytes. `pk_s` and `kem_ct` are public values, fresh per frame. |
 | WS frame `ACK` | 29 bytes | type, nonce, tag | Recipient to sender, under `k_ack`. |
@@ -114,7 +117,7 @@ No new HTTP parameter, header, cookie, storage key or MCP field. `packages/cli` 
 | Worker `GET /secret.<hash>.js` | serves the crypto asset | **new** |
 | Worker `POST /api/channels`, `GET /api/channels/<id>`, `WS /ws/<id>` | used as-is | none |
 | `ChannelRoom` | forwards three binary frames; 1:1 frame limit is 900 KiB (`MAX_RELAY_FRAME_BYTES`) | none |
-| Every other Worker response (`/`, `/<id>`, doc pages, `llms*.txt`, `robots.txt`, `sitemap.xml`, `/favicon.svg`, `/og.png`, `/doc.<hash>.css`, API JSON, 404) | same origin as the pages, so `script-src 'self'` could name them | none; each already sends `nosniff` with a non-script type, verified by a test (R9) |
+| Every other Worker response (`/`, `/<id>`, doc pages, `llms*.txt`, `robots.txt`, `sitemap.xml`, `/favicon.svg`, `/og.png`, `/doc.<hash>.css`, API JSON, 404) | same origin as the pages, so `script-src 'self'` could name them | none; each content-bearing response already sends `nosniff` with a non-script type, and the one redirect (`/favicon.ico`) leads to one that does; verified by a test (R9) |
 | `packages/cli` (Shield hint, `scanSecrets`) | points people to `/s` | none |
 
 ## Acceptance Criteria
@@ -125,15 +128,16 @@ No new HTTP parameter, header, cookie, storage key or MCP field. `packages/cli` 
 - **R2:** The sender sends nothing unless `READY` verifies under `k_ready`, is exactly 1,278 bytes, and both public keys are well formed (`pk_c`: 65 bytes, leading `0x04`, a point on P-256; `pk_pq`: accepted by ML-KEM-768 encapsulation). A wrong `#key`, a tampered or truncated `READY`, or a malformed public key ends in **Used up, nothing sent** with zero frames sent.
 - **R3:** The recipient shows nothing and sends no `ACK` unless `SECRET` opens under the `k_seal` it derived itself. A changed `pk_s`, `kem_ct`, nonce, ciphertext or tag, a frame from another channel or handoff, a wrong length, bad padding or invalid UTF-8 ends in **Reveal failed, link used up**.
 - **R4:** The sender shows **Delivered & burned** only after an `ACK` that verifies under `k_ack`.
-- **R5:** After `SECRET` is sent (sender) or processed (recipient), and on every final state and `pagehide`, the page overwrites `K`, the ML-KEM secret key, both shared secrets, `ikm` and the padded plaintext, and drops its references to the ECDH private key and the derived keys. A retry after **Could not connect** generates new key pairs.
+- **R5:** Right after `SECRET` is sent (sender) or processed (recipient), the page overwrites `K`, the ML-KEM secret key, both shared secrets, `ikm` and the padded plaintext, and drops its references to the ECDH private key and `k_seal`. The sender keeps exactly one thing, `k_ack`, until the `ACK` is checked or the page reaches a final state; the recipient uses `k_ack` once for the `ACK` and drops it. Every final state and `pagehide` clears whatever is still held. A retry after **Could not connect** generates new key pairs.
 - **R6 `[inferred]`:** The protocol label is `chnl.dev/s v2`, continuing the `v1` label, where the request wrote `chnl-secret-v2` as an example.
 - **R7 `[inferred]`:** The classical half is ECDH P-256 in native WebCrypto, not X25519. See Decision Context for the measurement behind this.
 
 ### Delivery of the crypto code
 
-- **R8:** ML-KEM-768 and the protocol functions ship as one script at `/secret.<sha256-hex>.js`, built from `@noble/post-quantum` and served with the headers in the wire inventory. Both pages load it with a `<script src>` that carries its `integrity` hash, placed before the inline page script. `GET` and `HEAD` work; a wrong hash is a 404.
-- **R9:** CSP for both pages is `default-src 'none'; script-src 'self' '<inline hash>'; …` with every other directive unchanged. A test fetches every same-origin route the Worker serves and asserts each sends `X-Content-Type-Options: nosniff`, and that only the asset has a JavaScript content type.
-- **R10:** The recipient page stays under 10,240 bytes and the sender page under 11,264 bytes. The asset stays under 32 KiB (32,768 bytes) uncompressed. If the asset does not load, the sender page says so and creates no link, and the recipient page still strips the `#key` from the address bar, opens no socket and says to open the complete link again.
+- **R8:** ML-KEM-768 and the protocol functions ship as one script at `/secret.<sha256-hex>.js`, built from `@noble/post-quantum` and served with the headers in the wire inventory. `GET` and `HEAD` work; a wrong hash is a 404. The inline page script stays the only script in the markup and runs first. It loads the asset itself, by inserting a script element with the asset's path and its `integrity` hash, both compiled into the inline script, so the CSP hash of the inline script also fixes which asset may run.
+- **R8a:** The recipient page reads and strips the `#key` in its first statements, before it asks for the asset and whether or not the asset ever arrives. A browser test holds the asset request open and asserts that the address bar already shows no fragment, that **Reveal secret** is still disabled, and that no socket was opened. A missing or malformed `#key` still shows **This link is incomplete** with no request beyond the page and its icon: the asset is not requested for it.
+- **R9:** CSP for both pages is `default-src 'none'; script-src 'self' '<inline hash>'; …` with every other directive unchanged. A test fetches every same-origin route the Worker serves, without following redirects. Every response that carries content (any status but a redirect) must send `X-Content-Type-Options: nosniff`, and only the asset may have a JavaScript content type. The one redirect, `/favicon.ico`, must point at a same-origin path that is itself in the list.
+- **R10:** The recipient page stays under 10,240 bytes and the sender page under 11,264 bytes. The asset stays under 32 KiB (32,768 bytes) uncompressed. While the asset is loading, **Create live secret link** and **Reveal secret** stay disabled. If it fails to load, the sender page says so and creates no link, and the recipient page opens no socket and says to open the complete link again; neither burns a link.
 
 ### PR #31 nits
 
@@ -151,16 +155,16 @@ No new HTTP parameter, header, cookie, storage key or MCP field. `packages/cli` 
 
 ### Verification
 
-- **R16 (forward secrecy):** A test records all three frames of a real exchange and hands an attacker function the frames, `K` and `id`. It asserts the attacker can open `READY` and read every public value, and that every key it can derive fails to open `SECRET`: the `v1` derivation, `k_ready`, and the `v2` derivation with the ECDH secret right and the ML-KEM secret unknown (a quantum break of P-256), with the ML-KEM secret right and the ECDH secret unknown, and with neither. A control with both secrets opens it, which proves the attacker's derivation is the real one. Two exchanges under the same `K` and `id` yield different `SECRET` keys.
+- **R16 (forward secrecy, in Node):** The test file carries its own implementation of the `v2` key schedule, written from this spec with `node:crypto` and `@noble/post-quantum` directly and sharing no derivation code with the page module. It plays each side against the module: as recipient it builds `READY`, takes the module's `SECRET` and opens it with keys it derived itself; as sender it seals a `SECRET` the module's recipient opens. That is the expected result computed independently, and it fails if the module leaves out or reorders any input of the key schedule. With the one-time secrets of such an exchange in hand, the test then plays the recorder: given all three frames, `K` and `id` it opens `READY` and reads every public value, and each key it can derive fails to open `SECRET`: the `v1` derivation, `k_ready`, and the `v2` derivation with the ECDH secret right and the ML-KEM secret unknown (a quantum break of P-256), with the ML-KEM secret right and the ECDH secret unknown, and with neither. The same derivation with both secrets opens it, which proves the failures come from the missing secrets. Two exchanges under the same `K` and `id` yield different `SECRET` keys.
 - **R17 (tampering):** Tests flip bytes in each region of `READY` (the sender sends nothing), swap in a different valid `pk_s` and a different valid `kem_ct`, flip bytes in each region of `SECRET`, replay a `SECRET` from another handoff, and feed malformed public keys (wrong length, off-curve point, compressed point, ML-KEM key with a coefficient out of range). Each fails with no plaintext returned and, for `READY`, no frame produced.
 - **R18:** Existing coverage holds on `v2`: wrong `#key`, second opener refused, plain `GET`/`HEAD` and text fetches leave a link waiting, headers of both pages, byte budgets. Asset tests cover R8 and R9.
-- **R19:** The headless browser test (`secret-links.e2e.test.ts`, Worker started with `persist: false`) passes locally and in CI on `v2`: the two-tab handoff at `1280x900` and `390x844` with the new frame sizes, the recorded-traffic attack of R16 run against the frames the two browsers actually exchanged, the `202` case of R13, and no console error, page error, CSP violation or failed request in any page of the handoff. Desktop and mobile screenshots, light and dark, land in `.flow/evidence/secret-links-pq-forward-secrecy/`.
+- **R19:** The headless browser test (`secret-links.e2e.test.ts`, Worker started with `persist: false`) passes locally and in CI on `v2`: the two-tab handoff at `1280x900` and `390x844` with the new frame sizes, the recorder's attack against the frames the two browsers actually exchanged (with the frames, `K` and `id` it opens `READY`, which proves the recording and the key are the real ones, and then fails to open `SECRET` with the `v1` derivation, with `k_ready`, and with the `v2` derivation fed all-zero shared secrets; the control with the real one-time secrets exists only in R16, because the browsers never expose them), the held-asset case of R8a, the `202` case of R13, and no console error, page error, CSP violation or failed request in any page of the handoff. Desktop and mobile screenshots, light and dark, land in `.flow/evidence/secret-links-pq-forward-secrecy/`.
 - **R20:** `pnpm typecheck && pnpm build && pnpm test`, `node scripts/check-plugin-manifests.mjs` and `cargo test --manifest-path crates/chnl-p2p/Cargo.toml` pass.
 
 ## Boundaries
 
 - No change to `ChannelRoom`, the room wire format, the agent protocol, any MCP tool, or anything stored on a server.
-- No `v1` compatibility path. A link created on a `v1` page fails closed against a `v2` page (see Decision Context, rollout).
+- No `v1` compatibility path. A link from a tab that still runs the `v1` page fails closed against a `v2` page until that tab is reloaded (see Decision Context, rollout).
 - No extra round trip, no key confirmation message before `SECRET`, no passphrase, no long-term keys, no change to the 60-minute lifetime, padding, size limit or page states.
 - No npm version bump, publish, deploy or merge.
 
@@ -181,14 +185,14 @@ No new HTTP parameter, header, cookie, storage key or MCP field. `packages/cli` 
 
 - **ECDH P-256 through WebCrypto, not X25519.** The request allowed either and asked which is smaller and cleaner. P-256 adds zero bytes, runs natively in constant time, keeps its private key in a non-extractable `CryptoKey` that page script never sees, and works in every supported browser. X25519 from the workspace library would double the asset and do the scalar multiplication in JavaScript big integers; native X25519 would lock out browsers older than the versions above, and a recipient's device is not ours to choose. The cost is that secret links do not use the same classical curve as agent channels (X25519). Both are standard, and the post-quantum half is the same ML-KEM-768 from the same library. The docs name what is implemented: ECDH P-256 + ML-KEM-768.
 - **`script-src 'self'` plus Subresource Integrity.** `'self'` is the form every browser enforces. It is safe here because the page has no markup injection point (`v1` invariant 7) and every other same-origin response is `nosniff` with a non-script type, which R9 pins with a test. The `integrity` attribute comes from the `no-store` page, so a stale or poisoned copy of the year-cached asset does not run.
-- **The asset holds the crypto, the page keeps its logic inline.** The inline script stays hash-pinned and still runs when the asset fails, so the recipient page strips the `#key` from the address bar in every case (R10). One asset serves both pages.
+- **The asset holds the crypto, the page keeps its logic inline and runs first.** A script tag for the asset ahead of the inline script would make the browser wait for the asset before running anything, and the `#key` would sit in the address bar for as long as a slow asset takes (design review, S1). The inline script therefore strips the `#key` first and then inserts the script element for the asset. It carries the asset's path and integrity value, so the CSP hash of the inline script pins the asset too. One asset serves both pages.
 - **The transcript hash goes in HKDF `info`, with an empty salt.** The transcript contains values an attacker on the path chooses. `info` is the input HKDF defines for context; the salt stays the fixed default so the extract step never takes attacker-chosen input. The input key material is `ss_c || ss_pq || K`, the same order as agent channels (`ss_x || ss_pq || psk`).
 - **`READY` is encrypted, not only authenticated.** One AEAD call both proves the `#key` and carries the public keys, with the same frame code as `ACK`. Someone without the link cannot see the public keys either; nothing relies on that.
 - **`pk_s` and `kem_ct` are authenticated through the key, not through AAD.** Both feed `th` and the shared secrets, so any change yields a different `k_seal` and the tag fails. AAD stays the uniform version, channel and type string.
 - **No key confirmation before `SECRET`.** The sender cannot know the recipient kept its private keys; it knows the public keys came from a holder of the `#key`. A fourth frame would buy nothing the `ACK` does not already report.
 - **A holder of the `#key` can send weak public keys.** For example an ML-KEM key of all zeros passes the range check. That party weakens only a handoff it is itself the recipient of, and already holds the link.
 - **`K` stays in memory until pickup.** The alternative, mixing a `K`-derived value instead, keeps an equally sensitive byte array for the same time and adds a step.
-- **Rollout.** A link whose sender tab loaded the `v1` page before a deploy, opened on the `v2` page after it (or the reverse), fails closed as **Used up, nothing sent**. The window is the 60-minute lifetime of links waiting at deploy time. No compatibility path is built for it; the PR says so.
+- **Rollout.** A sender tab that loaded the `v1` page before a deploy keeps speaking `v1` for as long as it stays open: a link already waiting at deploy time, and any link that tab creates later, even hours later, because the 60 minutes start when a link is created. Opened on the `v2` page, such a link fails closed as **Used up, nothing sent**, and nothing is sent. The reverse (a recipient tab left at the gate from before the deploy, opening a `v2` link) fails the same way. The remedy is to reload `/s` and create a new link. No compatibility path is built for it (design review, S4); the PR says so.
 
 ### Rejected
 
@@ -204,11 +208,11 @@ No new HTTP parameter, header, cookie, storage key or MCP field. `packages/cli` 
 
 ## Open Questions
 
-None blocking. Two choices are the operator's to overrule, both recorded above: ECDH P-256 in place of X25519 (R7), and failing closed for links that straddle the deploy.
+None blocking. Two choices are the operator's to overrule, both recorded above: ECDH P-256 in place of X25519 (R7), and failing closed, with no fallback, for tabs that still run the `v1` page after the deploy.
 
 ## Digest
 
-- **`[inferred]`:** the label `chnl.dev/s v2` (R6); ECDH P-256 through WebCrypto as the classical half, because X25519 from the workspace library measured 25 KB, not 2 KB (R7); `script-src 'self'` with Subresource Integrity instead of a hash-only pin (R9); the asset path `/secret.<sha256-hex>.js` and its 32 KiB budget (R8, R10); the page behaviour when the asset fails to load (R10); `K` held as bytes until pickup; no `v1` fallback during rollout.
+- **`[inferred]`:** the label `chnl.dev/s v2` (R6); ECDH P-256 through WebCrypto as the classical half, because X25519 from the workspace library measured 25 KB, not 2 KB (R7); `script-src 'self'` with Subresource Integrity instead of a hash-only pin (R9); the asset path `/secret.<sha256-hex>.js` and its 32 KiB budget (R8, R10); the page behaviour when the asset fails to load (R10); `K` held as bytes until pickup; no `v1` fallback for tabs left open across the deploy.
 - **Thesis:** each pickup runs a one-time ECDH P-256 + ML-KEM-768 exchange inside the existing three frames and mixes it with the `#key`, so the used link alone no longer decrypts anything.
 - **Criteria at a glance:** protocol R1 to R7; asset and CSP R8 to R10; PR #31 nits R11 to R13; docs and untouched packages R14, R15; attack tests, browser run and gates R16 to R20.
 - **In:** the two page scripts, the crypto module, one new static asset route, CSP, copy, docs, tests. **Out:** `ChannelRoom`, storage, `packages/cli`, versions, a `v1` fallback, publish, deploy, merge.
