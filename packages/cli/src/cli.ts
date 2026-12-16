@@ -47,8 +47,9 @@ const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quant
 (CLI alias: agentchannel)
 
 Usage:
-  chnl mcp [--relay <url>] [--mode p2p|relay] [--guard standard|strict]
-      Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_leave, channel_close)
+  chnl mcp [--relay <url>] [--mode p2p|relay] [--guard standard|strict] [--export-dir <dir>] [--import-dir <dir>]
+      Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_leave, channel_close,
+      channel_share, channel_receive). File transfer is off unless --export-dir (send) or --import-dir (receive) is set
 
   chnl open [--purpose "<topic>"] [--max-peers 2..16] [--name "<label>"] [--send "<msg>"] [--redact] [--ttl 30m] [--mode p2p|relay] [--guard standard|strict] [--relay <url>] [--no-copy]
       Open a channel or multi-agent room interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
@@ -69,6 +70,8 @@ Usage:
 Environment:
   CHNL_MODE=p2p|relay          Default transport mode (default: p2p; relay never spawns P2P helper)
   CHNL_GUARD=standard|strict   Default local guard mode (default: standard; outbound DLP + inbound hygiene)
+  CHNL_EXPORT_DIR=<dir>        Folder channel_share may read approved text files from (chnl mcp only)
+  CHNL_IMPORT_DIR=<dir>        Folder channel_receive saves approved files into (chnl mcp only)
 `;
 
 const VALUE_FLAGS = new Set([

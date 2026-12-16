@@ -14,6 +14,7 @@ import {
   WATCH_STYLE_HASH,
   WatchHttpServer,
 } from "../src/index.js";
+import { openWatchStream } from "./harness.js";
 
 function rawHttpRequest(options: {
   port: number;
@@ -1118,5 +1119,36 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
         expect(res.status, `${method} ${path}`).toBe(404);
       }
     }
+  });
+
+  it("v1.0.0: lists an open approval only until it is answered", async () => {
+    const srv = new WatchHttpServer({ onCloseChannel: () => {} });
+    cleanups.push(() => srv.stop());
+    const channelId = "amber-lynx-4k9";
+    const watchUrl = await srv.registerChannel({
+      channelId,
+      status: "connected",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    const answered = srv.recordAwaiting(channelId, "Awaiting approval · Outbound message");
+    const live = await openWatchStream(watchUrl);
+    cleanups.push(() => live.close());
+    const shown = await live.next((e) => e.type === "notice" && e.kind === "awaiting_approval");
+    expect(shown.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(shown.text).toBe("Awaiting approval · Outbound message");
+
+    srv.recordAwaiting(channelId, "Awaiting approval · File share");
+    answered();
+    expect((await live.next((e) => e.type === "notice_done")).id).toBe(shown.id);
+
+    // A viewer that connects later sees only the approval that is still open.
+    const later = await openWatchStream(watchUrl);
+    cleanups.push(() => later.close());
+    expect((await later.next((e) => e.type === "notice")).text).toBe("Awaiting approval · File share");
+    expect(later.all.filter((e) => e.type === "notice" || e.type === "notice_done")).toHaveLength(1);
+
+    // Answering after the channel is gone, or for an unknown channel, does nothing.
+    expect(() => srv.recordAwaiting("solar-otter-7m2", "Awaiting approval · Outbound message")()).not.toThrow();
   });
 });

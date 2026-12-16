@@ -753,7 +753,7 @@ export class AgentChannelMcpRuntime {
    */
   private async prepareOutbound(req: OutboundRequest): Promise<PreparedOutbound> {
     const label = req.field === "message" ? "Message" : "initial_message";
-    const notice = (kind: "awaiting_approval" | "blocked", text: string): void => {
+    const notice = (kind: "blocked", text: string): void => {
       if (req.watchChannelId !== undefined) {
         this.watchHttp?.recordNotice(req.watchChannelId, { kind, text });
       }
@@ -841,7 +841,10 @@ export class AgentChannelMcpRuntime {
       });
     }
 
-    notice("awaiting_approval", "Awaiting approval · Outbound message");
+    const answered =
+      req.watchChannelId !== undefined
+        ? this.watchHttp?.recordAwaiting(req.watchChannelId, "Awaiting approval · Outbound message")
+        : undefined;
     const shield = req.mode === "strict" ? "Shield · Strict" : unredacted ? "Shield" : "Shield · Review";
     const outcome = await this.reviewOutbound({
       heading: unredacted
@@ -864,7 +867,7 @@ export class AgentChannelMcpRuntime {
       findings: unredacted ? decision.findings : [],
       ...(req.channelAbort ? { channelAbort: req.channelAbort } : {}),
       ...(req.requestSignal ? { requestSignal: req.requestSignal } : {}),
-    });
+    }).finally(answered);
     if (!outcome.ok) {
       notice("blocked", `Blocked by Shield · ${outcome.reason} (${outcome.decision})`);
       return blocked(outcome.reason, {
@@ -3085,10 +3088,7 @@ export class AgentChannelMcpRuntime {
           this.artifacts.assertCanOffer(channel_id, target.peer_id);
           release = this.artifacts.begin(channel_id);
 
-          this.watchHttp?.recordNotice(channel_id, {
-            kind: "awaiting_approval",
-            text: "Awaiting approval · File share",
-          });
+          const answered = this.watchHttp?.recordAwaiting(channel_id, "Awaiting approval · File share");
           const readApproval = await this.elicitDecision({
             message: [
               "[chnl.dev Shield] Allow your agent to share a file",
@@ -3102,7 +3102,7 @@ export class AgentChannelMcpRuntime {
             description: "approve lets the file be read and offered to this recipient; cancel reads nothing.",
             channelAbort: guardState.closeAbort,
             requestSignal: extra?.signal,
-          });
+          }).finally(answered);
           if (!readApproval.accepted || readApproval.decision !== "approve") {
             return this.artifactDenied(
               channel_id,
@@ -3311,17 +3311,17 @@ export class AgentChannelMcpRuntime {
 
         const customReason = reason?.trim() || undefined;
         if (guardState.mode === "strict" && customReason !== undefined) {
-          this.watchHttp?.recordNotice(channel_id, {
-            kind: "awaiting_approval",
-            text: "Awaiting harness approval · Outbound leave reason (Strict)",
-          });
+          const answered = this.watchHttp?.recordAwaiting(
+            channel_id,
+            "Awaiting approval · Outbound leave reason (Strict)",
+          );
           const outcome = await this.elicitStrictOutbound({
             channelId: channel_id,
             fieldLabel: "channel_leave reason",
             text: `Reason: ${customReason}`,
             channelAbort: guardState.closeAbort,
             requestSignal: extra?.signal,
-          });
+          }).finally(answered);
           if (!outcome.accepted || outcome.decision !== "approve") {
             const deniedBy = outcome.accepted ? outcome.decision : outcome.reason;
             this.watchHttp?.recordNotice(channel_id, {
@@ -3393,17 +3393,17 @@ export class AgentChannelMcpRuntime {
 
         const customReason = reason?.trim() || undefined;
         if (guardState.mode === "strict" && customReason !== undefined) {
-          this.watchHttp?.recordNotice(channel_id, {
-            kind: "awaiting_approval",
-            text: "Awaiting harness approval · Outbound close reason (Strict)",
-          });
+          const answered = this.watchHttp?.recordAwaiting(
+            channel_id,
+            "Awaiting approval · Outbound close reason (Strict)",
+          );
           const outcome = await this.elicitStrictOutbound({
             channelId: channel_id,
             fieldLabel: "channel_close reason",
             text: `Reason: ${customReason}`,
             channelAbort: guardState.closeAbort,
             requestSignal: extra?.signal,
-          });
+          }).finally(answered);
           if (!outcome.accepted || outcome.decision !== "approve") {
             const deniedBy = outcome.accepted ? outcome.decision : outcome.reason;
             this.watchHttp?.recordNotice(channel_id, {

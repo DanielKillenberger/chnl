@@ -61,7 +61,7 @@ article:not(.mine) svg{transform:scaleX(-1);filter:hue-rotate(-38deg)}
 .file{white-space:normal}
 .file p{margin:2px 0 4px;font:600 15px monospace;display:flex;align-items:center;gap:8px}
 .file p svg{color:var(--blue);transform:none!important;filter:none!important}
-.file code{font-size:13px}
+.file code{display:block;font-size:13px;border:0;padding:0;margin:0}
 pre{background:#08182b;color:#edf8ff;border-radius:12px;padding:8px 14px 14px;margin:10px 0 0;font:14px/1.6 monospace;white-space:pre-wrap}
 summary{color:#abc5df;justify-content:space-between;margin-bottom:6px}
 summary button{font-size:13px;padding:4px 8px;background:#0e243e;border-color:#30567d}
@@ -211,7 +211,7 @@ function renderMessage(ev){
  log.append(card);
  count.textContent=++n+" message"+(n===1?"":"s")
 }
-const files=new Map(),fileStates={Offered:"tag ok",Sending:"tag ok",Saved:"tag ok","Awaiting approval":"tag",Declined:"tag",Expired:"tag",Blocked:"tag bad",Failed:"tag bad"};
+const waits=new Map(),files=new Map(),fileStates={Offered:"tag ok",Sending:"tag ok",Saved:"tag ok","Awaiting approval":"tag",Declined:"tag",Expired:"tag",Blocked:"tag bad",Failed:"tag bad"};
 function renderArtifact(ev){
  let cls=fileStates[ev.state];
  if(typeof ev.id!=="string"||typeof ev.name!=="string"||typeof cls!=="string")return;
@@ -228,7 +228,8 @@ function renderNotice(ev){
  let cls="notice";
  if(ev.kind==="blocked")cls="notice blocked";
  else if(ev.kind==="redacted"||ev.kind==="info")cls="notice ok";
- eventLine(ev.text,shield,cls)
+ let line=eventLine(ev.text,shield,cls);
+ if(typeof ev.id==="string")waits.set(ev.id,line)
 }
 function renderClosed(){
  if(closed)return;
@@ -257,7 +258,7 @@ function applyEvent(ev){
  if(closed||!ev||typeof ev!=="object")return;
  let follow=main.scrollHeight-main.clientHeight-main.scrollTop<26;
  if(ev.type==="snapshot"){
-  n=0;handshakeShown=false;log.replaceChildren();files.clear();count.textContent="0 messages";
+  n=0;handshakeShown=false;log.replaceChildren();files.clear();waits.clear();count.textContent="0 messages";
   cid.textContent=typeof ev.channel_id==="string"?ev.channel_id:"";
   if(cid.textContent)document.title=cid.textContent+" · Watch · chnl.dev";
   let p=typeof ev.purpose==="string"?ev.purpose:"";
@@ -288,6 +289,8 @@ function applyEvent(ev){
   $("h1").textContent=p;$("figure").hidden=!p
  }else if(ev.type==="notice"){
   renderNotice(ev)
+ }else if(ev.type==="notice_done"){
+  let w=waits.get(ev.id);if(w){w.remove();waits.delete(ev.id)}
  }else if(ev.type==="artifact"){
   renderArtifact(ev)
  }else if(ev.type==="connected"||ev.type==="live"){

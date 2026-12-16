@@ -32,6 +32,8 @@ export interface WatchStatusNotice {
   readonly kind: WatchNoticeKind;
   readonly text: string;
   readonly at: string;
+  /** Local random id of an open approval, so the viewer can take the notice down once it is answered. */
+  readonly id?: string;
 }
 
 export interface WatchReplayMessage {
@@ -181,6 +183,7 @@ function toNoticeEvent(notice: WatchStatusNotice): Record<string, unknown> {
     kind: notice.kind,
     text: notice.text,
     at: notice.at,
+    ...(notice.id !== undefined ? { id: notice.id } : {}),
   };
 }
 
@@ -529,6 +532,37 @@ export class WatchHttpServer {
       bytes: measureNoticeBytes(entry),
     });
     this.broadcast(record, toNoticeEvent(entry));
+  }
+
+  /**
+   * Show that a human approval is open. The returned function takes the notice down once the
+   * approval is answered, so the viewer lists only approvals that are still waiting.
+   */
+  recordAwaiting(channelId: string, text: string): () => void {
+    const record = this.channelsById.get(channelId);
+    if (!record || record.status === "closed") {
+      return () => {};
+    }
+    const notice: WatchStatusNotice = {
+      kind: "awaiting_approval",
+      text,
+      at: new Date().toISOString(),
+      id: randomBytes(8).toString("hex"),
+    };
+    const entry: BufferedWatchEntry = { kind: "notice", notice, bytes: measureNoticeBytes(notice) };
+    this.appendReplay(record, entry);
+    this.broadcast(record, toNoticeEvent(notice));
+    return () => {
+      if (this.channelsById.get(channelId) !== record || record.status === "closed") {
+        return;
+      }
+      const index = record.replay.indexOf(entry);
+      if (index >= 0) {
+        record.replay.splice(index, 1);
+        record.replayBytes = Math.max(0, record.replayBytes - entry.bytes);
+      }
+      this.broadcast(record, { type: "notice_done", id: notice.id });
+    };
   }
 
   /**
