@@ -123,7 +123,11 @@ SECRET                         ->   forward from RAM              ->  decrypt, u
   - **Sent, not confirmed**: the `SECRET` frame went out and the socket closed with no `ACK`. The link is used up; the page says delivery was not confirmed.
   - **Used up, nothing sent**: the link was opened without the right key. The page says nothing was sent and that a new link is needed.
   - Plus **Cancelled**, **Expired**, and **Connection lost**, each stating that nothing was sent.
-- **R9 (recipient):** A gate that explains the link is a one-time live secret, with a prominent **Reveal secret** button. Before the click the gate says that revealing uses the link up for good, even if it fails, so the person opens it only with the complete link. States: a missing or malformed `#key` (no network call); **Already opened or expired**; and one combined failure state for an opener whose reveal did not complete. The unchanged relay closes the opener with the same `1000` / `peer_disconnected` whether the sender rejected a wrong key or left during pickup, so that state says both causes, says nothing was revealed, and says the link is now used up.
+- **R9 (recipient):** A gate that explains the link is a one-time live secret, with a prominent **Reveal secret** button. Before the click the gate says that revealing uses the link up for good, even if it fails, so the person opens it only with the complete link. States:
+  - A missing or malformed `#key`: no network call.
+  - **Already opened or expired**: the status check says so, or the relay refuses the socket (`4004`, `4009`, `4010`).
+  - **Could not connect**: the socket failed before it opened (offline, blocked). Nothing was revealed and the page cannot know whether the relay counted the attempt, so it says the link may still work and offers **Try again** with the key still in memory. A retry on a link that was counted lands in **Already opened or expired**.
+  - **Reveal failed, link used up**: the socket opened and then closed without a valid `SECRET` frame. The unchanged relay closes the opener with the same `1000` / `peer_disconnected` whether the sender rejected a wrong key or left during pickup, so this one state names both causes, says nothing was revealed, and says the link is now used up.
 - **R10:** Each page stays under 10,240 bytes, and every existing byte budget in `worker.test.ts` holds unchanged.
 - **R11 `[inferred]`:** A secret link lives 60 minutes; the sender page says so. The sender must keep the tab open for that time.
 - **R12 `[inferred]`:** The `SECRET` plaintext is padded to a multiple of 1 KiB, so the relay learns a size bucket and not the length of a password.
@@ -139,7 +143,13 @@ SECRET                         ->   forward from RAM              ->  decrypt, u
   - The human review prompt, its choices, and every non-blocked result are unchanged. Metadata blocks (`purpose`, `name`, `reason`, relay and invite URL) are unchanged. Raw secrets are still blocked.
 - **R16:** `GET /s/<id>` and `GET /s` with `Accept: text/plain` or `text/markdown` return constant human-only instructions: show the full link including `#…` to your human, to open in their browser. The HTML pages carry the same instruction in static markup and `<noscript>`, for fetchers that convert HTML without running script.
 - **R17:** A bare `https://chnl.dev/s/<id>#<43-char-key>` passes `scanSecrets` with no finding.
-- **R18:** `skills/chnl/SKILL.md`, `README.md`, `llms.txt`, `llms-full.txt`, `/security`, `/how-it-works`, the home footer, and `docs/architecture.md` describe the feature and its limits: live only, zero server storage, the link is a bearer capability until revealed, and the page origin is trusted.
+- **R18:** `skills/chnl/SKILL.md`, `README.md`, `llms.txt`, `llms-full.txt`, `/security`, `/how-it-works`, the home footer, and `docs/architecture.md` describe the feature and its limits. The detailed list is on `/s` and in `llms-full.txt`, `README.md`, and `docs/architecture.md`; the shorter surfaces link to it. The limits:
+  - Live only: the sender's tab must stay open, and nothing is stored on a server.
+  - The link is a bearer capability until it is opened: whoever opens the complete link first gets the secret.
+  - Burning ends the relay's willingness to connect anyone to that link. It does not erase the recipient's screen, clipboard, or copies.
+  - A used link stays sensitive. There is no forward secrecy: someone who recorded the encrypted frame in transit and later obtains the link can decrypt it.
+  - The page origin is trusted to serve the script.
+  - The relay sees IP addresses, timing, the channel ID, and the size of the secret rounded up to 1 KiB.
 
 ### Release
 
@@ -150,7 +160,7 @@ SECRET                         ->   forward from RAM              ->  decrypt, u
 - **R20:** Worker tests cover: headers on both pages; a plain, `text/plain`, `text/markdown`, and `HEAD` fetch of `/s/<id>` leaves the channel `waiting` with one peer; a second opener is refused; the sender closing before pickup leaves the channel closed with zero frames forwarded; byte budgets.
 - **R21:** Crypto tests cover a round trip and fail-closed behaviour for a wrong key, each tampered frame region, a wrong channel ID, a wrong frame type, a truncated frame, a bad length field, non-zero padding, and an oversized secret.
 - **R22:** CLI tests cover R15 and R17, including that a real secret is still blocked.
-- **R23:** A headless-browser test against a locally started Worker performs a real two-tab handoff: create, reveal, copy, burn, and a third tab sees **Already opened or expired**. It asserts the sender sent zero frames before the recipient clicked, and that the fragment appears in no request. Further cases with a scripted opener on a raw WebSocket: an opener with a wrong key leaves the sender at **Used up, nothing sent** with zero frames sent; an opener that takes the `SECRET` frame and closes without `ACK` leaves the sender at **Sent, not confirmed** and never at **Delivered & burned**; a recipient tab with a wrong key ends in the combined failure state with nothing revealed. Desktop and mobile screenshots land in `.flow/evidence/live-secret-exchange/`.
+- **R23:** A headless-browser test against a locally started Worker performs a real two-tab handoff: create, reveal, copy, burn, and a third tab sees **Already opened or expired**. It asserts the sender sent zero frames before the recipient clicked, and that the fragment appears in no request. Further cases with a scripted opener on a raw WebSocket: an opener with a wrong key leaves the sender at **Used up, nothing sent** with zero frames sent; an opener that takes the `SECRET` frame and closes without `ACK` leaves the sender at **Sent, not confirmed** and never at **Delivered & burned**; a recipient tab with a wrong key ends in **Reveal failed, link used up** with nothing revealed. A recipient tab whose socket cannot connect shows **Could not connect**, the sender stays at waiting, and **Try again** then completes the handoff. Desktop and mobile screenshots land in `.flow/evidence/live-secret-exchange/`.
 - **R24:** `pnpm typecheck && pnpm build && pnpm test`, `node scripts/check-plugin-manifests.mjs`, and `cargo test --manifest-path crates/chnl-p2p/Cargo.toml` pass.
 
 ## Boundaries
