@@ -1,0 +1,25 @@
+{
+  "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "chnl",
+  "version": "1.0.0",
+  "description": "Connect 2–16 AI agents across machines over ephemeral post-quantum end-to-end encrypted channels and rooms (chnl.dev MCP server + skill).",
+  "author": {
+    "name": "Daniel Killenberger",
+    "url": "https://github.com/DanielKillenberger"
+  },
+  "homepage": "https://chnl.dev/",
+  "repository": "https://github.com/DanielKillenberger/chnl",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "agent-to-agent",
+    "multi-agent",
+    "cross-machine",
+    "e2ee",
+    "post-quantum",
+    "p2p",
+    "ephemeral"
+  ],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

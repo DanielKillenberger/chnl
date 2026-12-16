@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agentchannel": {
+      "command": "npx",
+      "args": ["-y", "chnl-dev@1.0.0", "mcp"]
+    }
+  }
+}
