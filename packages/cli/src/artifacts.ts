@@ -9,6 +9,7 @@ import {
   constants as fsConstants,
   existsSync,
   fstatSync,
+  ftruncateSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -298,13 +299,27 @@ function sameFile(a: BigIntStats, b: BigIntStats): boolean {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
+/** Remove `path` only while it still names the file behind `mine`: never an entry this call did not create. */
+function removeIfMine(path: string, mine: BigIntStats): void {
+  try {
+    if (sameFile(lstatSync(path, { bigint: true }), mine)) {
+      unlinkSync(path);
+    }
+  } catch {
+    // Already gone, or no longer reachable under this name.
+  }
+}
+
 /**
  * Write received bytes to a new file with a locally generated name. Never replaces a file.
  * Returns the final path.
  *
  * The descriptor stays open until the file is published, and both the temporary name and the
- * published name are checked against it: if the folder or either entry was swapped meanwhile, the
- * name this call created is removed and the save fails.
+ * published name are checked against it. If the folder or either entry was swapped meanwhile the
+ * save fails and this call undoes exactly what it did: the content is emptied through the
+ * descriptor (wherever the file now sits), the published name is removed if this call's own link
+ * created it, and the temporary name is removed only while it still points at the created file.
+ * An entry this call did not create is never deleted.
  */
 export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): string {
   const safeExt = (ARTIFACT_EXTENSIONS as readonly string[]).includes(ext) ? ext : "txt";
@@ -313,7 +328,9 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
     const temp = join(root, `.chnl-${id}.part`);
     const final = join(root, `chnl-${id}.${safeExt}`);
     let fd: number | undefined;
+    let mine: BigIntStats | undefined;
     let published = false;
+    let saved = false;
     try {
       if (realpathSync(root) !== root) {
         throw new Error("import directory changed");
@@ -323,16 +340,16 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
         fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
         0o600,
       );
+      mine = fstatSync(fd, { bigint: true });
       let written = 0;
       while (written < bytes.length) {
         written += writeSync(fd, bytes, written, bytes.length - written);
       }
       fsyncSync(fd);
-      const mine = fstatSync(fd, { bigint: true });
       if (
         realpathSync(temp) !== temp ||
         !sameFile(lstatSync(temp, { bigint: true }), mine) ||
-        mine.nlink !== 1n
+        fstatSync(fd, { bigint: true }).nlink !== 1n
       ) {
         throw new Error("temporary file changed");
       }
@@ -349,37 +366,36 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
       if (realpathSync(final) !== final || !sameFile(lstatSync(final, { bigint: true }), mine)) {
         throw new Error("published file is not the verified file");
       }
-      unlinkSync(temp);
-      fd = closeQuietly(fd);
+      saved = true;
       return final;
     } catch {
-      if (published) {
-        removeQuietly(final);
-      }
       throw new ArtifactError("save_failed", "The file could not be saved to the import directory.");
     } finally {
       if (fd !== undefined) {
-        closeQuietly(fd);
-        removeQuietly(temp);
+        if (mine !== undefined) {
+          if (!saved) {
+            try {
+              ftruncateSync(fd, 0);
+            } catch {
+              // Best effort: the names are still removed below.
+            }
+            if (published) {
+              try {
+                unlinkSync(final);
+              } catch {
+                // Already gone.
+              }
+            }
+          }
+          removeIfMine(temp, mine);
+        }
+        try {
+          closeSync(fd);
+        } catch {
+          // Already closed.
+        }
       }
     }
   }
   throw new ArtifactError("save_failed", "The file could not be saved to the import directory.");
-}
-
-function closeQuietly(fd: number): undefined {
-  try {
-    closeSync(fd);
-  } catch {
-    // Already closed.
-  }
-  return undefined;
-}
-
-function removeQuietly(path: string): void {
-  try {
-    unlinkSync(path);
-  } catch {
-    // Already gone.
-  }
 }

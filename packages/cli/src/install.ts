@@ -16,6 +16,7 @@ import {
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseToml } from "smol-toml";
+import { resolveArtifactDirs } from "./artifacts.js";
 import { getHomeDir, PACKAGE_VERSION } from "./config.js";
 
 export interface HarnessTarget {
@@ -207,7 +208,12 @@ function ensureFileTransferDirs(home = getHomeDir()): FileTransferDirs {
   for (const dir of [join(home, ".chnl"), dirs.exportDir, dirs.importDir]) {
     ensureSafePrivateDir(dir);
   }
-  return { exportDir: realpathSync(dirs.exportDir), importDir: realpathSync(dirs.importDir) };
+  // The same check the server runs at startup: a folder it would refuse is never registered.
+  const checked = resolveArtifactDirs({
+    exportDir: realpathSync(dirs.exportDir),
+    importDir: realpathSync(dirs.importDir),
+  });
+  return { exportDir: checked.exportDir!, importDir: checked.importDir! };
 }
 
 function installIsolatedLauncher(home = getHomeDir()): void {

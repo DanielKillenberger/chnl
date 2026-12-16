@@ -843,7 +843,7 @@ export class AgentChannelMcpRuntime {
     ) {
       notice("blocked", "Blocked by Shield · Too large to review in full");
       return blocked("review_too_large", {
-        error: `${label} needs human review but is longer than ${MAX_ELICIT_PREVIEW_CHARS} characters, so it cannot be shown in full. Shorten or split it.${unredacted && req.mode !== "strict" && !req.review ? " Or resend it with redact: true to mask the detected secret, which needs no review." : ""}`,
+        error: `${label} needs human review but is longer than ${MAX_ELICIT_PREVIEW_CHARS} characters, so it cannot be shown in full. Shorten or split it.${unredacted && req.field === "message" && req.mode !== "strict" && !req.review ? " Or resend it with redact: true to mask the detected secret, which needs no review." : ""}`,
         max_review_chars: MAX_ELICIT_PREVIEW_CHARS,
       });
     }
@@ -3108,7 +3108,8 @@ export class AgentChannelMcpRuntime {
             }
             target = only;
           }
-          const recipientLabel = maskIfSecret(this.formatPeerLabel(target) ?? target.peer_id);
+          // Peer id only, as everywhere a file is concerned: a display name is the peer's own text.
+          const recipientLabel = target.peer_id;
           this.artifacts.assertCanOffer(channel_id, target.peer_id);
           release = this.artifacts.begin(channel_id);
 

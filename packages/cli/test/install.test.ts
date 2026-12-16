@@ -878,6 +878,18 @@ describe("CLI install and config helpers", () => {
     expect(statSync(join(readOnly, ".chnl", "inbox")).mode & 0o777).toBe(0o700);
     expect(statSync(join(readOnly, ".chnl", "outbox")).mode & 0o777).toBe(0o700);
 
+    // v1.0.0 review: a folder the server would refuse at startup is never registered.
+    const repoHome = makeTempHome();
+    writeFileSync(join(repoHome, ".claude.json"), "{}", "utf8");
+    mkdirSync(join(repoHome, ".chnl", "outbox", ".git"), { recursive: true, mode: 0o700 });
+    expect(() =>
+      runInstall({ homeDir: repoHome, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] }),
+    ).toThrow(/file-transfer folders.*not a repository.*--no-files/s);
+    expect(readFileSync(join(repoHome, ".claude.json"), "utf8")).toBe("{}");
+    expect(
+      runInstall({ homeDir: repoHome, noFiles: true, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] }).output,
+    ).toContain("File transfer is off");
+
     for (const link of [".chnl", ".chnl/outbox", ".chnl/inbox"]) {
       const home = makeTempHome();
       const elsewhere = makeTempHome();

@@ -651,6 +651,29 @@ describe("chnl guest (zero-install guest client)", () => {
       expectNoInviteLeak(guest.all(), invite);
     }, 30_000);
 
+    it("v1.0.0 review: the invite is hidden in its parsed form too, not only as it was typed", async () => {
+      const { opener, invite } = await open();
+      const hash = invite.url.indexOf("#");
+      // URL parsing drops the line break and the tab, so this joins, and differs from what a peer echoes.
+      const typed = `${invite.url.slice(0, hash + 9)}\n${invite.url.slice(hash + 9, hash + 20)}\t${invite.url.slice(hash + 20)}`;
+      const guest = startGuest({ jsonl: true });
+      guest.op({ op: "join", url: typed });
+      await guest.waitForCount("joined", 1);
+
+      await opener.send(`canonical ${invite.url}`);
+      await opener.send(`key ${invite.fragment}`);
+      await guest.waitForCount("message", 2);
+      expect(guest.ofType("message").map((ev) => ev.text)).toEqual([
+        "canonical [invite link hidden]",
+        "key [invite link hidden]",
+      ]);
+
+      guest.op({ op: "leave" });
+      expect(await guest.done).toBe(0);
+      expectNoInviteLeak(guest.all(), invite);
+      expect(guest.all()).not.toContain(invite.fragment.slice(20));
+    }, 30_000);
+
     it("passes the pinned --expected-max-peers and --mode to ChannelPeer.join", async () => {
       const joinSpy = vi.spyOn(ChannelPeer, "join");
       const { invite } = await open();

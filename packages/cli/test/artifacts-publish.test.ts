@@ -71,6 +71,8 @@ function saveCode(inbox: string, text: string): string {
 
 const published = (dir: string) => readdirSync(dir).filter((name) => name.startsWith("chnl-"));
 const parts = (dir: string) => readdirSync(dir).filter((name) => name.endsWith(".part"));
+const leftoverBytes = (dir: string) =>
+  readdirSync(dir).reduce((sum, name) => sum + readFileSync(join(dir, name)).length, 0);
 
 describe("v1.0.0 review: inbox publication is bound to the verified file", () => {
   it("publishes nothing when the temporary entry is replaced before publication", () => {
@@ -82,7 +84,9 @@ describe("v1.0.0 review: inbox publication is bound to the verified file", () =>
     };
     expect(saveCode(inbox, "verified\n")).toBe("save_failed");
     expect(published(inbox)).toEqual([]);
-    expect(parts(inbox)).toEqual([]);
+    // The entry now at the temporary name is not the file this call created: it is left alone.
+    expect(parts(inbox)).toHaveLength(1);
+    expect(readFileSync(join(inbox, parts(inbox)[0]!), "utf8")).toBe("SWAPPED-CONTENT");
   });
 
   it("removes the published name when the entry is replaced at the moment of publication", () => {
@@ -92,8 +96,10 @@ describe("v1.0.0 review: inbox publication is bound to the verified file", () =>
       writeFileSync(from, "SWAPPED-CONTENT", { mode: 0o600 });
     };
     expect(saveCode(inbox, "verified\n")).toBe("save_failed");
+    // The name this call's own link created is taken back; the foreign entry stays.
     expect(published(inbox)).toEqual([]);
-    expect(parts(inbox)).toEqual([]);
+    expect(parts(inbox)).toHaveLength(1);
+    expect(readFileSync(join(inbox, parts(inbox)[0]!), "utf8")).toBe("SWAPPED-CONTENT");
   });
 
   it("publishes nothing into another folder when the inbox is replaced by a link", () => {
@@ -107,6 +113,8 @@ describe("v1.0.0 review: inbox publication is bound to the verified file", () =>
     expect(saveCode(inbox, "verified\n")).toBe("save_failed");
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(published(join(base, "moved"))).toEqual([]);
+    // The verified bytes do not stay behind in the folder that was moved away.
+    expect(leftoverBytes(join(base, "moved"))).toBe(0);
 
     // Swapped exactly at publication: the link lands in the other folder and is taken back.
     const second = makeInbox();
@@ -121,6 +129,11 @@ describe("v1.0.0 review: inbox publication is bound to the verified file", () =>
     expect(saveCode(second.inbox, "verified\n")).toBe("save_failed");
     expect(published(other)).toEqual([]);
     expect(published(join(second.base, "moved"))).toEqual([]);
+    // Cleanup is bound to the created file: the other folder's own entry survives untouched,
+    // and the verified bytes are emptied where the original file now sits.
+    expect(readdirSync(other)).toHaveLength(1);
+    expect(readFileSync(join(other, readdirSync(other)[0]!), "utf8")).toBe("DECOY");
+    expect(leftoverBytes(join(second.base, "moved"))).toBe(0);
   });
 
   it("never replaces an existing file: a name collision is retried under a new name", () => {

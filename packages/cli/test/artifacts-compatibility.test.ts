@@ -7,7 +7,9 @@ import {
   deriveRelayEndpoints,
   parseInviteUrl,
   ResponderHandshake,
+  toBase64Url,
 } from "@agentchannel/protocol";
+import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -208,6 +210,38 @@ describe("file transfer compatibility: older peers, room sizes, relay and P2P", 
     expect(new Set(seen.map((e) => e.type))).toEqual(new Set(["ack", "msg"]));
   }, 20_000);
 
+  it("v1.0.0 review: an offer kept for a late listener does not outlive its sender", async () => {
+    const host = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5, mode: "relay", maxPeers: 3, name: "host" });
+    // A receiver whose runtime has not attached its file-transfer listener yet.
+    const receiver = await ChannelPeer.join({ url: host.url, mode: "relay", expectedMaxPeers: 3, artifactReceive: true });
+    const sender = await ChannelPeer.join({ url: host.url, mode: "relay", expectedMaxPeers: 3 });
+    cleanups.push(() => host.close().catch(() => {}), () => receiver.close().catch(() => {}), () => sender.close().catch(() => {}));
+    await until(() => sender.artifactCapablePeerIds.includes(receiver.peerId));
+    let synced = 0;
+    const offerAndSync = async (id: string) => {
+      const sha = "ab".repeat(32);
+      expect(sender.sendArtifact(receiver.peerId, { type: "artifact_offer", id, name: `file-${sha.slice(0, 8)}.txt`, size: 3, sha256: sha })).toBe(true);
+      // Frames are ordered: once this message is in, the offer before it has been handled.
+      await sender.send("sync", { to: receiver.peerId });
+      synced += 1;
+      await until(() => receiver.unreadCount >= synced);
+    };
+
+    // Control: the offer is really kept while nobody listens.
+    const first = toBase64Url(randomBytes(16));
+    await offerAndSync(first);
+    expect(receiver.takeEarlyArtifactOffers().map((ev) => ev.envelope.id)).toEqual([first]);
+
+    await offerAndSync(toBase64Url(randomBytes(16)));
+    await sender.leave("bye");
+    await until(() => !receiver.peers.some((p) => p.peer_id === sender.peerId));
+    expect(receiver.takeEarlyArtifactOffers()).toEqual([]);
+
+    // A closed channel keeps nothing either.
+    await receiver.close();
+    expect(receiver.takeEarlyArtifactOffers()).toEqual([]);
+  }, 30_000);
+
   it("mixed-version 3-agent room over relay: `to` is mandatory, only the named peer is offered the file, older peers are refused", async () => {
     const a = await agent("alice");
     const b = await agent("bob", { enableWatchHttp: true });
@@ -243,6 +277,19 @@ describe("file transfer compatibility: older peers, room sizes, relay and P2P", 
     expect(cards.length).toBeGreaterThan(0);
     expect(JSON.stringify(cards)).not.toContain("alice");
     expect(cards.every((card) => card.sender === "p1")).toBe(true);
+
+    // The sending human's two prompts (read, then content) name the recipient by id as well.
+    writeFileSync(join(a.exportDir, "reviewed.md"), "# reviewed notes\n");
+    a.mcp.prompts.length = 0;
+    const reviewed = await share(a.mcp, { channel_id: open.channel_id, path: "reviewed.md", to: "bob", review: true });
+    expect(reviewed).toMatchObject({ state: "offered", to: { peer_id: "p2" } });
+    expect(a.mcp.prompts).toHaveLength(2);
+    for (const prompt of a.mcp.prompts) {
+      expect(prompt.message).toContain("Recipient: p2\n");
+      expect(prompt.message).not.toContain("bob");
+    }
+    const second = await nextOffer(b.mcp, open.channel_id);
+    await b.mcp.call("channel_receive", { channel_id: open.channel_id, artifact_id: second.artifact_id, action: "decline" });
 
     // Carol has spoken on her pairwise session, so her (absent) advertisement cannot still be in flight.
     await old.send("carol here", { to: "alice" });

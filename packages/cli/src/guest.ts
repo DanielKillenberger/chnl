@@ -284,8 +284,20 @@ const INVITE_HIDDEN = "[invite link hidden]";
 function inviteNeedles(url: string): string[] {
   const whole = url.trim();
   const hash = whole.indexOf("#");
-  const parts = hash < 0 ? [whole] : [whole, whole.slice(hash + 1), whole.slice(0, hash)];
-  return parts.filter((part) => part.length >= 8);
+  const typed = hash < 0 ? [whole] : [whole, whole.slice(hash + 1), whole.slice(0, hash)];
+  // The link as typed and the link as parsed can differ (URL parsing drops line breaks and tabs
+  // and normalizes the host), and a peer would echo the parsed form. Hide both.
+  const canonical: string[] = [];
+  try {
+    const parsed = parseInviteUrl(url);
+    zeroBytes(parsed.psk);
+    canonical.push(`${parsed.publicUrl}#${parsed.pskEncoded}`, parsed.pskEncoded, parsed.publicUrl);
+  } catch {
+    // Not reached: the invite was validated before the join.
+  }
+  return [...new Set([...canonical, ...typed])]
+    .filter((part) => part.length >= 8)
+    .sort((a, b) => b.length - a.length);
 }
 
 function publicPeer(info: PeerInfo, hide: Hide): { peer_id: string; name?: string } {

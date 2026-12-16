@@ -503,6 +503,18 @@ export class ChannelPeer extends EventEmitter {
     this.p2pTimeoutMs = params.p2pTimeoutMs;
     this.p2pStun = params.p2pStun;
     this.artifactReceive = params.artifactReceive === true;
+    if (this.artifactReceive) {
+      // An early offer is only as alive as the session it arrived on.
+      const dropFrom = ({ peer_id }: { peer_id: string }): void => {
+        const kept = this.earlyArtifactOffers.filter((offer) => offer.from.peer_id !== peer_id);
+        this.earlyArtifactOffers.splice(0, this.earlyArtifactOffers.length, ...kept);
+      };
+      this.on("peer_left", dropFrom);
+      this.on("artifact_peer_reset", dropFrom);
+      this.on("closed", () => {
+        this.earlyArtifactOffers.length = 0;
+      });
+    }
     this.inviteUrl = params.inviteUrl;
     this.publicUrl = params.publicUrl;
     this.expiresAt = params.expiresAt;

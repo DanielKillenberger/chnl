@@ -3012,6 +3012,8 @@ describe("v1.0.0 approve-with-edit, review, and two-step override exploit regres
       const res = await s.send({ message: draft });
       expect(res).toMatchObject({ blocked: true, reason: "review_too_large" });
       expect(JSON.stringify(res)).not.toContain(lines[3]);
+      // The redact hint appears only where it works: channel_send under Standard.
+      expect(JSON.stringify(res).includes("redact: true")).toBe(!("defaultGuard" in options));
       expect(s.agent.prompts).toHaveLength(0);
       expect(s.arrived()).toEqual([]);
 
@@ -3020,6 +3022,7 @@ describe("v1.0.0 approve-with-edit, review, and two-step override exploit regres
         initial_message: draft,
       });
       expect(opened).toMatchObject({ blocked: true, reason: "review_too_large" });
+      expect(JSON.stringify(opened)).not.toContain("redact");
       expect(opened.channel_id).toBeUndefined();
       expect(s.agent.prompts).toHaveLength(0);
     }
