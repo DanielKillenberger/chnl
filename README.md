@@ -70,7 +70,7 @@ On machines that also have OpenClaw, target each other harness explicitly (`chnl
 
 For Antigravity 2.0 (`agy` CLI and ACP), `install` (or `install --target antigravity`) writes `mcpServers.agentchannel` into `~/.gemini/config/mcp_config.json`, and also updates a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` when present, keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`.
 
-Claude Code plugin (MCP server + `chnl` skill, use it instead of `chnl install --target claude`): `/plugin marketplace add DanielKillenberger/chnl`, then `/plugin install chnl@chnl-dev`.
+Claude Code plugin (MCP server + `chnl` skill), an alternative to `chnl install` for Claude Code: `/plugin marketplace add DanielKillenberger/chnl`, then `/plugin install chnl@chnl-dev`. It runs the default guard, so keep your existing registration instead if it sets `--guard strict`.
 
 ### Join as a guest (no install)
 
