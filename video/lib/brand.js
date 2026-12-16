@@ -2,6 +2,10 @@ document.querySelector("defs").innerHTML = `        <radialGradient id="glow">
           <stop stop-color="#38faff" stop-opacity=".72" />
           <stop offset="1" stop-color="#0af" stop-opacity="0" />
         </radialGradient>
+        <radialGradient id="errorGlow">
+          <stop stop-color="#ff3156" stop-opacity=".68" />
+          <stop offset="1" stop-color="#ff3156" stop-opacity="0" />
+        </radialGradient>
         <linearGradient id="button" x2="0" y2="1">
           <stop stop-color="#0879f1" />
           <stop offset="1" stop-color="#0064d5" />
@@ -182,7 +186,7 @@ const tint = (s, c) => `<tspan fill="${c}">${s}</tspan>`;
 const dot = (x, y, r, c) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>`;
 const aura = (x, y, w, h, a) =>
   `<ellipse stroke="none" cx="${x}" cy="${y}" rx="${w}" ry="${h}" fill="url(#glow)" opacity="${a}"/>`;
-function dev(b, { shirt = b ? "#138791" : "#1879ee", grin = 0 } = {}) {
+function dev(b, { shirt = b ? "#138791" : "#1879ee", grin = 0, failed = false } = {}) {
   const skin = b ? "#ce825b" : "#ffcb9b",
     rim = b || grin ? mint : cyan;
   const blink = Math.abs(t - (b ? 2.65 : 1.53)) < 0.055 || Math.abs(t - (b ? 4.71 : 6.06)) < 0.05;
@@ -239,9 +243,9 @@ function dev(b, { shirt = b ? "#138791" : "#1879ee", grin = 0 } = {}) {
  ${head}
  <path d="M-60 55Q-53 73-12 69" fill="none" stroke="${shirt}" stroke-width="20"/>
  ${group(-7, 64 + 3 * Math.sin(t * 17 + Number(b)), `<path d="M-15 6q-1-19 18-12L17 2q4 13-9 8H-10Z" fill="${skin}"/>`)}
- ${cup}${aura(50, 20, 95, 85, 0.53)}
+ ${cup}${failed ? '<ellipse cx="70" cy="44" rx="110" ry="97" fill="url(#errorGlow)" stroke="none"/>' : aura(50, 20, 95, 85, 0.53)}
  <path d="M-31 76h55l16-54q1-6 9-6h70q8 0 6 9l-15 53q-1 6-9 6H-25Z" fill="#42648c"/>
- <path d="M36 24L23 69M46 21H116" stroke="${rim}" stroke-width="3"/>
+ <path d="M36 24L23 69M46 21H116" stroke="${failed ? "#ff526b" : rim}" stroke-width="3"/>
  <path d="M77 34l-13 16h9l-3 11 16-17h-10Z" fill="white" stroke="none"/>
  <rect x="-133" y="84" width="268" height="10" rx="5" fill="${rim}"/></g>`,
     1.8,
@@ -288,27 +292,29 @@ const line = (x, y, s, size, color = ink) =>
 const focus = (content) => `<g data-focus>${content}</g>`;
 const quiet = (content) => `<g class="whisper">${content}</g>`;
 const night = '<rect width="960" height="540" fill="url(#night)"/>';
-function developers(headline, size, { dots = false, grin = 0 } = {}) {
+function developer(right, { dots = false, grin = 0, failed = false } = {}) {
+  const color = grin || right ? mint : cyan;
+  return (
+    aura(0, 4, 178, 148, grin ? 0.45 : 0.2) +
+    group(0, 0, dev(right, { shirt: right ? "#838960" : "#1879ee", grin, failed }), 0.54) +
+    (dots ? repeat(3, (j) => dot(26 * (j - 1), 158, 6, color)) : "")
+  );
+}
+const seated = (right, options) => group(right ? 674 : 286, 317, developer(right, options));
+function developers(headline, size, options = {}) {
   return (
     night +
-    group(
-      0,
-      0,
-      repeat(2, (i) => {
-        const color = grin ? mint : i ? mint : cyan;
-        return group(
-          286 + i * 388,
-          317,
-          aura(0, 4, 178, 148, grin ? 0.45 : 0.2) +
-            group(0, 0, dev(i === 1, { shirt: i ? "#838960" : "#1879ee", grin }), 0.54) +
-            (dots ? repeat(3, (j) => dot(26 * (j - 1), 158, 6, color)) : ""),
-        );
-      }),
-      1,
-      0,
-      0.76,
-    ) +
-    focus(label(480, 134, headline, size, grin ? mint : white))
+    group(0, 0, seated(false, options) + seated(true, options), 1, 0, 0.76) +
+    focus(label(480, 134, headline, size, options.grin ? mint : white))
+  );
+}
+function dialogue(speaker, speech, { history = "", failed = false } = {}) {
+  const right = speaker === "right";
+  return night + group(0, 0, seated(!right) + history, 1, 0, 0.25) + focus(seated(right, { failed }) + speech);
+}
+function speechBox(w, h, color, tailX = 0) {
+  return (
+    box(w, h, 34, color, "none") + group(tailX, h / 2 - 1, `<path d="M-26 0Q-8 30 0 40Q8 30 26 0Z" fill="${color}"/>`)
   );
 }
 function connected(at, peers, route, linkText) {

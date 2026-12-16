@@ -39,21 +39,35 @@
       last: { name: "Host", lines: ["200 OK. Closing."], result: "Fixed in 34s. Zero install." },
     };
     function joinGuest() {
-      const p = ease(3.32, 0.38);
-      const command = t >= 3.5;
-      const copy = command
-        ? tint("$ ", cyan) + "npx -y chnl-dev@1.0.0 guest" + (t >= 4.45 ? " --jsonl" : "")
-        : "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan);
+      if (t < 3.7) {
+        const p = ease(2.96, 0.68);
+        const link = group(
+          321 + 318 * p,
+          134 - 34 * Math.sin(p * Math.PI),
+          speechBox(592, 100, "#075eac", 70 * p - 35) +
+            label(0, 0, "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan), 35, white, true),
+          0.85 + 0.15 * spring(2.5, 0.28),
+        );
+        return dialogue("left", link);
+      }
+      const jsonl = t >= 4.55;
+      const command = tint("$ ", cyan) + "npx -y chnl-dev@1.0.0 guest" + (jsonl ? " --jsonl" : "");
+      const terminal = group(
+        516,
+        116,
+        speechBox(812, 146, "#123357", 158) +
+          label(jsonl ? 0 : -78.4, -25, command, 35, white, true) +
+          quiet(label(0, 29, "No MCP setup · #key never in CLI args", 30, white)),
+        0.96 + 0.04 * ease(3.7, 0.16),
+      );
+      return dialogue("right", terminal);
+    }
+    function closeGuest() {
       return (
         night +
-        focus(
-          group(
-            480,
-            265 - 27 * p,
-            box(692 + 188 * p, 121, 60 - 34 * p, "#102844", "#2076a9") + label(0, 0, copy, 42 - 4 * p, white, true),
-          ),
-        ) +
-        (command ? quiet(label(480, 361, "No MCP setup · #key never in CLI args", 32, white)) : "")
+        group(815, 292, developer(true, { grin: 1 }), 0.91, 0, 0.88) +
+        quiet(label(352, 190, "Channel closed · Want your own?", 40, white)) +
+        focus(group(352, 301, install(19.2, true), 0.87))
       );
     }
     window.__renderAt = (seconds) => {
@@ -68,9 +82,7 @@
               : t < 17.5
                 ? watch(exchange)
                 : t < 20.2
-                  ? night +
-                    quiet(label(480, 177, "Channel closed · Want your own?", 45, white)) +
-                    focus(group(480, 306, install(19.2, true)))
+                  ? closeGuest()
                   : hero("One link. Zero install.", "Blind Relay · PQ E2EE · Local Shield · Open Source");
     };
     preview();

@@ -39,27 +39,22 @@
       last: { name: "Claude Code", lines: ["12/12 green. Closing."], result: "Fixed in 41s." },
     };
     function handoff() {
-      const failure = box(406, 118, 59, "#bd2042", "none") + label(0, 0, "Test failed.", 58, white);
-      const p = ease(3.58, 0.22);
-      if (t < 3.8)
-        return (
-          night +
-          focus(
-            group(480, 270 - 103 * p, failure, (0.9 + 0.1 * spring(2.6, 0.28)) * (1 - 0.31 * p), 0, 1 - 0.74 * p),
-          )
-        );
-      return (
-        night +
-        group(480, 167, failure, 0.69, 0, 0.26) +
-        focus(
-          group(
-            480,
-            320,
-            box(738, 137, 48, "#066bdc", "none") + label(0, 0, "Too busy. Dropping a chnl.", 51, white),
-            0.93 + 0.07 * ease(3.8, 0.2),
-          ),
-        )
+      const failure = group(
+        724,
+        128,
+        speechBox(356, 118, "#bd2042", -50) + label(0, 0, "Test failed.", 56, white),
+        0.93 + 0.07 * spring(2.6, 0.26),
       );
+      if (t < 3.8) return dialogue("right", failure, { failed: true });
+      const reply = group(
+        266,
+        116,
+        speechBox(474, 146, "#066bdc", 20) +
+          label(0, -28, "Too busy.", 49, white) +
+          label(0, 27, "Dropping a chnl.", 49, white),
+        0.93 + 0.07 * ease(3.8, 0.2),
+      );
+      return dialogue("left", reply, { history: failure });
     }
     window.__renderAt = (seconds) => {
       t = Math.min(seconds, 22.52);

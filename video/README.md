@@ -20,8 +20,9 @@ The defaults are ~/Videos/chnl-promo-<episode>-1080p60.mp4 and the sibling chnl-
 
 1. Tell one 24-second story. Use one headline or message at full contrast, with half the screen open. Remove extra chrome and feature grids.
 2. Wrap the active SVG group with `focus(...)` and use `quiet(...)` for context. Let the shared Watch scene dim history to 0.22 and the feed behind Shield to 0.16.
-3. Include the recommended optional manifest entry `"focusBudget": {"maxWordsPerBeat": 16, "maxFocalElements": 1}`. Both render modes then check every frame. The renderer counts marked groups and whitespace-separated tokens containing letters or digits in their SVG text. It rejects missing focus, over-budget copy and unmarked text above 0.70 effective opacity. Group only one reading target at a time.
+3. Include the recommended optional manifest entry `"focusBudget": {"maxWordsPerBeat": 15, "maxFocalElements": 1}`. Both render modes then check every frame. The renderer counts marked groups and whitespace-separated tokens containing letters or digits in their SVG text. It rejects missing focus, over-budget copy and unmarked text above 0.70 effective opacity. Group only one reading target at a time.
 4. Check composition by eye at both sizes. The counters cannot tell whether two unrelated items share a group, whether a graphic steals attention or whether the negative space feels sufficient.
+5. Check who speaks, sends and acts. Use `dialogue("left", speech)` or `dialogue("right", speech)` to keep both developers in their opening positions with the listener at 0.25 opacity. Aim the tail of `speechBox` at the speaker.
 
 ## QA
 
