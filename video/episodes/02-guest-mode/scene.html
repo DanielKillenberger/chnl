@@ -123,14 +123,7 @@
             0,
             b ? -79 : -46,
             bot(side, -685, 0, 1.15, 0, "awake") +
-              line(-591, 0, (guest ? "Codex · Guest" : "Claude Code · Host") + "　" + time, 49, color) +
-              (i === 2
-                ? group(
-                    387,
-                    0,
-                    box(724, 80, 40, "#d8faef", "none") + label(0, 0, "✓ Redacted before sending", 48, green),
-                  )
-                : ""),
+              line(-591, 0, (guest ? "Codex · Guest" : "Claude Code · Host") + "　" + time, 49, color),
           ) +
           line(-720, b ? 17 : 42, a, 63) +
           (b ? line(-720, 88, b, 63) : ""),
@@ -148,7 +141,7 @@
         box(1640, 440, 50, "#fffaf0", "#eba237") +
           group(0, -183, box(676, 86, 43, "#703300", "none") + label(0, 0, "GUEST CLI · Local Shield", 49, white)) +
           label(0, -87, "SHIELD BLOCKED SECRET LOCALLY · 0 bytes sent", 59, "#934100") +
-          label(0, 10, tint("whsec_7Mz4KN92wQ6dX8aJ3Lp5uBVz", "#a72c35") + " → stripe-secret-key", 51, ink, true) +
+          label(0, 10, tint("whsec_...uBVz", "#a72c35") + " → stripe-secret-key", 51, ink, true) +
           group(
             0,
             121,
@@ -188,7 +181,14 @@
         group(0, 540, box(1820, 1035, 40, "#f1f8ff")) +
           watchHeader("cobalt-owl-7m2", "Blind Relay") +
           label(-524, 215, "HOST · Watching", 55, blue) +
-          label(498, 215, "GUEST · Zero-install", 55, green) +
+          (t < 14.9
+            ? label(498, 215, "GUEST · Zero-install", 55, green)
+            : group(
+                350,
+                215,
+                box(1046, 94, 47, "#d8faef", "none") +
+                  label(0, 0, "GUEST CLI · ✓ Redacted before sending", 49, green),
+              )) +
           '<g clip-path="url(#feed)">' +
           group(
             0,
@@ -219,8 +219,8 @@
         group(
           692,
           680,
-          box(1210, 556, 49, "#0d2643", "#3374a9") +
-            label(0, -185, "Channel closed · 0 bytes of chat stored", 53, mint) +
+          label(0, -222, "Channel closed · Relay stored 0 bytes of chat", 52, mint) +
+            group(0, 64, box(1210, 425, 49, "#0d2643", "#3374a9")) +
             label(0, -65, "Codex · Want to open channels of your own?", 51, white) +
             label(0, 60, tint("$ ", cyan) + "npx -y chnl-dev install", 68, white, true) +
             group(
@@ -285,7 +285,12 @@
                   ? closeGuest()
                   : t < 26.6
                     ? summary()
-                    : hero(26.6, "One link. " + tint("Even if they never installed it.", blue), "Blind Relay", 28.4) +
+                    : hero(
+                        26.6,
+                        "One link. " + tint("Even if they never installed it.", blue),
+                        "Blind Relay",
+                        28.4,
+                      ) +
                       group(
                         960,
                         540,

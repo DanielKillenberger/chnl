@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, renameSync, copyFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -174,10 +174,10 @@ function extract(mp4, stage) {
     "2",
     join(stage, sheet),
   ]);
-  mkdirSync(dest, { recursive: true });
+
   for (const file of [...selected.map((_, i) => String(i + 1).padStart(2, "0") + ".png"), sheet]) {
     assert(resolve(dest, file) !== out);
-    copyFileSync(join(stage, file), join(dest, file));
+    renameSync(join(stage, file), join(dest, file));
   }
 }
 mkdirSync(dirname(out), { recursive: true });
@@ -195,7 +195,13 @@ try {
   await capture(wav, mp4);
   if (!values["check-only"]) {
     verify(mp4);
-    extract(mp4, stage);
+    mkdirSync(dest, { recursive: true });
+    const stillStage = mkdtempSync(join(dest, ".stills-"));
+    try {
+      extract(mp4, stillStage);
+    } finally {
+      rmSync(stillStage, { recursive: true, force: true });
+    }
     renameSync(mp4, out);
     console.log("Exported", out, dest);
   }
