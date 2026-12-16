@@ -32,6 +32,8 @@ import {
   WatchHttpServer,
 } from "../src/index.js";
 
+import { choose, startAgent, until } from "./harness.js";
+
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
 function findLocalCargoP2pBinary(): string {
@@ -373,7 +375,7 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     await p1.close("done");
   }, 25_000);
 
-  it("exposes all 6 MCP tools, streams multiplayer sender labels & hybrid/direct badges to WatchHttpServer and formatWatchLine", async () => {
+  it("exposes all 8 MCP tools, streams multiplayer sender labels & hybrid/direct badges to WatchHttpServer and formatWatchLine", async () => {
     setP2pBinaryOverrideForTests(p2pBinary);
 
     const runtime1 = new AgentChannelMcpRuntime({
@@ -568,6 +570,71 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     expect(formattedJoin).toContain("[joined] amber-lynx-4k9");
     expect(formattedJoin).toContain("(2/6 peers)");
   }, 20_000);
+
+  it("binds a reviewed room message to its audience: a peer joining or the recipient leaving mid-review blocks the send (v1.0.0)", async () => {
+    const agent = await startAgent({ relayUrl: origin, name: "reviewer" });
+    cleanups.push(() => agent.close());
+    agent.respond(choose("approve"));
+    const open = await agent.call<{ channel_id: string; url: string }>("channel_open", { max_peers: 4, name: "alice" });
+    const bob = await ChannelPeer.join({ url: open.url, mode: "relay", name: "bob", expectedMaxPeers: 4 });
+    cleanups.push(() => bob.close().catch(() => {}));
+    const roster = (count: number) =>
+      until(async () => {
+        const res = await agent.call<{ peers?: unknown[] }>("channel_recv", { channel_id: open.channel_id, timeout_seconds: 0 });
+        return res.peers?.length === count;
+      });
+    await roster(1);
+
+    // 1. Broadcast: the human approves for [bob]; carol joins while the prompt is open.
+    let carol: ChannelPeer | undefined;
+    agent.prompts.length = 0;
+    agent.respond(async (prompt) => {
+      carol = await ChannelPeer.join({ url: open.url, mode: "relay", name: "carol", expectedMaxPeers: 4 });
+      await waitForPeerCount(bob, 3);
+      return choose("approve")(prompt);
+    });
+    const widened = await agent.call<{ blocked?: boolean; reason?: string }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "for bob's eyes",
+      review: true,
+    });
+    cleanups.push(() => carol?.close().catch(() => {}));
+    expect(agent.prompts[0]!.message).toContain("bob");
+    expect(agent.prompts[0]!.message).not.toContain("carol");
+    expect(widened).toMatchObject({ blocked: true, reason: "audience_changed" });
+
+    // 2. Re-sent, the review names the current audience and the message goes to both.
+    agent.prompts.length = 0;
+    agent.respond(choose("approve"));
+    await roster(2);
+    const resent = await agent.call<{ delivered?: boolean; recipient_count?: number }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "for bob and carol",
+      review: true,
+    });
+    expect(agent.prompts[0]!.message).toContain("carol");
+    expect(resent.delivered).toBe(true);
+
+    // 3. Directed: the approved recipient leaves while the prompt is open.
+    let carolGot: string[] = [];
+    agent.respond(async (prompt) => {
+      carolGot = (await carol!.recv(3)).messages.map((m) => m.text);
+      await carol!.leave("bye");
+      await waitForPeerCount(bob, 2);
+      return choose("approve")(prompt);
+    });
+    const gone = await agent.call<{ blocked?: boolean; reason?: string }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "only for carol",
+      to: "carol",
+      review: true,
+    });
+    expect(gone).toMatchObject({ blocked: true, reason: "recipient_disconnected" });
+
+    const bobGot = (await bob.recv(2)).messages.map((m) => m.text);
+    expect(bobGot).toEqual(["for bob and carol"]);
+    expect(carolGot).toEqual(["for bob and carol"]);
+  }, 30_000);
 
   it("enforces Round 1 security & reliability invariants: wrong-PSK without purpose, reserved peer_id routing, preflight size check, single peer_joined, silent occupant isolation, post-cutover QUIC fallback, and strict CLI --to", async () => {
     // 1. Open room WITHOUT purpose (no sealed_meta)

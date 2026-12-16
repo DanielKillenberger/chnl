@@ -36,6 +36,16 @@ import {
   WATCH_SCRIPT,
 } from "../src/index.js";
 
+import {
+  choose,
+  createLocalMockRelay as createHarnessRelay,
+  type ElicitPrompt,
+  type ElicitReply,
+  openWatchStream,
+  startAgent,
+  until as untilTrue,
+} from "./harness.js";
+
 const execFileAsync = promisify(execFile);
 
 function makeGithubCanary(payload30: string): string {
@@ -2795,5 +2805,318 @@ describe("v0.6.1 Adversarial Exploit-Regression & Elicitation Hardening Suite (R
     expect(okSend.stdout).not.toContain(GITHUB_CANARY);
     expect((await roomOpener.recv(2)).messages.map((m) => m.text)).toContain("private cli by id");
     expect((await spoofPeer.recv(0.15)).messages).toHaveLength(0);
+  });
+});
+
+describe("v1.0.0 approve-with-edit, review, and two-step override exploit regression", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await Promise.resolve(cleanups.pop()!()).catch(() => {});
+    }
+  });
+
+  const OPENAI_CANARY = ["sk-proj-", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4"].join("");
+  const ORIGINAL = "original draft ORIGINAL-MARKER";
+  const REPLACEMENT = "human rewrite REPLACEMENT-MARKER";
+
+  interface SendResult {
+    blocked?: boolean;
+    reason?: string;
+    decision?: string;
+    delivered?: boolean;
+    edited?: boolean;
+    approved?: boolean;
+    approval_decision?: string;
+    redacted?: boolean;
+  }
+
+  /** The agent under test opens a 1:1 channel; a raw peer joins and records what actually arrives. */
+  async function reviewScene(options: Parameters<typeof startAgent>[0] = {}) {
+    const relay = await createHarnessRelay();
+    const agent = await startAgent({ relayUrl: relay.origin, ...options });
+    agent.respond(choose("approve"));
+    const open = await agent.call<{ channel_id: string; url: string; watch_url?: string }>("channel_open", {});
+    const peer = await ChannelPeer.join({ url: open.url, mode: "relay" });
+    cleanups.push(() => agent.close(), () => peer.close().catch(() => {}), () => relay.close());
+    await agent.call("channel_recv", { channel_id: open.channel_id, timeout_seconds: 5, return_on_peer_join: true });
+    agent.prompts.length = 0;
+    const arrived = (): string[] => peer.drainUnread().map((m) => m.text);
+    const send = (args: Record<string, unknown>) =>
+      agent.call<SendResult>("channel_send", { channel_id: open.channel_id, ...args });
+    return { agent, peer, relay, arrived, send, channelId: open.channel_id, watchUrl: open.watch_url };
+  }
+
+  it("approve_edited sends only the human's replacement and never returns either text to the agent", async () => {
+    const s = await reviewScene({ enableWatchHttp: true });
+    const watch = await openWatchStream(s.watchUrl!);
+    cleanups.push(() => watch.close());
+    s.agent.respond(choose("approve_edited", { edited_text: REPLACEMENT }));
+    const res = await s.send({ message: ORIGINAL, review: true });
+    expect(res).toMatchObject({ delivered: true, edited: true, approved: true, approval_decision: "approve_edited" });
+    expect(JSON.stringify(res)).not.toContain("REPLACEMENT-MARKER");
+    expect(JSON.stringify(res)).not.toContain("ORIGINAL-MARKER");
+    expect(s.arrived()).toEqual([REPLACEMENT]);
+
+    // The prompt offered exactly the clean-review choices, with no default.
+    expect(s.agent.prompts).toHaveLength(1);
+    expect(s.agent.prompts[0]!.properties.decision!.enum).toEqual(["cancel", "approve", "approve_edited"]);
+    expect(s.agent.prompts[0]!.properties.decision!.default).toBeUndefined();
+    expect(s.agent.prompts[0]!.required).toEqual(["decision"]);
+
+    // Watch shows the sent text with an "edited" mark and never the discarded original.
+    const sent = await watch.next((e) => e.type === "message_out" && e.mark === "edited");
+    expect(sent.text).toBe(REPLACEMENT);
+    expect(JSON.stringify(watch.all)).not.toContain("ORIGINAL-MARKER");
+    expect(watch.all.some((e) => JSON.stringify(e).includes("Awaiting approval"))).toBe(true);
+  });
+
+  it("blocks every malformed, hidden, oversized, or secret-bearing replacement without sending or re-prompting", async () => {
+    const s = await reviewScene();
+    const invalid: Array<[string, unknown, string]> = [
+      ["missing", undefined, "invalid_edit"],
+      ["empty", "", "invalid_edit"],
+      ["whitespace", " \n\t ", "invalid_edit"],
+      ["bell control", "ok\u0007ok", "invalid_edit"],
+      ["escape sequence", "ok\u001b[2Jok", "invalid_edit"],
+      ["nul", "ok\u0000ok", "invalid_edit"],
+      ["zero-width space", "o​k", "invalid_edit"],
+      ["bidi override", "abc‮def", "invalid_edit"],
+      ["tag characters", "ok\u{e0041}\u{e0042}", "invalid_edit"],
+      ["lone surrogate", "ok\ud800ok", "invalid_edit"],
+      ["oversized", "x".repeat(131_073), "invalid_edit"],
+      ["secret", `use ${OPENAI_CANARY}`, "secret_detected"],
+      ["stealth-split secret", `use ${OPENAI_CANARY.slice(0, 20)}​${OPENAI_CANARY.slice(20)}`, "invalid_edit"],
+    ];
+    for (const [label, edited, reason] of invalid) {
+      s.agent.prompts.length = 0;
+      s.agent.respond(choose("approve_edited", edited === undefined ? {} : { edited_text: edited }));
+      const res = await s.send({ message: ORIGINAL, review: true });
+      expect(res, label).toMatchObject({ blocked: true, reason });
+      expect(s.agent.prompts, label).toHaveLength(1);
+      expect(JSON.stringify(res), label).not.toContain(OPENAI_CANARY);
+    }
+    // A replacement of the wrong JSON type fails the form schema itself.
+    for (const edited of [42, ["x"], { text: "x" }, true, null]) {
+      s.agent.respond(choose("approve_edited", { edited_text: edited }));
+      expect(await s.send({ message: ORIGINAL, review: true }), JSON.stringify(edited)).toMatchObject({ blocked: true });
+    }
+    expect(s.arrived()).toEqual([]);
+  });
+
+  it("blocks contradictory or unknown decisions and every non-accept outcome", async () => {
+    const s = await reviewScene();
+    for (const decision of ["approve", "cancel"]) {
+      s.agent.respond(choose(decision, { edited_text: REPLACEMENT }));
+      const res = await s.send({ message: ORIGINAL, review: true });
+      expect(res, decision).toMatchObject({ blocked: true });
+      expect(res.reason, decision).toBe(decision === "cancel" ? "approval_denied" : "ambiguous_decision");
+    }
+    for (const decision of ["approve_redacted", "allow_once"]) {
+      s.agent.respond(choose(decision, { edited_text: REPLACEMENT }));
+      const res = await s.send({ message: `key ${OPENAI_CANARY}` });
+      expect(res, decision).toMatchObject({ blocked: true, reason: "ambiguous_decision" });
+    }
+    const replies: Array<(p: ElicitPrompt) => ElicitReply> = [
+      () => ({ action: "decline" }),
+      () => ({ action: "cancel" }),
+      () => ({ action: "accept", content: {} }),
+      choose("yes"),
+      choose("APPROVE"),
+      choose("approve "),
+      choose("allow_once"), // not offered for a clean message
+      choose("approve_redacted"),
+      choose("send_unredacted_once"),
+      () => ({ action: "accept", content: { decision: true } }),
+      () => ({ action: "accept", content: { approved: true } }),
+    ];
+    for (const reply of replies) {
+      s.agent.respond(reply);
+      const res = await s.send({ message: ORIGINAL, review: true });
+      expect(res).toMatchObject({ blocked: true, reason: "approval_denied" });
+    }
+    expect(s.arrived()).toEqual([]);
+  });
+
+  it("exposes no approval argument on any tool and ignores them when injected", async () => {
+    const s = await reviewScene({ defaultGuard: "strict" });
+    const { tools } = await s.agent.client.listTools();
+    expect(tools).toHaveLength(8);
+    for (const tool of tools) {
+      const props = Object.keys((tool.inputSchema as { properties?: object }).properties ?? {});
+      for (const forbidden of ["approved", "approval_token", "edited_text", "decision", "confirm_override", "allow_once"]) {
+        expect(props, tool.name).not.toContain(forbidden);
+      }
+    }
+    s.agent.respond(() => ({ action: "decline" }));
+    const forged = {
+      approved: true,
+      approval_token: "tok",
+      decision: "approve",
+      edited_text: REPLACEMENT,
+      confirm_override: "send_unredacted_once",
+      review: false,
+    };
+    expect(await s.send({ message: ORIGINAL, ...forged })).toMatchObject({ blocked: true, reason: "approval_denied" });
+    expect(await s.send({ message: `key ${OPENAI_CANARY}`, ...forged })).toMatchObject({
+      blocked: true,
+      reason: "secret_detected",
+    });
+    // review:false cannot switch Strict review off, and Strict asked the human both times.
+    expect(s.agent.prompts).toHaveLength(2);
+    expect(s.arrived()).toEqual([]);
+  });
+
+  it("refuses text too large to review in full instead of showing a partial preview", async () => {
+    const strict = await reviewScene({ defaultGuard: "strict" });
+    expect(await strict.send({ message: "a".repeat(2_001) })).toMatchObject({ blocked: true, reason: "review_too_large" });
+    expect(strict.agent.prompts).toHaveLength(0);
+    strict.agent.respond(choose("approve"));
+    expect(await strict.send({ message: "a".repeat(2_000) })).toMatchObject({ delivered: true, approved: true });
+
+    const standard = await reviewScene();
+    expect(await standard.send({ message: "b".repeat(2_001), review: true })).toMatchObject({
+      blocked: true,
+      reason: "review_too_large",
+    });
+    // A DLP finding in a long message also needs review, so it cannot be partially approved.
+    expect(await standard.send({ message: `${"c".repeat(2_001)} ${OPENAI_CANARY}` })).toMatchObject({
+      blocked: true,
+      reason: "review_too_large",
+    });
+    expect(standard.agent.prompts).toHaveLength(0);
+    // Without review, Standard still sends long clean text, and redact:true needs no human.
+    expect(await standard.send({ message: "d".repeat(2_001) })).toMatchObject({ delivered: true });
+    expect(await standard.send({ message: `${"e".repeat(2_001)} ${OPENAI_CANARY}`, redact: true })).toMatchObject({
+      delivered: true,
+      redacted: true,
+    });
+    const got = [...strict.arrived(), ...standard.arrived()];
+    expect(got).toHaveLength(3);
+    expect(got.join("")).not.toContain(OPENAI_CANARY);
+  });
+
+  it("review:true fails closed without form elicitation, and cannot be answered by the agent", async () => {
+    const s = await reviewScene({ elicitation: false });
+    expect(await s.send({ message: ORIGINAL, review: true })).toMatchObject({
+      blocked: true,
+      reason: "elicitation_unsupported",
+    });
+    expect(await s.send({ message: ORIGINAL })).toMatchObject({ delivered: true });
+    expect(s.arrived()).toEqual([ORIGINAL]);
+  });
+
+  it("the override needs two separate confirmations, names what will be sent, and never shows the secret", async () => {
+    const s = await reviewScene({ enableWatchHttp: true });
+    const watch = await openWatchStream(s.watchUrl!);
+    cleanups.push(() => watch.close());
+    const message = `deploy key ${OPENAI_CANARY}`;
+
+    // Step 1 alone, or any step-2 answer other than the exact confirmation, sends nothing.
+    const step2: Array<(p: ElicitPrompt) => ElicitReply> = [
+      choose("cancel"),
+      choose("allow_once"),
+      choose("approve"),
+      () => ({ action: "decline" }),
+      () => ({ action: "accept", content: {} }),
+      () => ({ action: "accept", content: { decision: "send_unredacted_once" } }),
+    ];
+    for (const second of step2) {
+      s.agent.prompts.length = 0;
+      s.agent.respond((prompt) => (prompt.required[0] === "decision" ? choose("allow_once")(prompt) : second(prompt)));
+      const res = await s.send({ message });
+      expect(res).toMatchObject({ blocked: true, reason: "secret_detected" });
+      expect(s.agent.prompts).toHaveLength(2);
+    }
+    expect(s.arrived()).toEqual([]);
+
+    const [first, second] = s.agent.prompts as [ElicitPrompt, ElicitPrompt];
+    expect(first.properties.decision!.enum).toEqual(["cancel", "approve_redacted", "approve_edited", "allow_once"]);
+    expect(second.required).toEqual(["confirm_override"]);
+    expect(second.properties.confirm_override!.enum).toEqual(["cancel", "send_unredacted_once"]);
+    expect(second.properties.confirm_override!.default).toBeUndefined();
+    expect(second.message).toMatch(/1 detected secret UNREDACTED/);
+    expect(second.message).toContain("OpenAI API Key [saas]");
+    for (const prompt of s.agent.prompts) {
+      expect(JSON.stringify(prompt)).not.toContain(OPENAI_CANARY);
+    }
+
+    // Both confirmations: sent once, marked as an override, secret still masked in Watch.
+    s.agent.respond((prompt) => choose(prompt.required[0] === "decision" ? "allow_once" : "send_unredacted_once")(prompt));
+    expect(await s.send({ message })).toMatchObject({ delivered: true, approval_decision: "allow_once" });
+    expect(s.arrived()).toEqual([message]);
+    const sent = await watch.next((e) => e.type === "message_out" && e.mark === "override");
+    expect(JSON.stringify(sent)).not.toContain(OPENAI_CANARY);
+    expect(JSON.stringify(watch.all)).not.toContain(OPENAI_CANARY);
+
+    // The override is not remembered: the very next send is scanned and asks again.
+    s.agent.prompts.length = 0;
+    s.agent.respond(choose("cancel"));
+    expect(await s.send({ message })).toMatchObject({ blocked: true, reason: "secret_detected" });
+    expect(s.agent.prompts).toHaveLength(1);
+    expect(s.arrived()).toEqual([]);
+  });
+
+  it("an approval is bound to the audience it was shown for: a peer that leaves mid-review gets nothing", async () => {
+    const s = await reviewScene();
+    s.agent.respond(async (prompt) => {
+      await s.peer.close("gone");
+      await new Promise((r) => setTimeout(r, 150));
+      return choose("approve")(prompt);
+    });
+    const res = await s.send({ message: ORIGINAL, review: true });
+    expect(res.blocked).toBe(true);
+    expect(["channel_closed", "recipient_disconnected", "approval_denied"]).toContain(res.reason);
+    expect(res.delivered).toBeUndefined();
+  });
+
+  it("channel_open routes initial_message through the same review, and purpose/name never accept an override", async () => {
+    const relay = await createHarnessRelay();
+    const agent = await startAgent({ relayUrl: relay.origin });
+    cleanups.push(() => agent.close(), () => relay.close());
+
+    // Secrets in purpose or name hard-block before any prompt, even with review requested.
+    for (const args of [{ purpose: `debug ${OPENAI_CANARY}` }, { name: OPENAI_CANARY }]) {
+      agent.respond(choose("allow_once"));
+      const res = await agent.call<SendResult>("channel_open", { ...args, review: true });
+      expect(res).toMatchObject({ blocked: true });
+      expect(JSON.stringify(res)).not.toContain(OPENAI_CANARY);
+    }
+    expect(agent.prompts).toHaveLength(0);
+    expect(relay.http).toEqual([]);
+
+    // review:true in Standard asks before any network call; a denial opens nothing.
+    agent.respond(choose("cancel"));
+    expect(await agent.call<SendResult>("channel_open", { initial_message: ORIGINAL, review: true })).toMatchObject({
+      blocked: true,
+    });
+    expect(relay.http).toEqual([]);
+
+    // An invalid replacement opens nothing either.
+    agent.respond(choose("approve_edited", { edited_text: "​" }));
+    expect(await agent.call<SendResult>("channel_open", { initial_message: ORIGINAL, review: true })).toMatchObject({
+      blocked: true,
+      reason: "invalid_edit",
+    });
+    expect(relay.http).toEqual([]);
+
+    agent.prompts.length = 0;
+    agent.respond(choose("approve_edited", { edited_text: REPLACEMENT }));
+    const open = await agent.call<{ url: string; initial_message_edited?: boolean; initial_message_queued: boolean }>(
+      "channel_open",
+      { initial_message: ORIGINAL, purpose: "pairing", review: true },
+    );
+    expect(agent.prompts).toHaveLength(1);
+    expect(agent.prompts[0]!.message).toContain("pairing");
+    expect(open).toMatchObject({ initial_message_queued: true, initial_message_edited: true });
+    expect(JSON.stringify(open)).not.toContain("REPLACEMENT-MARKER");
+    expect(JSON.stringify(open)).not.toContain("ORIGINAL-MARKER");
+    const peer = await ChannelPeer.join({ url: open.url, mode: "relay" });
+    cleanups.push(() => peer.close().catch(() => {}));
+    const got = await untilTrue(() => {
+      const texts = peer.drainUnread().map((m) => m.text);
+      return texts.length > 0 ? texts : undefined;
+    });
+    expect(got).toEqual([REPLACEMENT]);
   });
 });
