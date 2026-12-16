@@ -218,14 +218,16 @@ describe("file transfer compatibility: older peers, room sizes, relay and P2P", 
     cleanups.push(() => host.close().catch(() => {}), () => receiver.close().catch(() => {}), () => sender.close().catch(() => {}));
     await until(() => sender.artifactCapablePeerIds.includes(receiver.peerId));
     let synced = 0;
-    const offerAndSync = async (id: string) => {
+    const offerAndSync = async (id: string, from: ChannelPeer = sender) => {
       const sha = "ab".repeat(32);
-      expect(sender.sendArtifact(receiver.peerId, { type: "artifact_offer", id, name: `file-${sha.slice(0, 8)}.txt`, size: 3, sha256: sha })).toBe(true);
+      expect(from.sendArtifact(receiver.peerId, { type: "artifact_offer", id, name: `file-${sha.slice(0, 8)}.txt`, size: 3, sha256: sha })).toBe(true);
       // Frames are ordered: once this message is in, the offer before it has been handled.
-      await sender.send("sync", { to: receiver.peerId });
+      await from.send("sync", { to: receiver.peerId });
       synced += 1;
       await until(() => receiver.unreadCount >= synced);
     };
+    /** How many offers the receiver is keeping, without taking them. */
+    const kept = () => (receiver as unknown as { earlyArtifactOffers: unknown[] }).earlyArtifactOffers.length;
 
     // Control: the offer is really kept while nobody listens.
     const first = toBase64Url(randomBytes(16));
@@ -233,12 +235,28 @@ describe("file transfer compatibility: older peers, room sizes, relay and P2P", 
     expect(receiver.takeEarlyArtifactOffers().map((ev) => ev.envelope.id)).toEqual([first]);
 
     await offerAndSync(toBase64Url(randomBytes(16)));
+    expect(kept()).toBe(1);
     await sender.leave("bye");
     await until(() => !receiver.peers.some((p) => p.peer_id === sender.peerId));
+    expect(kept()).toBe(0);
     expect(receiver.takeEarlyArtifactOffers()).toEqual([]);
 
-    // A closed channel keeps nothing either.
+    // A replaced session drops that peer's kept offer and nobody else's.
+    const second = await ChannelPeer.join({ url: host.url, mode: "relay", expectedMaxPeers: 3 });
+    cleanups.push(() => second.close().catch(() => {}));
+    await until(() => second.artifactCapablePeerIds.includes(receiver.peerId));
+    await offerAndSync(toBase64Url(randomBytes(16)), second);
+    expect(kept()).toBe(1);
+    receiver.emit("artifact_peer_reset", { peer_id: host.peerId });
+    expect(kept()).toBe(1);
+    receiver.emit("artifact_peer_reset", { peer_id: second.peerId });
+    expect(kept()).toBe(0);
+
+    // A closed channel keeps nothing either: start from a kept offer, then close.
+    await offerAndSync(toBase64Url(randomBytes(16)), second);
+    expect(kept()).toBe(1);
     await receiver.close();
+    expect(kept()).toBe(0);
     expect(receiver.takeEarlyArtifactOffers()).toEqual([]);
   }, 30_000);
 

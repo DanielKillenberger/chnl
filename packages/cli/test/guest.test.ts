@@ -671,7 +671,6 @@ describe("chnl guest (zero-install guest client)", () => {
       guest.op({ op: "leave" });
       expect(await guest.done).toBe(0);
       expectNoInviteLeak(guest.all(), invite);
-      expect(guest.all()).not.toContain(invite.fragment.slice(20));
     }, 30_000);
 
     it("passes the pinned --expected-max-peers and --mode to ChannelPeer.join", async () => {

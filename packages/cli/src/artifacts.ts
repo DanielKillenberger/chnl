@@ -316,10 +316,9 @@ function removeIfMine(path: string, mine: BigIntStats): void {
  *
  * The descriptor stays open until the file is published, and both the temporary name and the
  * published name are checked against it. If the folder or either entry was swapped meanwhile the
- * save fails and this call undoes exactly what it did: the content is emptied through the
- * descriptor (wherever the file now sits), the published name is removed if this call's own link
- * created it, and the temporary name is removed only while it still points at the created file.
- * An entry this call did not create is never deleted.
+ * save fails under one rule: the content is emptied through the descriptor (wherever the file now
+ * sits), and a name, temporary or published, is removed only while it still points at the file
+ * this call created. So the received bytes never stay behind, and nothing else is ever deleted.
  */
 export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): string {
   const safeExt = (ARTIFACT_EXTENSIONS as readonly string[]).includes(ext) ? ext : "txt";
@@ -329,7 +328,6 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
     const final = join(root, `chnl-${id}.${safeExt}`);
     let fd: number | undefined;
     let mine: BigIntStats | undefined;
-    let published = false;
     let saved = false;
     try {
       if (realpathSync(root) !== root) {
@@ -362,7 +360,6 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
         }
         throw err;
       }
-      published = true;
       if (realpathSync(final) !== final || !sameFile(lstatSync(final, { bigint: true }), mine)) {
         throw new Error("published file is not the verified file");
       }
@@ -379,13 +376,7 @@ export function writeInboxFile(root: string, ext: string, bytes: Uint8Array): st
             } catch {
               // Best effort: the names are still removed below.
             }
-            if (published) {
-              try {
-                unlinkSync(final);
-              } catch {
-                // Already gone.
-              }
-            }
+            removeIfMine(final, mine);
           }
           removeIfMine(temp, mine);
         }

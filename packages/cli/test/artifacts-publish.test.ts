@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const hooks = vi.hoisted(() => ({
   afterWrite: null as (() => void) | null,
   link: null as ((from: string, to: string) => void) | null,
+  afterLink: null as ((from: string, to: string) => void) | null,
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -38,6 +39,9 @@ vi.mock("node:fs", async (importOriginal) => {
       hooks.link = null;
       hook?.(from, to);
       actual.linkSync(from, to);
+      const after = hooks.afterLink;
+      hooks.afterLink = null;
+      after?.(from, to);
     },
   };
 });
@@ -48,6 +52,7 @@ const bases: string[] = [];
 afterEach(() => {
   hooks.afterWrite = null;
   hooks.link = null;
+  hooks.afterLink = null;
   for (const base of bases.splice(0)) {
     rmSync(base, { recursive: true, force: true });
   }
@@ -89,17 +94,32 @@ describe("v1.0.0 review: inbox publication is bound to the verified file", () =>
     expect(readFileSync(join(inbox, parts(inbox)[0]!), "utf8")).toBe("SWAPPED-CONTENT");
   });
 
-  it("removes the published name when the entry is replaced at the moment of publication", () => {
-    const { inbox } = makeInbox();
+  it("fails, keeps no received bytes, and deletes nothing foreign when an entry is replaced around publication", () => {
+    // Replaced just before the link: what gets linked is the other file, not the verified one.
+    const before = makeInbox();
     hooks.link = (from) => {
       unlinkSync(from);
       writeFileSync(from, "SWAPPED-CONTENT", { mode: 0o600 });
     };
-    expect(saveCode(inbox, "verified\n")).toBe("save_failed");
-    // The name this call's own link created is taken back; the foreign entry stays.
-    expect(published(inbox)).toEqual([]);
-    expect(parts(inbox)).toHaveLength(1);
-    expect(readFileSync(join(inbox, parts(inbox)[0]!), "utf8")).toBe("SWAPPED-CONTENT");
+    expect(saveCode(before.inbox, "verified\n")).toBe("save_failed");
+    // Replaced just after the link: the published name now points somewhere else.
+    const after = makeInbox();
+    hooks.afterLink = (_from, to) => {
+      unlinkSync(to);
+      writeFileSync(to, "REPLACED-CONTENT", { mode: 0o600 });
+    };
+    expect(saveCode(after.inbox, "verified\n")).toBe("save_failed");
+
+    for (const [dir, foreign] of [[before.inbox, "SWAPPED-CONTENT"], [after.inbox, "REPLACED-CONTENT"]] as const) {
+      const contents = readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8"));
+      // The save reported failure and returned no path. Whatever is left is the other party's own
+      // content, untouched; the received bytes are nowhere.
+      expect(contents.length).toBeGreaterThan(0);
+      expect(contents.every((text) => text === foreign)).toBe(true);
+    }
+    // In the second case the save's own temporary file is gone and only the replacement remains.
+    expect(readdirSync(after.inbox)).toHaveLength(1);
+    expect(published(after.inbox)).toHaveLength(1);
   });
 
   it("publishes nothing into another folder when the inbox is replaced by a link", () => {
@@ -127,12 +147,13 @@ describe("v1.0.0 review: inbox publication is bound to the verified file", () =>
       symlinkSync(other, second.inbox);
     };
     expect(saveCode(second.inbox, "verified\n")).toBe("save_failed");
-    expect(published(other)).toEqual([]);
     expect(published(join(second.base, "moved"))).toEqual([]);
-    // Cleanup is bound to the created file: the other folder's own entry survives untouched,
-    // and the verified bytes are emptied where the original file now sits.
-    expect(readdirSync(other)).toHaveLength(1);
-    expect(readFileSync(join(other, readdirSync(other)[0]!), "utf8")).toBe("DECOY");
+    // Cleanup is bound to the created file: the other folder's own entry survives untouched and
+    // the received bytes are emptied where the original file now sits. What the link call made in
+    // the other folder is a second name for that folder's own file, never the received bytes.
+    const names = readdirSync(other);
+    expect(names.some((name) => name.endsWith(".part"))).toBe(true);
+    expect(names.map((name) => readFileSync(join(other, name), "utf8")).every((text) => text === "DECOY")).toBe(true);
     expect(leftoverBytes(join(second.base, "moved"))).toBe(0);
   });
 
