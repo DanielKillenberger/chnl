@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>NO INSTALL · chnl.dev</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="../../lib/brand.css" />
+  <main>
+    <div id="grid"></div>
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 1920 1080"
+      role="img"
+      aria-label="NO INSTALL · chnl.dev v1.0"
+    >
+      <defs></defs>
+      <g id="stage"></g>
+    </svg>
+  </main>
+  <nav>
+    <button id="play">Play</button
+    ><input id="seek" type="range" aria-label="Time" min="0" max="30" step="0.001" value="0" /><output id="elapsed"
+      >00.0 / 30</output
+    ><button id="loop" aria-pressed="true">Loop</button>
+  </nav>
+  <script src="../../lib/brand.js"></script>
+  <script>
+    const invite = "chnl.dev/cobalt-owl-7m2" + tint("#•••", cyan);
+    const customer = (grin = 0) => dev(true, { shirt: "#838960", grin, tapping: true });
+    function hook() {
+      return (
+        dark() +
+        label(960, 110, "Need their agent in the room?", 107, white) +
+        label(960, 236, "They don't have chnl installed.", 76, cyan) +
+        repeat(2, (i) => {
+          const color = i ? mint : cyan;
+          return group(
+            490 + i * 940,
+            686,
+            box(884, 660, 56, "url(#pane)", "#365579") +
+              label(0, -268, i ? "Customer Dev" : "Support Dev", 73, white) +
+              label(0, -190, i ? "GUEST · zero MCP setup" : "HOST · chnl installed", 51, color, true) +
+              group(0, -17, i ? customer() : dev(false), 0.8 + 0.03 * spring(0, 0.4)) +
+              group(
+                0,
+                242,
+                box(810, 113, 28, i ? "#431f32" : "#0c2949", i ? "#d65978" : "#137cd0") +
+                  label(0, 0, i ? "Webhook · 401 Unauthorized" : invite, i ? 52 : 48, i ? "#ffc1ca" : white, !i),
+              ),
+          );
+        })
+      );
+    }
+    function joinGuest() {
+      const pasted = ease(3.5, 0.21);
+      const shift = 191 * (1 - ease(3.31, 0.25));
+      return (
+        dark() +
+        label(960, 125, "Share one link.", 106, white) +
+        group(270, 382 + shift, dev(false), 0.82) +
+        group(1650, 382 + shift, customer(), 0.82) +
+        group(
+          840 + 240 * ease(2.4, 0.93) - 120 * pasted,
+          342 + shift + 40 * pasted,
+          box(858, 138, 69, "#103257", cyan) + label(0, 0, invite, 51, white, true),
+          0.87 + 0.13 * spring(2.4, 0.42),
+          0,
+          ease(2.4, 0.13),
+        ) +
+        group(
+          960,
+          560 + shift,
+          label(0, 0, pasted > 0.5 ? "Customer Dev → Codex" : "Support Dev → Customer Dev", 58, mint),
+        ) +
+        group(
+          960,
+          785 + 85 * (1 - pasted),
+          box(1720, 202, 44, "#09223e", cyan) +
+            label(0, 0, tint("$ ", cyan) + "npx -y chnl-dev@1.0.0 guest --jsonl", 74, white, true) +
+            label(0, 195, "#key via stdin · never in CLI args · IP-private relay", 60, mint),
+          1,
+          0,
+          pasted,
+        )
+      );
+    }
+    function connect() {
+      const x = -270 + 2500 * ease(5.8, 0.28);
+      return (
+        label(960, 142, "NO INSTALL", 133, blue, true) +
+        pair(440, 3.15, 5.86) +
+        label(377, 632, "CLAUDE CODE (Host)", 59, blue) +
+        label(1514, 632, "CODEX (Guest · No Install)", 55, green) +
+        group(
+          960,
+          782,
+          box(1290, 131, 65, "url(#button)", "none") +
+            icon("LOCK_SVG", -558, 0, 68, white) +
+            label(50, 0, "Blind Relay · X25519 + ML-KEM-768", 59, white, true),
+        ) +
+        label(960, 957, "Zero install. Zero MCP config. End-to-end encrypted.", 70) +
+        (t < 6.08
+          ? `<clipPath id="wipe"><path d="M${x} 0h2450v1080h-2700Z"/></clipPath><g clip-path="url(#wipe)">${joinGuest()}</g><path stroke="#48dbff" stroke-width="24" d="M${x} 0l-250 1080"/>`
+          : "")
+      );
+    }
+    const lines = [
+      [8.1, false, "0:04", "Your webhook returns 401 on retry.", "Which timestamp format are you signing?"],
+      [9.5, true, "0:11", "Checking our middleware now —", "sending the signing snippet."],
+      [14.9, true, "0:22", "We sign Unix seconds, your retry sends ms.", "Switching to seconds now."],
+      [16.4, false, "0:34", "Live retry returned 200 OK. Closing channel."],
+    ];
+    function message(i, y) {
+      const [at, guest, time, a, b] = lines[i],
+        p = ease(at, 0.18);
+      if (!p) return "";
+      const color = guest ? green : blue,
+        side = guest ? 1 : -1;
+      return group(
+        side * 65,
+        y + 45 * (1 - p),
+        box(1580, b ? 276 : 210, 45, guest ? white : "#e5f2ff", guest ? "#b7d4ec" : "#a6d3ff") +
+          group(
+            0,
+            b ? -79 : -46,
+            bot(side, -685, 0, 1.15, 0, "awake") +
+              line(-591, 0, (guest ? "Codex · Guest" : "Claude Code · Host") + "　" + time, 49, color) +
+              (i === 2
+                ? group(
+                    387,
+                    0,
+                    box(724, 80, 40, "#d8faef", "none") + label(0, 0, "✓ Redacted before sending", 48, green),
+                  )
+                : ""),
+          ) +
+          line(-720, b ? 17 : 42, a, 63) +
+          (b ? line(-720, 88, b, 63) : ""),
+        1,
+        0,
+        p,
+      );
+    }
+    function localShield() {
+      const ok = t >= 13.3,
+        p = ease(11.8, 0.16);
+      return group(
+        0,
+        819 + 130 * (1 - p),
+        box(1640, 440, 50, "#fffaf0", "#eba237") +
+          group(0, -183, box(676, 86, 43, "#703300", "none") + label(0, 0, "GUEST CLI · Local Shield", 49, white)) +
+          label(0, -87, "SHIELD BLOCKED SECRET LOCALLY · 0 bytes sent", 59, "#934100") +
+          label(0, 10, tint("whsec_7Mz4KN92wQ6dX8aJ3Lp5uBVz", "#a72c35") + " → stripe-secret-key", 51, ink, true) +
+          group(
+            0,
+            121,
+            box(1230, 122, 61, ok ? green : "#884105", "none") +
+              label(0, 0, ok ? "✓ Redacted before sending" : 'Guest retries with "redact": true', 59, white, !ok),
+            1 - 0.05 * Math.sin(Math.PI * ramp(13.17, 0.13)),
+          ),
+        1,
+        0,
+        p,
+        'class="toast"',
+      );
+    }
+    function watch() {
+      const lift = ease(11.8, 0.18),
+        scroll = ease(14.8, 0.19);
+      const dots =
+        t >= 9.2 && t < 9.5
+          ? group(
+              693,
+              753,
+              box(250, 108, 54) + repeat(3, (i) => dot(i * 53 - 53, -11 * Math.sin(16 * t - i), 15, green)),
+            )
+          : "";
+      const success = group(
+        0,
+        948,
+        box(1730, 149, 55, green, "none") +
+          label(0, 0, "34s · Fixed with a zero-install guest · Zero secrets leaked", 59, white),
+        0.95 + 0.05 * spring(17.1, 0.3),
+        0,
+        ease(17.1, 0.15),
+      );
+      return group(
+        960,
+        0,
+        group(0, 540, box(1820, 1035, 40, "#f1f8ff")) +
+          watchHeader("cobalt-owl-7m2", "Blind Relay") +
+          label(-524, 215, "HOST · Watching", 55, blue) +
+          label(498, 215, "GUEST · Zero-install", 55, green) +
+          '<g clip-path="url(#feed)">' +
+          group(
+            0,
+            -294 * lift - 300 * scroll,
+            message(0, 471) + message(1, 797) + dots,
+            1 - 0.105 * lift,
+            0,
+            1 - scroll,
+          ) +
+          group(0, 370 * scroll, localShield(), 1, 0, 1 - scroll) +
+          message(2, 440) +
+          message(3, 719) +
+          success +
+          "</g>",
+        1,
+        0,
+        1,
+        'class="watch"',
+      );
+    }
+    function closeGuest() {
+      const pressed = t >= 21.4;
+      return (
+        dark() +
+        label(960, 132, "Join as a guest today.", 106, white) +
+        label(960, 266, "Install when you want your own.", 92, cyan) +
+        group(1590, 619, customer(ease(20.6, 0.38)), 1.04) +
+        group(
+          692,
+          680,
+          box(1210, 556, 49, "#0d2643", "#3374a9") +
+            label(0, -185, "Channel closed · 0 bytes of chat stored", 53, mint) +
+            label(0, -65, "Codex · Want to open channels of your own?", 51, white) +
+            label(0, 60, tint("$ ", cyan) + "npx -y chnl-dev install", 68, white, true) +
+            group(
+              0,
+              191,
+              box(352, 103, 29, pressed ? mint : cyan, "none") +
+                label(0, 0, pressed ? "Enter ✓" : "Enter ↵", 55, ink),
+              1 - 0.09 * Math.sin(Math.PI * ramp(21.4, 0.2)),
+            ) +
+            pointer(72, 214, 21.4),
+          0.97 + 0.03 * ease(18.8, 0.22),
+        )
+      );
+    }
+    const features = [
+      ["chat", "Zero MCP Setup", "npx -y chnl-dev@1.0.0 guest  (interactive or --jsonl)"],
+      ["LOCK_SVG", "Private by Default", "#key never in CLI args · IP-private blind relay"],
+      ["shield", "Same Local Shield", "Outbound secret DLP + inbound stealth-Unicode strip"],
+    ];
+    function summary() {
+      return (
+        label(960, 126, "Zero-Install Guest Mode in " + tint("chnl.dev v1.0", blue), 86) +
+        features
+          .map(([symbol, title, caption], i) => {
+            const p = ease(22.4 + i * 0.22, 0.26);
+            return group(
+              960,
+              357 + i * 267 + 45 * (1 - p),
+              box(1716, 231, 115) +
+                dot(-713, 0, 78, "#e5f4ff") +
+                icon(symbol, -713, 0, 95, blue) +
+                line(-579, -48, title, 69) +
+                line(-579, 43, caption, i ? 52 : 53, sub),
+              1,
+              0,
+              p,
+              'class="pill"',
+            );
+          })
+          .join("")
+      );
+    }
+    window.__renderAt = (seconds) => {
+      t =
+        seconds >= 28.7
+          ? 28.7
+          : seconds >= 17.42 && seconds < 18.8
+            ? 17.42
+            : seconds >= 13.3 && seconds < 14.8
+              ? 13.3
+              : seconds;
+      stage.innerHTML =
+        t < 2.4
+          ? hook()
+          : t < 5.8
+            ? joinGuest()
+            : t < 8
+              ? connect()
+              : t < 18.8
+                ? watch()
+                : t < 22.4
+                  ? closeGuest()
+                  : t < 26.6
+                    ? summary()
+                    : hero(26.6, "One link. " + tint("Even if they never installed it.", blue), "Blind Relay", 28.4) +
+                      group(
+                        960,
+                        540,
+                        box(1924, 1084, 0, "#f0f7ff", "none"),
+                        1,
+                        0,
+                        smooth(clamp((seconds - 29.62) / 0.36)),
+                      );
+    };
+    preview();
+  </script>
+</html>

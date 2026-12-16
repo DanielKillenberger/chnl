@@ -1,0 +1,36 @@
+# chnl.dev video production
+
+Read [PRINCIPLES.md](PRINCIPLES.md) first. Run these from the repository root on Linux with Node 22+, /usr/bin/chromium, FFmpeg (libx264, AAC, loudnorm, volumedetect), ffprobe and nice. Keep the renderer dependencies outside the workspace.
+
+```sh
+npm install --prefix /tmp/chnl-video playwright
+export NODE_PATH=/tmp/chnl-video/node_modules
+node video/lib/render.mjs video/episodes/01-locked-in --check-only
+node video/lib/render.mjs video/episodes/02-guest-mode \
+  --out ~/Videos/chnl-promo-02-guest-mode-1080p60.mp4 \
+  --stills-dir ~/Videos/chnl-promo-02-guest-mode-stills
+```
+
+The defaults are ~/Videos/chnl-promo-<episode>-1080p60.mp4 and the sibling chnl-promo-<episode>-stills directory. Open scene.html directly to scrub a silent preview. The CLI loads trusted local episode code, seeks Chromium by frame number and renders the score separately.
+
+## QA
+
+`--check-only` synthesizes and meters the WAV and captures all 16 manifest points without publishing. A full render also verifies the encoded streams, duration, frame count, decoded AAC and contact sheet. Both modes fail on scene errors and audio violations. The final MP4 replaces the previous file by rename after all automated checks pass.
+
+Inspect 01.png through 16.png in order and contact-sheet.jpg. For phone QA with ImageMagick, use the following command and view the montage at actual size. Inspect the original PNGs too.
+
+```sh
+montage ~/Videos/chnl-promo-02-guest-mode-stills/??.png -tile 4x4 -geometry 390x+2+2 /tmp/chnl-phone.jpg
+```
+
+## Start an episode
+
+```sh
+cp -R video/episodes/02-guest-mode video/episodes/03-example
+node video/lib/render.mjs video/episodes/03-example --check-only
+```
+
+1. Set duration in seconds and 16 increasing still times in manifest.json. Each time rounds to the nearest frame before the exclusive endpoint. Match the scene title, accessible name, seek maximum and initial time display.
+2. Replace the beats in scene.html. Set the shared clock `t` from `window.__renderAt(seconds)` and redraw the SVG stage from that value alone. Reuse brand.css and brand.js for type, characters, Watch, hero and preview. Keep episode copy and choreography local.
+3. Score the same beats in audio.mjs. Its default function receives the bed, chord, note, sweep, chime, pop, shield, click and check cues. For Web Audio use `webAudioBuffer(context, synth(duration, compose))` from lib/audio.mjs with the episode's compose function.
+4. Repeat both checks, record evidence, then append the lesson to the playbook.
