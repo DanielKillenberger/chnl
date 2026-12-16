@@ -634,6 +634,8 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
         expect(html).toContain('<link rel="canonical" href="https://chnl.dev/s">');
         expect(html).toMatch(/<meta name="description" content="[^"]{50,160}">/);
         expect(html).not.toContain("noindex");
+        expect(html).toContain("<title>One-time secret link · chnl.dev</title>");
+        expect(html).toContain("<h1>One-time <span>secret link.</span></h1>");
         expect(html).toContain("Create live secret link");
         expect(html).toContain("Waiting for recipient");
         expect(html).toContain("Stays in your browser until opened, zero server storage.");
@@ -657,14 +659,15 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
           "both browsers discard their one-time keys after the handoff, so recorded traffic plus the used link is not enough to decrypt it, even for a future quantum computer",
           "This covers a finished handoff, not a link that still waits: someone who holds it and controls the connection can pose as the other side.",
           "Browsers can only discard keys best effort.",
-          "You trust chnl.dev to serve this page and its script",
-          "The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
+          "Verifiable by design: your browser never sends the secret in plaintext or the <code>#</code> key, so even a compromised relay can't read or log your secret. The code is open source, the crypto script is hash-pinned, and you can inspect every frame in DevTools.",
         ]) {
           expect(html, limit).toContain(limit);
         }
         expect(Buffer.byteLength(html, "utf8")).toBeLessThan(11_264);
       } else {
         expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
+        expect(html).toContain("<title>Someone sent you a secret · chnl.dev</title>");
+        expect(html).toContain("<h1 id=st>Someone sent you <span>a secret</span></h1>");
         expect(html).toContain("<button id=go disabled>Reveal secret</button>");
         expect(html).toContain("Revealing uses it up for good, even if it fails");
         expect(html).toContain("Burned — this link can never be opened again");
