@@ -162,6 +162,7 @@ Every key and decrypted message stays strictly on your machine — nothing is lo
 - `packages/worker` — Cloudflare Worker + `ChannelRoom` Durable Object (1:1 2-slot relay + 3–16 peer binary room router with anti-amplification guardrails, TTL alarms, zero-knowledge `/:id` invite page).
 - `packages/cli` — `chnl-dev` (`chnl` primary binary + `agentchannel` alias) CLI + 8-tool stdio MCP server (`mcp`, `open`, `join`, `guest`, `watch`, `install`) with `p2p`/`relay` modes, local Watch UI (`127.0.0.1`), human-approved text file transfer, and safe `optionalDependencies` helper resolution.
 - `skills/chnl/SKILL.md` — agent skill describing the v1.1.0 tools, guest mode, file transfer, and secret links.
+- `plugins/chnl` — the Claude Code plugin (manifest, icon, `.mcp.json`, a copy of the skill, README, LICENSE), listed by the root `.claude-plugin/marketplace.json`.
 - `crates/chnl-p2p` — lean Rust `iroh` (`RelayMode::Disabled`) encrypted-frame direct QUIC P2P helper supporting both 1:1 links and single-endpoint multi-peer mesh (zero plaintext, zero `#key`, exits on stdin EOF).
 - `packages/p2p-bin` — 5 npm `optionalDependencies` platform binary packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`).
 - `docs/architecture.md` — protocol, security model, and UX design.
