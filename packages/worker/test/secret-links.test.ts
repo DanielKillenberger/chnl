@@ -1,106 +1,340 @@
-// Live secret links (.flow/specs/live-secret-exchange.md): the "chnl.dev/s v1" frame crypto,
-// the two Worker routes, and the unchanged 1:1 relay carrying a scripted handoff.
+// Live secret links: the "chnl.dev/s v2" frame crypto with post-quantum forward secrecy
+// (.flow/specs/secret-links-pq-forward-secrecy.md), the Worker routes and crypto asset
+// (.flow/specs/live-secret-exchange.md), and the unchanged 1:1 relay carrying a scripted handoff.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createECDH, createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import WebSocket from "ws";
 import {
+  ACK_FRAME_BYTES,
+  createReady,
   decodeSecret,
-  deriveSecretKeys,
   FRAME_ACK,
   FRAME_READY,
   FRAME_SECRET,
   keyFromFragment,
   MAX_SECRET_BYTES,
   MAX_SECRET_FRAME_BYTES,
-  openFrame,
+  openAck,
+  openSecret,
   padSecret,
-  sealFrame,
+  type Pickup,
+  READY_FRAME_BYTES,
+  sealSecret,
+  SECRET_FRAME_OVERHEAD,
   toBase64Url,
   unpadSecret,
   utf8,
 } from "../src/ui/secret-crypto.js";
 import { secretCsp } from "../src/ui/pages.js";
+import { SEO_PAGE_PATHS } from "../src/ui/seo-pages.js";
+import * as ref from "./secret-reference.js";
 
 const ID = "IBrFaKXiZR4wMzPD";
+const OTHER_ID = "AAAAAAAAAAAAAAAA";
+const SECRET = "DATABASE_URL=postgres://app:pässwörd-🔑@db.internal/prod\nAPI_KEY=abc";
 const newKey = () => new Uint8Array(randomBytes(32));
+/** openSecret overwrites the pickup's ML-KEM key, so a test that tries several frames hands it a copy each time. */
+const fresh = (pickup: Pickup): Pickup => ({ ...pickup, kem: pickup.kem.slice() });
+const V1 = "chnl.dev/s v1";
+/** A frame exactly as the v1 pages sent it from recipient to sender: READY and ACK, both empty, under k_open with v1 associated data. */
+const v1Frame = (key: Uint8Array, type: number) =>
+  ref.sealFrame(ref.hkdf(key, `${V1} open\n${ID}`), ID, type, new Uint8Array(), new Uint8Array(), V1);
+const flip = (frame: Uint8Array, index: number) => {
+  const copy = frame.slice();
+  copy[index]! ^= 1;
+  return copy;
+};
 
-describe("live secret links: chnl.dev/s v1 frames", () => {
-  it("round-trips READY, SECRET and ACK between the two sides and pads to 1 KiB buckets", async () => {
+describe("live secret links: chnl.dev/s v2 frames", () => {
+  it("round-trips READY, SECRET and ACK between the two sides, with the spec's frame sizes and 1 KiB buckets", async () => {
     const key = newKey();
-    const sender = await deriveSecretKeys(key, ID);
-    const recipient = await deriveSecretKeys(key, ID);
+    const ready = await createReady(key, ID);
+    expect(ready.frame).toHaveLength(1278);
+    expect(READY_FRAME_BYTES).toBe(1278);
+    expect(ready.frame[0]).toBe(FRAME_READY);
 
-    const ready = await sealFrame(recipient.open, ID, FRAME_READY);
-    expect(ready.length).toBe(29);
-    expect(await openFrame(sender.open, ID, FRAME_READY, ready)).toHaveLength(0);
+    const sealed = await sealSecret(key, ID, ready.frame, padSecret(utf8.encode(SECRET)));
+    expect(sealed.frame).toHaveLength(1182 + 1024);
+    expect(SECRET_FRAME_OVERHEAD).toBe(1182);
+    expect(sealed.frame[0]).toBe(FRAME_SECRET);
 
-    const secret = "DATABASE_URL=postgres://app:pässwörd-🔑@db.internal/prod\nAPI_KEY=abc";
-    const frame = await sealFrame(sender.seal, ID, FRAME_SECRET, padSecret(utf8.encode(secret)));
-    expect(frame.length).toBe(29 + 1024);
-    expect(decodeSecret(unpadSecret(await openFrame(recipient.seal, ID, FRAME_SECRET, frame)))).toBe(secret);
-
-    const ack = await sealFrame(recipient.open, ID, FRAME_ACK);
-    expect(await openFrame(sender.open, ID, FRAME_ACK, ack)).toHaveLength(0);
+    const opened = await openSecret(key, ID, ready.pickup, sealed.frame);
+    expect(opened.text).toBe(SECRET);
+    expect(opened.ack).toHaveLength(29);
+    expect(ACK_FRAME_BYTES).toBe(29);
+    expect(opened.ack[0]).toBe(FRAME_ACK);
+    await expect(openAck(sealed.ack, ID, opened.ack)).resolves.toBeUndefined();
 
     // The relay sees the secret's length plus two bytes, rounded up to 1 KiB.
     expect(padSecret(new Uint8Array(1)).length).toBe(1024);
     expect(padSecret(new Uint8Array(1022)).length).toBe(1024);
     expect(padSecret(new Uint8Array(1023)).length).toBe(2048);
-    const largest = await sealFrame(sender.seal, ID, FRAME_SECRET, padSecret(new Uint8Array(MAX_SECRET_BYTES).fill(65)));
-    expect(largest.length).toBe(MAX_SECRET_FRAME_BYTES);
-    expect(MAX_SECRET_FRAME_BYTES).toBe(33_821);
-    expect(unpadSecret(await openFrame(recipient.seal, ID, FRAME_SECRET, largest))).toHaveLength(MAX_SECRET_BYTES);
+    expect(MAX_SECRET_FRAME_BYTES).toBe(34_974);
+    const big = await createReady(key, ID);
+    const largest = await sealSecret(key, ID, big.frame, padSecret(new Uint8Array(MAX_SECRET_BYTES).fill(65)));
+    expect(largest.frame).toHaveLength(MAX_SECRET_FRAME_BYTES);
+    expect((await openSecret(key, ID, big.pickup, largest.frame)).text).toHaveLength(MAX_SECRET_BYTES);
   });
 
-  it("fails closed on a wrong key, a wrong channel, a wrong direction, a wrong type, and every tampered region", async () => {
-    const keys = await deriveSecretKeys(newKey(), ID);
-    const frame = await sealFrame(keys.seal, ID, FRAME_SECRET, padSecret(utf8.encode("hunter2")));
-    await expect(openFrame(keys.seal, ID, FRAME_SECRET, frame)).resolves.toBeInstanceOf(Uint8Array);
+  it("uses fresh one-time keys for every READY and every SECRET", async () => {
+    const key = newKey();
+    const [a, b] = [await createReady(key, ID), await createReady(key, ID)];
+    expect(Buffer.from(a.pickup.publicKeys).equals(Buffer.from(b.pickup.publicKeys))).toBe(false);
+    expect(Buffer.from(a.pickup.kem).equals(Buffer.from(b.pickup.kem))).toBe(false);
+    // The private half of the ECDH pair never reaches page script.
+    expect(a.pickup.ecdh.extractable).toBe(false);
+    expect(a.pickup.ecdh.type).toBe("private");
 
-    const otherKey = await deriveSecretKeys(newKey(), ID);
-    await expect(openFrame(otherKey.seal, ID, FRAME_SECRET, frame)).rejects.toThrow();
-
-    // Same key, another channel: both the derived key and the associated data differ.
-    const otherChannel = "AAAAAAAAAAAAAAAA";
-    await expect(openFrame(keys.seal, otherChannel, FRAME_SECRET, frame)).rejects.toThrow();
-    const sameKeyBytes = newKey();
-    const here = await deriveSecretKeys(sameKeyBytes, ID);
-    const there = await deriveSecretKeys(sameKeyBytes, otherChannel);
-    const hereFrame = await sealFrame(here.seal, ID, FRAME_SECRET, padSecret(utf8.encode("x")));
-    await expect(openFrame(there.seal, otherChannel, FRAME_SECRET, hereFrame)).rejects.toThrow();
-    await expect(openFrame(there.seal, ID, FRAME_SECRET, hereFrame)).rejects.toThrow();
-
-    // A frame is only valid in the direction it was sealed for.
-    await expect(openFrame(keys.open, ID, FRAME_SECRET, frame)).rejects.toThrow();
-
-    // A READY frame cannot be replayed as an ACK, with or without rewriting its type byte.
-    const ready = await sealFrame(keys.open, ID, FRAME_READY);
-    await expect(openFrame(keys.open, ID, FRAME_ACK, ready)).rejects.toThrow();
-    const relabelled = ready.slice();
-    relabelled[0] = FRAME_ACK;
-    await expect(openFrame(keys.open, ID, FRAME_ACK, relabelled)).rejects.toThrow();
-
-    for (const index of [0, 1, 12, 13, 500, frame.length - 16, frame.length - 1]) {
-      const tampered = frame.slice();
-      tampered[index]! ^= 1;
-      await expect(openFrame(keys.seal, ID, FRAME_SECRET, tampered), `byte ${index}`).rejects.toThrow();
-    }
+    const padded = padSecret(utf8.encode(SECRET));
+    const [s1, s2] = [await sealSecret(key, ID, a.frame, padded), await sealSecret(key, ID, a.frame, padded)];
+    const [h1, h2] = [ref.secretHead(s1.frame), ref.secretHead(s2.frame)];
+    expect(Buffer.from(h1.pkS).equals(Buffer.from(h2.pkS))).toBe(false);
+    expect(Buffer.from(h1.kemCt).equals(Buffer.from(h2.kemCt))).toBe(false);
+    expect(s1.ack.extractable).toBe(false);
   });
 
-  it("rejects truncated, oversized and wrongly sized frames before decrypting", async () => {
-    const keys = await deriveSecretKeys(newKey(), ID);
-    const ready = await sealFrame(keys.open, ID, FRAME_READY);
-    for (const bad of [new Uint8Array(), ready.subarray(0, 28), new Uint8Array([FRAME_READY])]) {
-      await expect(openFrame(keys.open, ID, FRAME_READY, bad)).rejects.toThrow("bad frame");
+  it("overwrites the new ML-KEM secret key when READY cannot be sealed", async () => {
+    // The key never leaves createReady on this path, so the test watches for the overwrite itself.
+    const fill = vi.spyOn(Uint8Array.prototype, "fill");
+    const encrypt = vi.spyOn(crypto.subtle, "encrypt").mockRejectedValueOnce(new Error("refused"));
+    try {
+      await expect(createReady(newKey(), ID)).rejects.toThrow("refused");
+      const wiped = fill.mock.contexts.filter((bytes) => bytes.length === 2400);
+      expect(wiped).toHaveLength(1);
+      expect(wiped[0]!.every((b) => b === 0)).toBe(true);
+    } finally {
+      fill.mockRestore();
+      encrypt.mockRestore();
     }
-    // READY and ACK carry no plaintext: an authentic frame of any other length is refused.
-    const chatty = await sealFrame(keys.open, ID, FRAME_READY, utf8.encode("covert"));
-    await expect(openFrame(keys.open, ID, FRAME_READY, chatty)).rejects.toThrow("bad frame");
-    const tooBig = await sealFrame(keys.seal, ID, FRAME_SECRET, new Uint8Array(MAX_SECRET_FRAME_BYTES));
-    await expect(openFrame(keys.seal, ID, FRAME_SECRET, tooBig)).rejects.toThrow("bad frame");
+    // Control: 2,400 bytes is the ML-KEM-768 secret key, and a READY that succeeds keeps it for the pickup.
+    const kept = (await createReady(newKey(), ID)).pickup.kem;
+    expect(kept).toHaveLength(2400);
+    expect(kept.some(Boolean)).toBe(true);
+  });
+
+  it("derives exactly the spec's keys: a sender and a recipient written independently interoperate with the page module, through the ACK", async () => {
+    const key = newKey();
+
+    // Reference recipient, module sender.
+    const recipient = ref.referenceRecipient(key, ID);
+    expect(recipient.ready).toHaveLength(ref.READY_BYTES);
+    const sealed = await sealSecret(key, ID, recipient.ready, padSecret(utf8.encode(SECRET)));
+    const derived = recipient.derive(sealed.frame);
+    expect(ref.openSecretWith(derived.seal, ID, sealed.frame).toString("utf8")).toBe(SECRET);
+    await expect(openAck(sealed.ack, ID, ref.sealFrame(derived.ack, ID, FRAME_ACK, new Uint8Array(), new Uint8Array()))).resolves.toBeUndefined();
+    // k_seal and k_ack are different keys: an ACK sealed under k_seal is refused.
+    await expect(openAck(sealed.ack, ID, ref.sealFrame(derived.seal, ID, FRAME_ACK, new Uint8Array(), new Uint8Array()))).rejects.toThrow();
+
+    // Module recipient, reference sender.
+    const ready = await createReady(key, ID);
+    const sent = ref.referenceSender(key, ID, ready.frame, Buffer.from(SECRET, "utf8"));
+    const opened = await openSecret(key, ID, ready.pickup, sent.frame);
+    expect(opened.text).toBe(SECRET);
+    expect(ref.openFrame(sent.exchange.ack, ID, FRAME_ACK, opened.ack, 0)).toHaveLength(0);
+    expect(() => ref.openFrame(sent.exchange.seal, ID, FRAME_ACK, opened.ack, 0)).toThrow();
+  });
+
+  it("forward secrecy: all three recorded frames plus the link's key and ID do not open SECRET without the one-time secrets (exploit regression)", async () => {
+    const key = newKey();
+    // The reference recipient stands in for the recipient's browser, so the test knows the one-time
+    // secrets the browser would have discarded. The page module is the sender.
+    const recipient = ref.referenceRecipient(key, ID);
+    const sealed = await sealSecret(key, ID, recipient.ready, padSecret(utf8.encode(SECRET)));
+    const real = recipient.derive(sealed.frame);
+    const ack = ref.sealFrame(real.ack, ID, FRAME_ACK, new Uint8Array(), new Uint8Array());
+    const frames = { ready: recipient.ready, secret: sealed.frame, ack };
+
+    // The recorder holds the link, so it reads READY and every public value on the wire...
+    const seen = ref.recorderAttack(key, ID, frames);
+    expect(Buffer.from(seen.pkC).equals(Buffer.from(recipient.pkC))).toBe(true);
+    expect(Buffer.from(seen.pkPq).equals(Buffer.from(recipient.pkPq))).toBe(true);
+    expect(seen.th.equals(Buffer.from(real.th))).toBe(true);
+    // ...and nothing it can derive from them opens SECRET or forges an ACK.
+    expect(seen.opened).toEqual([]);
+
+    const zero = new Uint8Array(32);
+    const withSecrets = (ssC: Uint8Array, ssPq: Uint8Array, k: Uint8Array = key, th: Uint8Array = seen.th) =>
+      ref.openSecretWith(ref.pickupKeys(ssC, ssPq, k, th).seal, ID, sealed.frame).toString("utf8");
+    // A quantum computer breaks ECDH P-256 and hands over ss_c. The ML-KEM-768 secret still stands.
+    expect(() => withSecrets(real.ssC, zero)).toThrow();
+    expect(() => withSecrets(real.ssC, new Uint8Array(randomBytes(32)))).toThrow();
+    // The reverse: ML-KEM broken, ECDH standing.
+    expect(() => withSecrets(zero, real.ssPq)).toThrow();
+    // Every input is needed: neither secret, no link key, no transcript, or the two secrets swapped.
+    expect(() => withSecrets(zero, zero)).toThrow();
+    expect(() => withSecrets(real.ssC, real.ssPq, zero)).toThrow();
+    expect(() => withSecrets(real.ssC, real.ssPq, newKey())).toThrow();
+    expect(() => withSecrets(real.ssC, real.ssPq, key, zero)).toThrow();
+    expect(() => withSecrets(real.ssPq, real.ssC)).toThrow();
+    // Control: the same derivation with both one-time secrets opens it, so the failures above are
+    // the missing secrets and not a mistake in the attacker's key schedule.
+    expect(withSecrets(real.ssC, real.ssPq)).toBe(SECRET);
+
+    // Each handoff has its own keys: the secrets of one do not open another under the same link key and ID.
+    const again = ref.referenceRecipient(key, ID);
+    const second = await sealSecret(key, ID, again.ready, padSecret(utf8.encode(SECRET)));
+    const other = again.derive(second.frame);
+    expect(Buffer.from(other.seal).equals(Buffer.from(real.seal))).toBe(false);
+    expect(() => ref.openSecretWith(real.seal, ID, second.frame)).toThrow();
+    expect(() => ref.openSecretWith(ref.pickupKeys(real.ssC, real.ssPq, key, other.th).seal, ID, second.frame)).toThrow();
+  });
+
+  it("sends nothing for a READY that is tampered with, truncated, from another link, or not v2 (exploit regression)", async () => {
+    const key = newKey();
+    const padded = padSecret(utf8.encode("hunter2"));
+    const { frame } = await createReady(key, ID);
+    await expect(sealSecret(key, ID, frame, padded)).resolves.toHaveProperty("frame");
+
+    // Every region: type, nonce, the encrypted P-256 key, the encrypted ML-KEM key, the tag.
+    for (const index of [0, 1, 12, 13, 13 + 64, 13 + 65, 700, frame.length - 17, frame.length - 16, frame.length - 1]) {
+      await expect(sealSecret(key, ID, flip(frame, index), padded), `byte ${index}`).rejects.toThrow();
+    }
+    for (const [name, bad] of Object.entries({
+      empty: new Uint8Array(),
+      "type byte only": new Uint8Array([FRAME_READY]),
+      truncated: frame.subarray(0, frame.length - 1),
+      extended: Buffer.concat([frame, new Uint8Array(1)]),
+      "a READY from a v1 page (29 bytes, empty, v1 key and associated data)": v1Frame(key, FRAME_READY),
+      "a v1 key under v2 associated data": ref.sealFrame(ref.hkdf(key, `${V1} open\n${ID}`), ID, FRAME_READY, new Uint8Array(), new Uint8Array(1249)),
+      "authentic but one byte short": ref.sealFrame(ref.readyKey(key, ID), ID, FRAME_READY, new Uint8Array(), new Uint8Array(1248)),
+      "authentic but one byte long": ref.sealFrame(ref.readyKey(key, ID), ID, FRAME_READY, new Uint8Array(), new Uint8Array(1250)),
+    })) {
+      await expect(sealSecret(key, ID, bad, padded), name).rejects.toThrow();
+    }
+    // A wrong link key, and the right key on another link.
+    await expect(sealSecret(newKey(), ID, frame, padded)).rejects.toThrow();
+    await expect(sealSecret(key, OTHER_ID, frame, padded)).rejects.toThrow();
+    // A SECRET in READY's place, as it is and with its type byte rewritten to READY.
+    const done = await sealSecret(key, ID, frame, padded);
+    await expect(sealSecret(key, ID, done.frame, padded)).rejects.toThrow();
+    const relabelled = done.frame.slice();
+    relabelled[0] = FRAME_READY;
+    await expect(sealSecret(key, ID, relabelled, padded)).rejects.toThrow();
+    await expect(sealSecret(key, ID, relabelled.subarray(0, READY_FRAME_BYTES), padded)).rejects.toThrow();
+  });
+
+  it("sends nothing when an authentic READY carries a malformed public key", async () => {
+    const key = newKey();
+    const padded = padSecret(utf8.encode("hunter2"));
+    const good = createECDH("prime256v1").generateKeys();
+    const offCurve = Buffer.from(good);
+    offCurve[64]! ^= 1;
+    const compressed = Buffer.alloc(65);
+    createECDH("prime256v1").generateKeys(undefined, "compressed").copy(compressed);
+    const hybrid = Buffer.from(createECDH("prime256v1").generateKeys(undefined, "hybrid"));
+    expect([6, 7]).toContain(hybrid[0]);
+    const badEc: Record<string, Uint8Array> = {
+      "off the curve": offCurve,
+      "compressed point, padded": compressed,
+      "hybrid encoding": hybrid,
+      "all zero": new Uint8Array(65),
+      "0x04 then zeros": Uint8Array.from({ length: 65 }, (_, i) => (i ? 0 : 4)),
+    };
+    for (const [name, pkC] of Object.entries(badEc)) {
+      const { ready } = ref.referenceRecipient(key, ID, { pkC });
+      await expect(sealSecret(key, ID, ready, padded), name).rejects.toThrow();
+    }
+    // An ML-KEM-768 key with a coefficient out of range fails the FIPS 203 encapsulation key check.
+    const { ready } = ref.referenceRecipient(key, ID, { pkPq: new Uint8Array(1184).fill(255) });
+    await expect(sealSecret(key, ID, ready, padded)).rejects.toThrow();
+    // Control: the same reference recipient with its own keys is accepted.
+    await expect(sealSecret(key, ID, ref.referenceRecipient(key, ID).ready, padded)).resolves.toHaveProperty("frame");
+  });
+
+  it("reveals nothing for a SECRET whose public key, KEM ciphertext, nonce, ciphertext or tag was changed (exploit regression)", async () => {
+    const key = newKey();
+    const { frame: ready, pickup } = await createReady(key, ID);
+    const { frame } = await sealSecret(key, ID, ready, padSecret(utf8.encode(SECRET)));
+
+    // Every region: type, pk_s, kem_ct, nonce, ciphertext, tag.
+    for (const index of [0, 1, 33, 65, 66, 600, 1153, 1154, 1165, 1166, 1700, frame.length - 16, frame.length - 1]) {
+      await expect(openSecret(key, ID, fresh(pickup), flip(frame, index)), `byte ${index}`).rejects.toThrow();
+    }
+
+    // A relay swaps in its own valid P-256 key, or a valid ciphertext it encapsulated to the real pk_pq.
+    const swapped = frame.slice();
+    swapped.set(createECDH("prime256v1").generateKeys(), 1);
+    await expect(openSecret(key, ID, fresh(pickup), swapped)).rejects.toThrow();
+    const reEncapsulated = frame.slice();
+    reEncapsulated.set(ml_kem768.encapsulate(pickup.publicKeys.subarray(65)).cipherText, 66);
+    await expect(openSecret(key, ID, fresh(pickup), reEncapsulated)).rejects.toThrow();
+
+    // A SECRET from another handoff under the same link key and ID, and one for another link.
+    const elsewhere = await createReady(key, ID);
+    const replayed = await sealSecret(key, ID, elsewhere.frame, padSecret(utf8.encode("from another handoff")));
+    await expect(openSecret(key, ID, fresh(pickup), replayed.frame)).rejects.toThrow();
+    await expect(openSecret(key, OTHER_ID, fresh(pickup), frame)).rejects.toThrow();
+    await expect(openSecret(newKey(), ID, fresh(pickup), frame)).rejects.toThrow();
+
+    // Wrong sizes, before any key is derived.
+    for (const [name, bad] of Object.entries({
+      empty: new Uint8Array(),
+      "head only": frame.subarray(0, 1182),
+      "one byte short": frame.subarray(0, frame.length - 1),
+      "one byte long": Buffer.concat([frame, new Uint8Array(1)]),
+      oversized: new Uint8Array(MAX_SECRET_FRAME_BYTES + 1024).fill(FRAME_SECRET, 0, 1),
+      "a READY frame": ready,
+    })) {
+      await expect(openSecret(key, ID, fresh(pickup), bad), name).rejects.toThrow("bad frame");
+    }
+
+    // Authentic under the right keys, but not what a sender page would pad: nothing is returned.
+    for (const [name, plaintext] of Object.entries({
+      "non-zero padding": (() => { const p = ref.pad(Buffer.from("x")); p[1023] = 1; return p; })(),
+      "length past the buffer": (() => { const p = ref.pad(Buffer.from("x")); p[0] = 0x7f; return p; })(),
+      "invalid UTF-8": ref.pad(Buffer.from([0xff, 0xfe, 0x41])),
+    })) {
+      const again = await createReady(key, ID);
+      const publicKeys = ref.openFrame(ref.readyKey(key, ID), ID, FRAME_READY, again.frame, 0);
+      const ec = createECDH("prime256v1");
+      const pkS = ec.generateKeys();
+      const kem = ml_kem768.encapsulate(publicKeys.subarray(65));
+      const th = ref.transcript(ID, publicKeys.subarray(0, 65), publicKeys.subarray(65), pkS, kem.cipherText);
+      const keys = ref.pickupKeys(ec.computeSecret(publicKeys.subarray(0, 65)), kem.sharedSecret, key, th);
+      const crafted = ref.sealFrame(keys.seal, ID, FRAME_SECRET, Buffer.concat([pkS, kem.cipherText]), plaintext);
+      await expect(openSecret(key, ID, again.pickup, crafted), name).rejects.toThrow();
+    }
+
+    // Control: the untouched frame still opens, and the one-time ML-KEM key is overwritten after use.
+    expect((await openSecret(key, ID, pickup, frame)).text).toBe(SECRET);
+    expect(pickup.kem.every((b) => b === 0)).toBe(true);
+    const failed = await createReady(key, ID);
+    await expect(openSecret(key, ID, failed.pickup, flip(frame, 5))).rejects.toThrow();
+    expect(failed.pickup.kem.every((b) => b === 0)).toBe(true);
+  });
+
+  it("confirms delivery only for the ACK of this handoff", async () => {
+    const key = newKey();
+    const ready = await createReady(key, ID);
+    const sealed = await sealSecret(key, ID, ready.frame, padSecret(utf8.encode(SECRET)));
+    const { ack } = await openSecret(key, ID, ready.pickup, sealed.frame);
+
+    for (const index of [0, 1, 12, 13, 28]) {
+      await expect(openAck(sealed.ack, ID, flip(ack, index)), `byte ${index}`).rejects.toThrow();
+    }
+    await expect(openAck(sealed.ack, OTHER_ID, ack)).rejects.toThrow();
+    await expect(openAck(sealed.ack, ID, ack.subarray(0, 28))).rejects.toThrow("bad frame");
+    await expect(openAck(sealed.ack, ID, Buffer.concat([ack, new Uint8Array(1)]))).rejects.toThrow("bad frame");
+    // READY and SECRET cannot stand in for an ACK, and neither can an ACK made from the link key alone.
+    await expect(openAck(sealed.ack, ID, ready.frame)).rejects.toThrow();
+    await expect(openAck(sealed.ack, ID, sealed.frame)).rejects.toThrow();
+    for (const forged of [ref.readyKey(key, ID), ref.hkdf(key, `${V1} open\n${ID}`), key]) {
+      await expect(openAck(sealed.ack, ID, ref.sealFrame(forged, ID, FRAME_ACK, new Uint8Array(), new Uint8Array()))).rejects.toThrow();
+    }
+    // The ACK a v1 page would send, v1 key and v1 associated data.
+    await expect(openAck(sealed.ack, ID, v1Frame(key, FRAME_ACK))).rejects.toThrow();
+    // The ACK of another handoff under the same link key and ID.
+    const other = await createReady(key, ID);
+    const otherSealed = await sealSecret(key, ID, other.frame, padSecret(utf8.encode(SECRET)));
+    const otherAck = (await openSecret(key, ID, other.pickup, otherSealed.frame)).ack;
+    await expect(openAck(sealed.ack, ID, otherAck)).rejects.toThrow();
+
+    await expect(openAck(sealed.ack, ID, ack)).resolves.toBeUndefined();
   });
 
   it("rejects every padding that padSecret would not have produced, and non-text secrets", () => {
@@ -240,6 +474,113 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
     const [send, open] = [false, true].map((o) => secretCsp(new URL("https://chnl.dev/s"), o).split("; "));
     expect(send![1]).not.toBe(open![1]);
     expect(send![2]).toBe(open![2]);
+    // Scripts: the page's own origin (for the crypto asset) and the one inline script, nothing looser.
+    for (const policy of [send!, open!]) {
+      expect(policy[0]).toBe("default-src 'none'");
+      expect(policy[1]).toMatch(/^script-src 'self' 'sha256-[A-Za-z0-9+/]{43}='$/);
+    }
+    expect(send!.join("; ")).not.toMatch(/unsafe|strict-dynamic|\*|https?:|blob:|data:/);
+  });
+
+  /** The asset path and integrity value an inline page script carries. */
+  const assetOf = (script: string) => ({
+    path: script.match(/"(\/secret\.[0-9a-f]{64}\.js)"/)![1]!,
+    integrity: script.match(/"(sha256-[A-Za-z0-9+/]{43}=)"/)![1]!,
+  });
+  const inlineScript = async (path: string) => (await (await fetch(origin + path)).text()).match(/<script>([\s\S]*?)<\/script>/)![1]!;
+
+  it("serves the crypto asset by content hash, immutable and nosniff, with the integrity value both pages pin", async () => {
+    const [send, open] = [assetOf(await inlineScript("/s")), assetOf(await inlineScript(`/s/${ID}`))];
+    expect(open).toEqual(send);
+
+    const res = await fetch(origin + send.path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("set-cookie")).toBeNull();
+    const body = Buffer.from(await res.arrayBuffer());
+    const digest = createHash("sha256").update(body).digest();
+    expect(send.path).toBe(`/secret.${digest.toString("hex")}.js`);
+    expect(send.integrity).toBe(`sha256-${digest.toString("base64")}`);
+    expect(body.length).toBeLessThan(32_768);
+
+    // Public and constant: the same bytes for every request, whatever the request carries.
+    const again = await fetch(`${origin}${send.path}?id=${ID}`, { headers: { accept: "text/plain", cookie: "a=b", referer: `${origin}/s/${ID}` } });
+    expect(Buffer.from(await again.arrayBuffer()).equals(body)).toBe(true);
+    const js = body.toString("utf8");
+    expect(js).toMatch(/^"use strict";var chnlSecret=/);
+    expect(js).not.toMatch(/\beval\(|new Function|innerHTML|document\.write|importScripts|https?:\/\//);
+    expect(js).not.toContain(ID);
+
+    const head = await fetch(origin + send.path, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(await head.text()).toBe("");
+
+    // Any other hash, casing or suffix is not the asset.
+    for (const path of [`/secret.${"0".repeat(64)}.js`, "/secret.js", send.path.toUpperCase(), `${send.path}/`, `${send.path}.map`, `/s${send.path}`]) {
+      const miss = await fetch(origin + path);
+      expect(miss.status, path).toBe(404);
+      expect(miss.headers.get("content-type"), path).toBe("text/html; charset=utf-8");
+    }
+    const post = await fetch(origin + send.path, { method: "POST" });
+    expect(post.status).toBe(405);
+  });
+
+  it("gives script-src 'self' nothing else to run: every other same-origin response is nosniff and not JavaScript", async () => {
+    const id = await createChannel();
+    const asset = assetOf(await inlineScript("/s")).path;
+    const docCss = (await (await fetch(`${origin}/security`)).text()).match(/href="(\/doc\.[0-9a-f]{64}\.css)"/)![1]!;
+    const routes: Array<[string, RequestInit?]> = [
+      ["/"],
+      ["/", { headers: { accept: "text/plain" } }],
+      ["/s"],
+      ["/s", { headers: { accept: "text/markdown" } }],
+      [`/s/${id}`],
+      [`/s/${id}`, { headers: { accept: "text/plain" } }],
+      [`/${id}`],
+      [`/${id}`, { headers: { accept: "text/plain" } }],
+      ["/amber-lynx-4k9"],
+      // Every doc page the Worker registers, from the list its router and sitemap use.
+      ...SEO_PAGE_PATHS.map((path): [string] => [path]),
+      ["/llms.txt"],
+      ["/llms-full.txt"],
+      ["/robots.txt"],
+      ["/sitemap.xml"],
+      ["/favicon.svg"],
+      ["/og.png"],
+      [docCss],
+      [`/api/channels/${id}`],
+      ["/api/channels/not-a-channel"],
+      ["/api/channels", { method: "POST", body: "{" }],
+      ["/api/channels", { method: "POST", body: '{"ttl_seconds":60}' }],
+      [`/ws/${id}`],
+      ["/ws/not-a-channel"],
+      ["/no/such/page"],
+      ["/secret.js"],
+      ["/api/channels", { method: "DELETE" }],
+    ];
+    const javascript = /javascript|ecmascript|^text\/jscript|^text\/livescript/i;
+    for (const [path, init] of routes) {
+      const res = await fetch(origin + path, { redirect: "manual", ...init });
+      const label = `${init?.method ?? "GET"} ${path} ${JSON.stringify(init?.headers ?? {})}`;
+      await res.arrayBuffer();
+      expect(res.status, label).not.toBeGreaterThanOrEqual(500);
+      expect([301, 302, 303, 307, 308], label).not.toContain(res.status);
+      expect(res.headers.get("x-content-type-options"), label).toBe("nosniff");
+      expect(res.headers.get("content-type") ?? "", label).not.toMatch(javascript);
+      if (SEO_PAGE_PATHS.includes(path)) expect(res.status, label).toBe(200);
+    }
+    expect(SEO_PAGE_PATHS).toEqual(expect.arrayContaining(["/how-it-works", "/security", "/guides", "/guides/multi-agent-rooms"]));
+    // The one redirect the Worker serves leads to a same-origin path that is in the list above.
+    const ico = await fetch(`${origin}/favicon.ico`, { redirect: "manual" });
+    expect(ico.status).toBe(301);
+    expect(ico.headers.get("location")).toBe("/favicon.svg");
+    // Control: the asset is the only JavaScript.
+    const js = await fetch(origin + asset);
+    expect(js.headers.get("content-type")).toMatch(javascript);
+    await js.arrayBuffer();
   });
 
   it("serves /s and /s/<id> with a hash-pinned CSP, hardened headers, and noindex only on the link page", async () => {
@@ -263,9 +604,15 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       // source is matched by shape here and by value in the test above.
       const wsSource = csp.match(/connect-src 'self' (wss?:\/\/[a-z0-9.-]+(?::\d+)?);/)![1]!;
       expect(csp).toBe(
-        `default-src 'none'; script-src ${hash(script)}; style-src ${hash(style)}; img-src 'self'; connect-src 'self' ${wsSource}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        `default-src 'none'; script-src 'self' ${hash(script)}; style-src ${hash(style)}; img-src 'self'; connect-src 'self' ${wsSource}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       );
+      // One script in the markup, inline: it runs first and loads the crypto asset itself.
       expect(html.match(/<script/g)).toHaveLength(1);
+      expect(html).not.toMatch(/<script[^>]+src=|rel="?(preload|modulepreload)/);
+      expect(script).toMatch(/"\/secret\.[0-9a-f]{64}\.js"/);
+      expect(script).toMatch(/\.integrity="sha256-[A-Za-z0-9+/]{43}="/);
+      // The inline script carries no key exchange of its own and nothing of the v1 protocol.
+      expect(script).not.toMatch(/chnl\.dev\/s v1|ML-KEM|deriveKey|deriveBits/);
       expect(html).not.toMatch(/\son[a-z]+=|javascript:|innerHTML|eval\(/i);
       expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
       expect(html).not.toMatch(/https?:\/\/(cdn|fonts|unpkg|jsdelivr)/i);
@@ -295,14 +642,22 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
         expect(html).toContain("It stays in this tab until the other person opens your link, then goes to them encrypted.");
         expect(html).toContain("The secret waits in this tab as you typed it.");
         expect(html).not.toMatch(/tab, encrypted|stays encrypted|can't create or open|cannot create or open/);
+        // The v1 caveat is gone, and nothing promises more than the design gives.
+        expect(html).not.toMatch(/stays sensitive|no forward secrecy|can never be decrypted|unbreakable|X25519/i);
         // The honest limits are on the page itself (spec R18).
         for (const limit of [
+          "Each handoff runs a one-time key exchange (ECDH P-256 + ML-KEM-768), mixes it with the link's 256-bit <code>#</code> key, and encrypts with AES-256-GCM in your browser.",
           "is never sent to chnl.dev",
           "It is never stored: the relay keeps only the link's ID, expiry and state.",
           "Whoever opens the complete link first gets the secret",
+          // PR #31 nit C1: a wrong key uses the link up without getting the secret.
+          "An opener without the right key uses the link up and gets nothing.",
           "It can't erase the recipient's screen, clipboard or copies",
-          "A used link stays sensitive",
-          "You trust chnl.dev to serve this page",
+          // Forward secrecy, with its limits beside it.
+          "both browsers discard their one-time keys after the handoff, so recorded traffic plus the used link is not enough to decrypt it, even for a future quantum computer",
+          "This covers a finished handoff, not a link that still waits: someone who holds it and controls the connection can pose as the other side.",
+          "Browsers can only discard keys best effort.",
+          "You trust chnl.dev to serve this page and its script",
           "The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
         ]) {
           expect(html, limit).toContain(limit);
@@ -321,6 +676,52 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
       expect(head.headers.get("content-security-policy")).toBe(csp);
       expect(await head.text()).toBe("");
     }
+  });
+
+  it("describes v2 on every docs surface, with the limits of forward secrecy beside the claim (spec R14)", async () => {
+    const repo = resolve(import.meta.dirname, "../../..");
+    const text = async (path: string) => (await fetch(origin + path)).text();
+    const long = {
+      "README.md": readFileSync(resolve(repo, "README.md"), "utf8"),
+      "docs/architecture.md": readFileSync(resolve(repo, "docs/architecture.md"), "utf8"),
+      "/llms-full.txt": await text("/llms-full.txt"),
+    };
+    for (const [name, doc] of Object.entries(long)) {
+      // The v1 statements are gone from every surface.
+      expect(doc, name).not.toMatch(/A used link stays sensitive|There is no forward secrecy|no external script|no script is loaded from anywhere else|symmetric key, separate/);
+      expect(doc, name).toContain("ECDH P-256 + ML-KEM-768");
+      expect(doc, name).toContain("AES-256-GCM");
+      // The claim never stands alone: what it covers, what it does not, and what it rests on.
+      for (const limit of [
+        "Forward secrecy for a finished handoff.",
+        "It does not cover a link that still waits: whoever opens the complete link first gets the secret, and someone who holds the link and controls the path can impersonate the other side.",
+        "which JavaScript can only do best effort",
+        "A dishonest origin could keep the one-time keys",
+        "clipboard or copies",
+      ]) {
+        expect(doc, `${name}: ${limit}`).toContain(limit);
+      }
+    }
+    expect(long["docs/architecture.md"]).toContain("### Live secret links (`chnl.dev/s v2`)");
+    expect(long["docs/architecture.md"]).toContain('`k_seal = HKDF-SHA256(ss_c || ss_pq || K, salt = empty, info = "chnl.dev/s v2 seal\\n" || th)`');
+    expect(long["docs/architecture.md"]).toContain("`GET /secret.<sha256-hex>.js`");
+    // The two doc pages have a few bytes each: the claim there is scoped to an opened link.
+    // The two doc pages are within a few bytes of their 16 KiB budget: the claim there names the
+    // key exchange and is scoped to an opened link, and says outright that a waiting one is not covered.
+    expect(await text("/security")).toContain(
+      '<a href="/s">secret link</a>: one-time ECDH P-256 + ML-KEM-768 keys, forward-secret once opened, not while it waits.',
+    );
+    expect(await text("/security")).toContain("a compromised web origin on the browser invite or secret-link page");
+    expect(await text("/how-it-works")).toContain(
+      '<a href="/s">one-time secret link</a>: browser to browser, never stored, forward-secret once opened (ECDH P-256 + ML-KEM-768), not while it waits.',
+    );
+    // No page claims forward secrecy without a limit beside it: the footer of both secret pages names the key exchange instead.
+    for (const path of ["/s", `/s/${ID}`]) {
+      const html = await text(path);
+      expect(html, path).toContain("ECDH P-256 + ML-KEM-768 · Zero server storage");
+      expect(html.replace(/<details>[\s\S]*?<\/details>/, ""), path).not.toMatch(/forward.secre/i);
+    }
+    for (const path of ["/security", "/how-it-works", "/"]) expect(await text(path), path).not.toMatch(/no forward secrecy/i);
   });
 
   it("matches only a 16-character ID under /s/ and lists /s in the sitemap", async () => {
@@ -424,11 +825,9 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
   it("carries one READY, SECRET, ACK exchange over the unchanged relay and refuses every later opener", async () => {
     const id = await createChannel();
     const key = newKey();
-    const senderKeys = await deriveSecretKeys(key, id);
     const sender = await connect(`${wsOrigin}/ws/${id}`);
 
     const opener = await connect(`${wsOrigin}/ws/${id}`);
-    const openerKeys = await deriveSecretKeys(key, id);
     expect(await sender.next()).toEqual(new Uint8Array([0]));
     // Nothing reaches the opener until the sender has seen proof of the key.
     expect(opener.frames).toHaveLength(0);
@@ -438,13 +837,20 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
     expect((await second.closed).code).toBe(4009);
     expect(second.frames).toHaveLength(0);
 
-    opener.ws.send(await sealFrame(openerKeys.open, id, FRAME_READY));
-    await openFrame(senderKeys.open, id, FRAME_READY, await sender.next());
-    sender.ws.send(await sealFrame(senderKeys.seal, id, FRAME_SECRET, padSecret(utf8.encode("s3cr3t-value"))));
-    const secret = decodeSecret(unpadSecret(await openFrame(openerKeys.seal, id, FRAME_SECRET, await opener.next())));
-    expect(secret).toBe("s3cr3t-value");
-    opener.ws.send(await sealFrame(openerKeys.open, id, FRAME_ACK));
-    await openFrame(senderKeys.open, id, FRAME_ACK, await sender.next());
+    // The largest secret: the relay forwards every v2 frame whole.
+    const secret = "s3cr3t-".repeat(MAX_SECRET_BYTES / 7 + 1).slice(0, MAX_SECRET_BYTES);
+    const ready = await createReady(key, id);
+    opener.ws.send(ready.frame);
+    const readyAtSender = await sender.next();
+    expect(readyAtSender).toHaveLength(1278);
+    const sealed = await sealSecret(key, id, readyAtSender, padSecret(utf8.encode(secret)));
+    sender.ws.send(sealed.frame);
+    const secretAtOpener = await opener.next();
+    expect(secretAtOpener).toHaveLength(34_974);
+    const opened = await openSecret(key, id, ready.pickup, secretAtOpener);
+    expect(opened.text).toBe(secret);
+    opener.ws.send(opened.ack);
+    await openAck(sealed.ack, id, await sender.next());
     opener.ws.close();
     await sender.closed;
 
@@ -468,14 +874,13 @@ describe("live secret links: Worker routes and the unchanged relay", () => {
 
   it("gives an opener without the key no frame: it can only use the link up", async () => {
     const id = await createChannel();
-    const senderKeys = await deriveSecretKeys(newKey(), id);
+    const key = newKey();
     const sender = await connect(`${wsOrigin}/ws/${id}`);
 
     const intruder = await connect(`${wsOrigin}/ws/${id}`);
-    const wrongKeys = await deriveSecretKeys(newKey(), id);
     expect(await sender.next()).toEqual(new Uint8Array([0]));
-    intruder.ws.send(await sealFrame(wrongKeys.open, id, FRAME_READY));
-    await expect(openFrame(senderKeys.open, id, FRAME_READY, await sender.next())).rejects.toThrow();
+    intruder.ws.send((await createReady(newKey(), id)).frame);
+    await expect(sealSecret(key, id, await sender.next(), padSecret(utf8.encode("s3cr3t-value")))).rejects.toThrow();
     // A sender that follows the protocol closes without sending.
     sender.ws.close();
     expect((await intruder.closed).code).toBe(1000);

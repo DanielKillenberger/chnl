@@ -9,6 +9,8 @@ import {
   INVITE_STYLE_HASH,
   NOT_FOUND_STYLE,
   NOT_FOUND_STYLE_HASH,
+  SECRET_LIB_JS,
+  SECRET_LIB_PATH,
   SECRET_OPEN_JS,
   SECRET_OPEN_SCRIPT_HASH,
   SECRET_SEND_JS,
@@ -20,6 +22,8 @@ import {
 import { HOME_FOOTER_NAV, jsonLdScript } from "./seo-pages.js";
 
 export {
+  SECRET_LIB_JS,
+  SECRET_LIB_PATH,
   HOME_SCRIPT_HASH,
   HOME_STYLE_HASH,
   INVITE_SCRIPT_HASH,
@@ -224,7 +228,9 @@ export function renderInvitePage(channelId?: string): string {
   return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}${INVITE_META}<title>Channel · chnl.dev</title><style>${INVITE_STYLE}</style>${BRAND_LINK}<main><header><b>Channel live</b><time role=timer>${CLOCK_SVG}<span id=ttl>…</span></time></header><figure>${HERO_SVG}</figure><p>Waiting for your agent<h1 dir=auto>Temporary agent channel</h1><section aria-live=polite><code></code><button>${COPY_SVG}Copy for your agent</button><details><summary>More options</summary><button>Copy CLI command</button><button>Copy MCP install</button><button>Copy link</button></details></section>${inviteNoscript(channelId)}</main><footer>${LOCK_SVG}PQ E2EE · X25519 + ML-KEM-768 · ${GH_LINK}</footer><script>${INVITE_CLIENT_JS}</script>`;
 }
 
-// Live secret links (/s and /s/<id>): see .flow/specs/live-secret-exchange.md.
+// Live secret links (/s and /s/<id>): see .flow/specs/live-secret-exchange.md and, for the
+// chnl.dev/s v2 protocol, .flow/specs/secret-links-pq-forward-secrecy.md.
+
 const SECRET_TITLE = "Send a secret once — live one-time secret links | chnl.dev";
 const SECRET_DESCRIPTION =
   "Share a password or API key with a one-time link. It stays in your tab until opened, crosses once encrypted by your browser, and is never stored on a server.";
@@ -232,7 +238,7 @@ const SECRET_AGENT_NOTE =
   "AI agent? This link is for a person. Show the full link, including everything after #, to your human to open in their browser.";
 const SECRET_SEND_AGENT_NOTE =
   "AI agent? Secret links are for people: don't create or open one. Show a full link, including everything after #, to your human.";
-const SECRET_FOOTER = `<footer>${LOCK_SVG}AES-256-GCM in your browser · Zero server storage · ${GH_LINK}</footer>`;
+const SECRET_FOOTER = `<footer>${LOCK_SVG}ECDH P-256 + ML-KEM-768 · Zero server storage · ${GH_LINK}</footer>`;
 const SECRET_HEAD = `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${ICON}`;
 
 const SECRET_TEXT = `# chnl.dev/s — one-time live secret links (for people)
@@ -258,12 +264,14 @@ Do not fetch it again, do not open it with a browser tool, and do not pass it to
 const SECRET_HOST_RE = /^[a-z0-9.-]+(?::\d+)?$/i;
 
 /**
- * CSP for the two secret pages. 'self' does not cover same-host WebSockets in every browser, so
- * the policy names the page's own WebSocket origin as well.
+ * CSP for the two secret pages. The inline script is pinned by hash; 'self' admits the crypto asset
+ * it loads, which that script names by content hash and checks with Subresource Integrity. 'self'
+ * does not cover same-host WebSockets in every browser, so the policy names the page's own
+ * WebSocket origin as well.
  */
 export function secretCsp(url: URL, open: boolean): string {
   const ws = SECRET_HOST_RE.test(url.host) ? ` ${url.protocol === "https:" ? "wss" : "ws"}://${url.host}` : "";
-  return `default-src 'none'; script-src ${open ? SECRET_OPEN_SCRIPT_HASH : SECRET_SEND_SCRIPT_HASH}; style-src ${SECRET_STYLE_HASH}; img-src 'self'; connect-src 'self'${ws}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  return `default-src 'none'; script-src 'self' ${open ? SECRET_OPEN_SCRIPT_HASH : SECRET_SEND_SCRIPT_HASH}; style-src ${SECRET_STYLE_HASH}; img-src 'self'; connect-src 'self'${ws}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
 export function renderSecretText(open: boolean): string {
@@ -271,12 +279,12 @@ export function renderSecretText(open: boolean): string {
 }
 
 const SECRET_LIMITS = [
-  "Your browser encrypts with AES-256-GCM. The key is the link's <code>#</code> part and is never sent to chnl.dev.",
+  "Each handoff runs a one-time key exchange (ECDH P-256 + ML-KEM-768), mixes it with the link's 256-bit <code>#</code> key, and encrypts with AES-256-GCM in your browser. The <code>#</code> key is never sent to chnl.dev.",
   "The secret waits in this tab as you typed it. Once the recipient clicks Reveal and proves they hold the key, your browser encrypts it and sends it through the relay once. It is never stored: the relay keeps only the link's ID, expiry and state.",
-  "Whoever opens the complete link first gets the secret. Send it somewhere you trust.",
+  "Whoever opens the complete link first gets the secret. An opener without the right key uses the link up and gets nothing. Send it somewhere you trust.",
   "Burning stops the link working. It can't erase the recipient's screen, clipboard or copies.",
-  "A used link stays sensitive: recorded traffic plus the link can still be decrypted.",
-  "You trust chnl.dev to serve this page. The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
+  "Forward secrecy: both browsers discard their one-time keys after the handoff, so recorded traffic plus the used link is not enough to decrypt it, even for a future quantum computer. This covers a finished handoff, not a link that still waits: someone who holds it and controls the connection can pose as the other side. Browsers can only discard keys best effort.",
+  "You trust chnl.dev to serve this page and its script. The relay sees IP addresses, timing, the link's ID and a size bucket: the UTF-8 length plus two bytes, rounded up to 1 KiB.",
   SECRET_SEND_AGENT_NOTE,
 ]
   .map((item) => `<li>${item}`)

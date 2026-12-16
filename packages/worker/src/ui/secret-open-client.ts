@@ -1,21 +1,16 @@
 // Recipient page for live secret links (/s/<id>#<key>). Loading the page never connects:
 // only the Reveal click opens the socket, which is what uses the link up (spec invariants 4, 5).
 
-import {
-  decodeSecret,
-  deriveSecretKeys,
-  FRAME_ACK,
-  FRAME_READY,
-  FRAME_SECRET,
-  keyFromFragment,
-  openFrame,
-  sealFrame,
-  type SecretKeys,
-  unpadSecret,
-} from "./secret-crypto.js";
+import { keyFromFragment } from "./secret-link.js";
+import { loadSecretLib, type SecretLib } from "./secret-load.js";
+import type { Pickup } from "./secret-crypto.js";
 
 const d = document;
 const l = location;
+// Keep the key out of the address bar and history before anything else, the crypto asset included.
+let key = keyFromFragment(l.hash.slice(1));
+history.replaceState(null, "", l.pathname);
+
 const $ = <T extends HTMLElement>(id: string) => d.getElementById(id) as T;
 
 const title = $("st");
@@ -29,14 +24,30 @@ const gateTitle = title.textContent;
 // The static note for agents only makes sense while the link can still be opened.
 const agentNote = d.querySelector("small")!;
 
-// gate -> opening -> shown | done
+// gate -> opening -> decrypting -> shown | done
 let stage = "gate";
-let keys: SecretKeys | undefined;
+let lib: SecretLib | undefined;
+let pickup: Pickup | undefined;
+let ws: WebSocket | undefined;
+
+/** Overwrites the one-time ML-KEM key and drops the pickup: after each attempt, used or not. */
+const dropPickup = () => {
+  pickup?.kem.fill(0);
+  pickup = undefined;
+};
 
 /** A final state: nothing can be revealed any more, so the keys and any shown secret are dropped. */
 const end = (heading: string, body: string) => {
   stage = "done";
-  keys = undefined;
+  // A socket that is still connecting must not send READY for keys this page no longer holds.
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+    ws = undefined;
+  }
+  key?.fill(0);
+  key = null;
+  dropPickup();
   secret.value = "";
   reveal.hidden = agentNote.hidden = true;
   $("out").hidden = true;
@@ -53,74 +64,82 @@ const failed = () =>
     "Either the key in your link didn't match, or the sender closed their tab. Nothing was revealed. Ask the sender for a new link.",
   );
 
-const open = () => {
+/** An attempt that never reached the relay: the link is untouched, so Reveal comes back. */
+const retry = (heading: string) => {
+  stage = "gate";
+  dropPickup();
+  reveal.disabled = false;
+  reveal.textContent = "Try again";
+  title.textContent = heading;
+  detail.textContent = "Nothing was revealed, and the link may still work. Check your connection and try again.";
+};
+
+const open = async () => {
   if (stage !== "gate") return;
   stage = "opening";
   reveal.disabled = true;
   reveal.textContent = "Opening…";
   title.textContent = gateTitle;
+  // Fresh one-time keys for every attempt.
+  let frame: Uint8Array;
+  try {
+    ({ frame, pickup } = await lib!.createReady(key!, channelId));
+  } catch {
+    return stage === "opening" ? retry("Could not start") : undefined;
+  }
+  // The page may have been closed while the keys were made: a closed page keeps nothing.
+  if (stage !== "opening") return dropPickup();
   let attached = false;
-  const ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`);
-  ws.binaryType = "arraybuffer";
-  ws.onopen = async () => {
+  const socket = (ws = new WebSocket(`${l.origin.replace(/^http/, "ws")}/ws/${channelId}`));
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => {
     attached = true;
-    ws.send(await sealFrame(keys!.open, channelId, FRAME_READY));
+    socket.send(frame);
   };
-  ws.onmessage = async (ev) => {
+  socket.onmessage = async (ev) => {
     if (stage !== "opening") return;
     stage = "decrypting";
-    let text: string;
+    let got;
     try {
-      const frame = new Uint8Array(ev.data instanceof ArrayBuffer ? ev.data : 0);
-      text = decodeSecret(unpadSecret(await openFrame(keys!.seal, channelId, FRAME_SECRET, frame)));
+      got = await lib!.openSecret(key!, channelId, pickup!, new Uint8Array(ev.data instanceof ArrayBuffer ? ev.data : 0));
     } catch {
-      ws.close();
-      return failed();
+      socket.close();
+      // A page closed meanwhile has already dropped its keys and said so.
+      return stage === "decrypting" ? failed() : undefined;
     }
     if (stage !== "decrypting") return;
     stage = "shown";
-    secret.value = text;
+    key!.fill(0);
+    key = null;
+    dropPickup();
+    secret.value = got.text;
     reveal.hidden = agentNote.hidden = true;
     $("out").hidden = false;
     title.textContent = "Here's your secret";
     detail.textContent = "Copy it now. It's gone when you leave this page.";
-    try {
-      ws.send(await sealFrame(keys!.open, channelId, FRAME_ACK));
-    } catch {
-      // The sender then reports "Sent, not confirmed", which is accurate.
-    }
-    keys = undefined;
-    ws.close();
+    // Without it the sender reports "Sent, not confirmed", which is accurate.
+    socket.send(got.ack);
+    socket.close();
   };
-  ws.onclose = (ev) => {
+  socket.onclose = (ev) => {
     if (stage !== "opening") return;
-    if (!attached) {
-      // The socket never opened, so the page cannot know whether the relay counted the attempt.
-      stage = "gate";
-      reveal.disabled = false;
-      reveal.textContent = "Try again";
-      title.textContent = "Could not connect";
-      detail.textContent = "Nothing was revealed, and the link may still work. Check your connection and try again.";
-    } else if ([4004, 4008, 4009, 4010].includes(ev.code)) gone();
+    // The socket never opened, so the page cannot know whether the relay counted the attempt.
+    if (!attached) retry("Could not connect");
+    else if ([4004, 4008, 4009, 4010].includes(ev.code)) gone();
     else failed();
   };
 };
 
 void (async () => {
-  const key = keyFromFragment(l.hash.slice(1));
-  // Keep the key out of the address bar and history before anything touches the network.
-  history.replaceState(null, "", l.pathname);
   if (!key)
     return end("This link is incomplete", "The private part after # is missing or damaged. Open the complete link again, or ask the sender for it.");
-  let derived: SecretKeys;
   try {
-    derived = await deriveSecretKeys(key, channelId);
-  } finally {
-    key.fill(0);
+    lib = await loadSecretLib();
+  } catch {
+    return end("This page didn't load completely", "Nothing was opened, and the link may still work. Check your connection and open the complete link again.");
   }
-  // The page may have been closed while the keys were derived: a closed page keeps nothing.
+  // The page may have been closed while the asset loaded: a closed page keeps nothing.
   if (stage !== "gate") return;
-  keys = derived;
   reveal.onclick = open;
   reveal.disabled = false;
   try {

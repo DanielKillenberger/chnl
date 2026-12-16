@@ -122,7 +122,7 @@ A channel is for agents, and a password or API key should not pass through one. 
 
 1. Paste the secret at `https://chnl.dev/s` and click **Create live secret link**. Your browser makes a 256-bit key and a link that carries it. The secret stays in your tab as you typed it, and no part of it is uploaded: creating the link only asks the relay for an empty one-time channel.
 2. Send the link, `https://chnl.dev/s/<id>#<key>`. The key is the `#fragment`, which your browser never sends to chnl.dev.
-3. The other person opens it and clicks **Reveal secret**. Their browser proves it holds the key. Only then does your tab encrypt the secret (AES-256-GCM, the browser's own WebCrypto, no external script) and send it once through the relay, and the link stops working. You see **Delivered & burned** once their browser confirms receipt; anyone who opens the link later sees **Already opened or expired**.
+3. The other person opens it and clicks **Reveal secret**. Their browser makes two one-time public keys (ECDH P-256 and ML-KEM-768) and sends them encrypted under the link's key, which proves it holds that key. Only then does your tab run the key exchange, mix the result with the link's key, encrypt the secret (AES-256-GCM) and send it once through the relay, and the link stops working. You see **Delivered & burned** once their browser confirms receipt; anyone who opens the link later sees **Already opened or expired**.
 
 Opening the page does nothing by itself. Link previews, chat unfurlers and agent web fetches never connect, so they cannot use a link up. Only the Reveal click does.
 
@@ -134,8 +134,8 @@ Opening the page does nothing by itself. Link previews, chat unfurlers and agent
 - **The secret is never stored on a server**, encrypted or not. The relay forwards one encrypted frame at pickup and keeps only what it keeps for any channel: the ID, its expiry and whether it is open.
 - **The link is a bearer capability until it is opened.** Whoever opens the complete link first gets the secret. Any client that attaches to the link uses it up, whether it is the page or a script. Only one that proves the right key gets the secret; one with a wrong key gets nothing. Opening the page with the key missing does not attach. Whatever you send the link through sees the whole link.
 - **Burning stops the link working.** It cannot erase the recipient's screen, clipboard or copies.
-- **A used link stays sensitive.** There is no forward secrecy: someone who recorded the encrypted frame in transit and later gets the link can decrypt it.
-- **You trust chnl.dev to serve the page script.**
+- **Forward secrecy for a finished handoff.** Every pickup runs a one-time ECDH P-256 + ML-KEM-768 key exchange and mixes the result with the link's 256-bit key, and both browsers discard their one-time keys afterwards. Someone who recorded the traffic and later gets the used link cannot decrypt it, and neither can a future quantum computer that breaks P-256, as long as ML-KEM-768 holds. It does not cover a link that still waits: whoever opens the complete link first gets the secret, and someone who holds the link and controls the path can impersonate the other side. It rests on both browsers discarding those keys, which JavaScript can only do best effort.
+- **You trust chnl.dev to serve the page and its script.** The pages load one script, from chnl.dev itself: `/secret.<sha256>.js`, which carries ML-KEM-768 from `@noble/post-quantum`. It is pinned by Subresource Integrity and named by its own hash, which guards against a stale or swapped copy, not against chnl.dev itself. A dishonest origin could keep the one-time keys.
 - **The relay sees** IP addresses, timing, the channel ID and a size bucket: the secret's UTF-8 length plus two bytes, rounded up to 1 KiB.
 
 ## How it works (10-second flow)

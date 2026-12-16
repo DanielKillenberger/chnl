@@ -106,7 +106,7 @@ function cspSha256(text) {
   return `'sha256-${digest}'`;
 }
 
-async function bundleClient(name) {
+async function bundle(name, options) {
   const result = await build({
     entryPoints: [resolve(uiDir, `${name}.ts`)],
     bundle: true,
@@ -115,10 +115,27 @@ async function bundleClient(name) {
     format: "iife",
     target: "es2022",
     write: false,
-    define: { __CHNL_VERSION__: JSON.stringify(cliPkg.version) },
+    ...options,
+  });
+  return result.outputFiles[0].text.trim();
+}
+
+// The crypto for the secret pages (ML-KEM-768 and the chnl.dev/s v2 protocol) is one external,
+// content-addressed script. The inline page scripts load it by path with this integrity value.
+const secretLibJs = await bundle("secret-crypto", { globalName: "chnlSecret" });
+const secretLibDigest = createHash("sha256").update(secretLibJs, "utf8").digest();
+const secretLibPath = `/secret.${secretLibDigest.toString("hex")}.js`;
+
+async function bundleClient(name) {
+  const js = await bundle(name, {
+    define: {
+      __CHNL_VERSION__: JSON.stringify(cliPkg.version),
+      __SECRET_LIB_PATH__: JSON.stringify(secretLibPath),
+      __SECRET_LIB_INTEGRITY__: JSON.stringify(`sha256-${secretLibDigest.toString("base64")}`),
+    },
   });
   // Escape </script> defensively so inline script embedding is always safe
-  return result.outputFiles[0].text.trim().replace(/<\/script/gi, "<\\/script");
+  return js.replace(/<\/script/gi, "<\\/script");
 }
 
 const safeJs = await bundleClient("invite-client");
@@ -141,6 +158,8 @@ const fileContent = [
   `export const SECRET_SEND_SCRIPT_HASH = ${JSON.stringify(cspSha256(secretSendJs))};`,
   `export const SECRET_OPEN_JS = ${JSON.stringify(secretOpenJs)};`,
   `export const SECRET_OPEN_SCRIPT_HASH = ${JSON.stringify(cspSha256(secretOpenJs))};`,
+  `export const SECRET_LIB_JS = ${JSON.stringify(secretLibJs)};`,
+  `export const SECRET_LIB_PATH = ${JSON.stringify(secretLibPath)};`,
   `export const SECRET_STYLE = ${JSON.stringify(SECRET_STYLE)};`,
   `export const SECRET_STYLE_HASH = ${JSON.stringify(cspSha256(SECRET_STYLE))};`,
   `export const SEO_STYLE = ${JSON.stringify(SEO_STYLE)};`,
@@ -151,5 +170,5 @@ const fileContent = [
 
 await writeFile(outTs, fileContent, "utf8");
 console.log(
-  `Built client scripts: invite ${Buffer.byteLength(safeJs, "utf8")}, secret send ${Buffer.byteLength(secretSendJs, "utf8")}, secret open ${Buffer.byteLength(secretOpenJs, "utf8")} bytes`,
+  `Built client scripts: invite ${Buffer.byteLength(safeJs, "utf8")}, secret send ${Buffer.byteLength(secretSendJs, "utf8")}, secret open ${Buffer.byteLength(secretOpenJs, "utf8")}, secret crypto asset ${Buffer.byteLength(secretLibJs, "utf8")} bytes`,
 );

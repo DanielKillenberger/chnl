@@ -98,6 +98,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261211.1
         version: 5.20261211.1
+      '@noble/post-quantum':
+        specifier: ^0.8.0
+        version: 0.8.0
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2
