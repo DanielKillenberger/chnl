@@ -6,9 +6,12 @@ const execFileAsync = promisify(execFile);
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -19,10 +22,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  getFileTransferDirs,
   getIsolatedLauncherPath,
   getIsolatedNpxPrefixDir,
   PACKAGE_VERSION,
   parseDurationMinutes,
+  resolveArtifactDirs,
   resolveMcpInvocation,
   resolveRelayUrl,
   runInstall,
@@ -36,6 +41,12 @@ describe("CLI install and config helpers", () => {
     const dir = mkdtempSync(join(tmpdir(), "ac-install-"));
     dirs.push(dir);
     return dir;
+  }
+
+  /** The default folders as the installer registers them: resolved paths. */
+  function fileDirs(home: string): { exportDir: string; importDir: string } {
+    const { exportDir, importDir } = getFileTransferDirs(home);
+    return { exportDir: realpathSync(exportDir), importDir: realpathSync(importDir) };
   }
 
   afterEach(() => {
@@ -520,11 +531,12 @@ describe("CLI install and config helpers", () => {
       };
       const { command, args } = claudeCfg.mcpServers.agentchannel;
       expect(command).toBe(process.execPath);
-      expect(args).toEqual([launcherPath]);
+      const defaults = fileDirs(home);
+      expect(args).toEqual([launcherPath, "mcp", "--export-dir", defaults.exportDir, "--import-dir", defaults.importDir]);
 
       // Execute the EXACT persisted launcher inside untrustedRepo with untrustedRepo/node_modules/.bin
       // prepended to PATH -> genuine node, genuine npx, genuine chnl-dev, and clean PATH must all hold!
-      const { stdout } = await execFileAsync(command, [...args, "--version"], {
+      const { stdout } = await execFileAsync(command, [launcherPath, "--version"], {
         cwd: untrustedRepo,
         encoding: "utf8",
         env: {
@@ -563,9 +575,9 @@ describe("CLI install and config helpers", () => {
       version: string;
       mcpName?: string;
     };
-    expect(pkgJson.version).toBe("0.6.4");
+    expect(pkgJson.version).toBe("1.0.0");
     expect(pkgJson.mcpName).toBe("dev.chnl/chnl");
-    expect(PACKAGE_VERSION).toBe("0.6.4");
+    expect(PACKAGE_VERSION).toBe("1.0.0");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -598,7 +610,7 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("0.6.4");
+    expect(packedPkg.version).toBe("1.0.0");
     expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
@@ -624,11 +636,11 @@ describe("CLI install and config helpers", () => {
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "0.6.4",
-      "chnl-dev-linux-arm64": "0.6.4",
-      "chnl-dev-darwin-arm64": "0.6.4",
-      "chnl-dev-darwin-x64": "0.6.4",
-      "chnl-dev-windows-x64": "0.6.4",
+      "chnl-dev-linux-x64": "1.0.0",
+      "chnl-dev-linux-arm64": "1.0.0",
+      "chnl-dev-darwin-arm64": "1.0.0",
+      "chnl-dev-darwin-x64": "1.0.0",
+      "chnl-dev-windows-x64": "1.0.0",
     });
 
     const runtimeDeps = {
@@ -643,10 +655,10 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("0.6.4");
+    expect(cliVersion).toBe("1.0.0");
   }, 20_000);
 
-  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@0.6.4 and MCP registry metadata", () => {
+  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@1.0.0 and MCP registry metadata", () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const repoRoot = resolve(cliDir, "../..");
     const cliPkg = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
@@ -697,7 +709,7 @@ describe("CLI install and config helpers", () => {
     }
   });
 
-  it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 6 tools", async () => {
+  it("smoke-tests built stdio MCP server (dist/bin.js mcp) for initialize + tools/list returning all 8 tools", async () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -710,20 +722,232 @@ describe("CLI install and config helpers", () => {
     const client = new Client({ name: "smoke-test", version: "0.0.1" });
     try {
       await client.connect(transport);
-      expect(client.getServerVersion()?.version).toBe("0.6.4");
+      expect(client.getServerVersion()?.version).toBe("1.0.0");
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         "channel_close",
         "channel_join",
         "channel_leave",
         "channel_open",
+        "channel_receive",
         "channel_recv",
         "channel_send",
+        "channel_share",
       ]);
     } finally {
       await client.close();
     }
   }, 20_000);
+
+  it("keeps hand-configured file-transfer roots (--export-dir / --import-dir args and CHNL_*_DIR env) on re-install (R23)", () => {
+    const home = makeTempHome();
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const claudePath = join(home, ".claude.json");
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          agentchannel: {
+            command: "/old/node",
+            args: ["/old/bin.js", "mcp", "--export-dir", "/home/u/outbox", "--import-dir=/home/u/inbox", "--guard", "strict"],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const cursorPath = join(home, ".cursor", "mcp.json");
+    writeFileSync(
+      cursorPath,
+      JSON.stringify({
+        mcpServers: {
+          agentchannel: {
+            command: "/old/node",
+            args: ["/old/bin.js", "mcp"],
+            env: { CHNL_EXPORT_DIR: "/home/u/outbox", CHNL_IMPORT_DIR: "/home/u/inbox", OTHER: "dropped" },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const codexPath = join(home, ".codex", "config.toml");
+    writeFileSync(
+      codexPath,
+      [
+        "[mcp_servers.agentchannel]",
+        'command = "/old/node"',
+        'args = ["/old/bin.js", "mcp", "--import-dir", "/home/u/inbox"]',
+        "",
+        "[mcp_servers.agentchannel.env]",
+        'CHNL_EXPORT_DIR = "/home/u/outbox"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const prevNpmCmd = process.env.npm_command;
+    process.env.npm_command = "exec";
+    try {
+      // Twice: preservation must be idempotent, never duplicating a flag.
+      runInstall({ homeDir: home });
+      runInstall({ homeDir: home });
+      const launcherPath = getIsolatedLauncherPath(home);
+      type Entry = { mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } } };
+      const claude = (JSON.parse(readFileSync(claudePath, "utf8")) as Entry).mcpServers.agentchannel;
+      expect(claude.args).toEqual([
+        launcherPath,
+        "mcp",
+        "--guard",
+        "strict",
+        "--export-dir",
+        "/home/u/outbox",
+        "--import-dir",
+        "/home/u/inbox",
+      ]);
+      expect(claude.env).toBeUndefined();
+      const cursor = (JSON.parse(readFileSync(cursorPath, "utf8")) as Entry).mcpServers.agentchannel;
+      expect(cursor.args).toEqual([launcherPath]);
+      expect(cursor.env).toEqual({ CHNL_EXPORT_DIR: "/home/u/outbox", CHNL_IMPORT_DIR: "/home/u/inbox" });
+      const codex = readFileSync(codexPath, "utf8");
+      expect(codex).toContain('"mcp", "--import-dir", "/home/u/inbox"]');
+      expect(codex).toContain('CHNL_EXPORT_DIR = "/home/u/outbox"');
+    } finally {
+      if (prevNpmCmd === undefined) {
+        delete process.env.npm_command;
+      } else {
+        process.env.npm_command = prevNpmCmd;
+      }
+    }
+  });
+
+  it("sets up ~/.chnl/outbox and ~/.chnl/inbox as private folders and registers them by default", () => {
+    const home = makeTempHome();
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".claude.json"), "{}", "utf8");
+    const invocation = { command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] };
+
+    // Twice: the second run finds its own folders registered and must not duplicate a flag.
+    runInstall({ homeDir: home, ...invocation });
+    const res = runInstall({ homeDir: home, ...invocation });
+
+    const dirs = fileDirs(home);
+    expect(getFileTransferDirs(home)).toEqual({
+      exportDir: join(home, ".chnl", "outbox"),
+      importDir: join(home, ".chnl", "inbox"),
+    });
+    for (const dir of [join(home, ".chnl"), dirs.exportDir, dirs.importDir]) {
+      const st = lstatSync(dir);
+      expect(st.isDirectory() && !st.isSymbolicLink(), dir).toBe(true);
+      expect(st.mode & 0o777, dir).toBe(0o700);
+    }
+    const expectedArgs = ["/opt/chnl/bin.js", "mcp", "--export-dir", dirs.exportDir, "--import-dir", dirs.importDir];
+    for (const path of [join(home, ".claude.json"), join(home, ".cursor", "mcp.json")]) {
+      const entry = (JSON.parse(readFileSync(path, "utf8")) as { mcpServers: { agentchannel: { args: string[]; env?: unknown } } })
+        .mcpServers.agentchannel;
+      expect(entry.args, path).toEqual(expectedArgs);
+      expect(entry.env, path).toBeUndefined();
+    }
+    expect(readFileSync(join(home, ".codex", "config.toml"), "utf8")).toContain(
+      `args = [${expectedArgs.map((a) => JSON.stringify(a)).join(", ")}]`,
+    );
+    // The registered folders are exactly what the server accepts at startup.
+    expect(resolveArtifactDirs(dirs)).toEqual(dirs);
+    expect(res.output).toContain(dirs.exportDir);
+    expect(res.output).toContain("--no-files");
+  });
+
+  it("tightens loose permissions on an existing ~/.chnl folder and refuses a symlink at any of the three", () => {
+    const loose = makeTempHome();
+    writeFileSync(join(loose, ".claude.json"), "{}", "utf8");
+    mkdirSync(join(loose, ".chnl", "outbox"), { recursive: true });
+    chmodSync(join(loose, ".chnl"), 0o755);
+    chmodSync(join(loose, ".chnl", "outbox"), 0o777);
+    runInstall({ homeDir: loose, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] });
+    expect(statSync(join(loose, ".chnl")).mode & 0o777).toBe(0o700);
+    expect(statSync(join(loose, ".chnl", "outbox")).mode & 0o777).toBe(0o700);
+
+    // v1.0.0 review: an owner-only but read-only folder would install and then fail every save.
+    const readOnly = makeTempHome();
+    writeFileSync(join(readOnly, ".claude.json"), "{}", "utf8");
+    mkdirSync(join(readOnly, ".chnl", "inbox"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(readOnly, ".chnl", "outbox"), { mode: 0o700 });
+    chmodSync(join(readOnly, ".chnl", "inbox"), 0o500);
+    chmodSync(join(readOnly, ".chnl", "outbox"), 0o300);
+    runInstall({ homeDir: readOnly, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] });
+    expect(statSync(join(readOnly, ".chnl", "inbox")).mode & 0o777).toBe(0o700);
+    expect(statSync(join(readOnly, ".chnl", "outbox")).mode & 0o777).toBe(0o700);
+
+    // v1.0.0 review: a folder the server would refuse at startup is never registered.
+    const repoHome = makeTempHome();
+    writeFileSync(join(repoHome, ".claude.json"), "{}", "utf8");
+    mkdirSync(join(repoHome, ".chnl", "outbox", ".git"), { recursive: true, mode: 0o700 });
+    expect(() =>
+      runInstall({ homeDir: repoHome, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] }),
+    ).toThrow(/file-transfer folders.*not a repository.*--no-files/s);
+    expect(readFileSync(join(repoHome, ".claude.json"), "utf8")).toBe("{}");
+    expect(
+      runInstall({ homeDir: repoHome, noFiles: true, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] }).output,
+    ).toContain("File transfer is off");
+
+    for (const link of [".chnl", ".chnl/outbox", ".chnl/inbox"]) {
+      const home = makeTempHome();
+      const elsewhere = makeTempHome();
+      const claudePath = join(home, ".claude.json");
+      writeFileSync(claudePath, "{}", "utf8");
+      if (link !== ".chnl") {
+        mkdirSync(join(home, ".chnl"), { mode: 0o700 });
+      }
+      symlinkSync(elsewhere, join(home, link));
+      expect(
+        () => runInstall({ homeDir: home, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] }),
+        link,
+      ).toThrow(/file-transfer folders.*--no-files/s);
+      // Nothing was registered and nothing was created behind the link.
+      expect(readFileSync(claudePath, "utf8"), link).toBe("{}");
+      expect(readdirSync(elsewhere), link).toEqual([]);
+    }
+  });
+
+  it("--no-files registers a chat-only server, creates no folders, and drops folders from an existing entry", () => {
+    const home = makeTempHome();
+    const claudePath = join(home, ".claude.json");
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          agentchannel: {
+            command: "/old/node",
+            args: ["/old/bin.js", "mcp", "--export-dir", "/home/u/outbox", "--guard", "strict"],
+            env: { CHNL_IMPORT_DIR: "/home/u/inbox", CHNL_GUARD: "strict" },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const res = runInstall({
+      homeDir: home,
+      noFiles: true,
+      command: "/usr/bin/node",
+      args: ["/opt/chnl/bin.js", "mcp"],
+    });
+    const entry = (JSON.parse(readFileSync(claudePath, "utf8")) as {
+      mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } };
+    }).mcpServers.agentchannel;
+    expect(entry.args).toEqual(["/opt/chnl/bin.js", "mcp", "--guard", "strict"]);
+    expect(entry.env).toEqual({ CHNL_GUARD: "strict" });
+    expect(existsSync(join(home, ".chnl"))).toBe(false);
+    expect(res.output).toContain("File transfer is off");
+  });
+
+  it("--print creates no folders and prints a chat-only snippet", () => {
+    const home = makeTempHome();
+    const res = runInstall({ printOnly: true, homeDir: home, command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] });
+    expect(existsSync(join(home, ".chnl"))).toBe(false);
+    expect(res.output).not.toContain("--export-dir");
+    expect(res.output).toContain("File transfer is not part of this snippet");
+    expect(runInstall({ printOnly: true, noFiles: true, homeDir: home }).output).not.toContain("File transfer");
+  });
 
   it("preserves existing strict --guard CLI arg and CHNL_GUARD env var across JSON and Codex TOML harnesses on re-install (B9)", () => {
     const home = makeTempHome();
@@ -802,12 +1026,18 @@ describe("CLI install and config helpers", () => {
       const claudeAfter = JSON.parse(readFileSync(claudePath, "utf8")) as {
         mcpServers: { agentchannel: { command: string; args: string[]; env?: Record<string, string> } };
       };
-      expect(claudeAfter.mcpServers.agentchannel.args).toEqual([
+      const defaults = fileDirs(home);
+      const strictWithDefaults = [
         launcherPath,
         "mcp",
         "--guard",
         "strict",
-      ]);
+        "--export-dir",
+        defaults.exportDir,
+        "--import-dir",
+        defaults.importDir,
+      ];
+      expect(claudeAfter.mcpServers.agentchannel.args).toEqual(strictWithDefaults);
       expect(claudeAfter.mcpServers.agentchannel.env).toEqual({
         AGENTCHANNEL_RELAY_URL: "https://relay.example.com",
         CHNL_GUARD: "strict",
@@ -816,12 +1046,7 @@ describe("CLI install and config helpers", () => {
       const cursorAfter = JSON.parse(readFileSync(cursorPath, "utf8")) as {
         mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } };
       };
-      expect(cursorAfter.mcpServers.agentchannel.args).toEqual([
-        launcherPath,
-        "mcp",
-        "--guard",
-        "strict",
-      ]);
+      expect(cursorAfter.mcpServers.agentchannel.args).toEqual(strictWithDefaults);
       expect(cursorAfter.mcpServers.agentchannel.env).toEqual({
         AGENTCHANNEL_RELAY_URL: "https://relay.example.com",
       });
@@ -874,7 +1099,7 @@ describe("CLI install and config helpers", () => {
       const cfg = readMcp(path);
       expect(cfg.mcpServers.sibling).toEqual({ command: "echo", args: ["keep-me"] });
       const args = cfg.mcpServers.agentchannel?.args ?? [];
-      expect(args.slice(-2)).toEqual(["--guard", "strict"]);
+      expect(args[args.indexOf("--guard") + 1]).toBe("strict");
       expect(args.filter((a) => a === "--guard")).toHaveLength(1);
       expect(cfg.mcpServers.agentchannel?.env?.CHNL_GUARD).toBe("strict");
       expect(statSync(path).mode & 0o777).toBe(0o600);

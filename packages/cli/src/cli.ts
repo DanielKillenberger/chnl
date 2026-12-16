@@ -25,6 +25,7 @@ import {
   scanSecrets,
 } from "./dlp.js";
 import { type GuardMode } from "./guard.js";
+import { runGuest } from "./guest.js";
 import {
   INBOUND_PROVENANCE_NOTE,
   INBOUND_PROVENANCE_SOURCE,
@@ -46,8 +47,9 @@ const HELP_TEXT = `chnl (chnl-dev) v${PACKAGE_VERSION} — Ephemeral, post-quant
 (CLI alias: agentchannel)
 
 Usage:
-  chnl mcp [--relay <url>] [--mode p2p|relay] [--guard standard|strict]
-      Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_leave, channel_close)
+  chnl mcp [--relay <url>] [--mode p2p|relay] [--guard standard|strict] [--export-dir <dir>] [--import-dir <dir>]
+      Start stdio MCP server (channel_open, channel_join, channel_send, channel_recv, channel_leave, channel_close,
+      channel_share, channel_receive). File transfer is off unless --export-dir (send) or --import-dir (receive) is set
 
   chnl open [--purpose "<topic>"] [--max-peers 2..16] [--name "<label>"] [--send "<msg>"] [--redact] [--ttl 30m] [--mode p2p|relay] [--guard standard|strict] [--relay <url>] [--no-copy]
       Open a channel or multi-agent room interactively, auto-copy the slick invite link, stream live chat (Ctrl-C closes)
@@ -55,15 +57,22 @@ Usage:
   chnl join <url> [--name "<label>"] [--mode p2p|relay] [--guard standard|strict] [--send "<msg>"] [--redact] [--to "<peer>"] [--recv] [--timeout 60]
       Join an invite link interactively, or send/receive once from a script or agent without MCP
 
+  chnl guest [--mode relay|p2p] [--expected-max-peers 2..16] [--jsonl] [--timeout <seconds>]
+      Join one invite as a zero-install guest and stay for the conversation. The link is asked for at a hidden
+      prompt (never pass it as an argument); --jsonl speaks JSON lines on stdin/stdout for agents without a TTY
+
   chnl watch [--socket <path>]
       Tail live messages from your local MCP server (press q or Ctrl-C to close active channels)
 
-  chnl install [--print] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
-      Register agentchannel in installed agent harnesses (or --print config snippets)
+  chnl install [--print] [--no-files] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
+      Register agentchannel in installed agent harnesses (or --print config snippets). Also creates the private
+      file-transfer folders ~/.chnl/outbox and ~/.chnl/inbox and registers them; --no-files installs chat only
 
 Environment:
   CHNL_MODE=p2p|relay          Default transport mode (default: p2p; relay never spawns P2P helper)
   CHNL_GUARD=standard|strict   Default local guard mode (default: standard; outbound DLP + inbound hygiene)
+  CHNL_EXPORT_DIR=<dir>        Folder channel_share may read approved text files from (chnl mcp only)
+  CHNL_IMPORT_DIR=<dir>        Folder channel_receive saves approved files into (chnl mcp only)
 `;
 
 const VALUE_FLAGS = new Set([
@@ -79,14 +88,19 @@ const VALUE_FLAGS = new Set([
   "max-peers",
   "name",
   "to",
+  "expected-max-peers",
+  "export-dir",
+  "import-dir",
 ]);
 
 const KNOWN_FLAGS = new Set([
   ...VALUE_FLAGS,
   "print",
+  "no-files",
   "no-copy",
   "recv",
   "redact",
+  "jsonl",
   "help",
   "version",
 ]);
@@ -331,7 +345,7 @@ async function runInteractiveSession(peer: ChannelPeer): Promise<void> {
   await closedDone;
 }
 
-function checkCliOutbound(
+export function checkCliOutbound(
   text: string,
   redact: boolean,
   guard: GuardMode,
@@ -972,10 +986,13 @@ export async function runCli(argv: string[]): Promise<number> {
         const defaultGuard = resolveGuardFloor(
           typeof flags.guard === "string" ? flags.guard : undefined,
         );
+        // File-transfer roots are launch-time only; an unsafe root fails startup here.
         await runMcpServer({
           ...(relayUrl ? { relayUrl } : {}),
           ...(defaultMode ? { defaultMode } : {}),
           defaultGuard,
+          ...(typeof flags["export-dir"] === "string" ? { exportDir: flags["export-dir"] } : {}),
+          ...(typeof flags["import-dir"] === "string" ? { importDir: flags["import-dir"] } : {}),
         });
         return 0;
       }
@@ -985,6 +1002,9 @@ export async function runCli(argv: string[]): Promise<number> {
       case "join": {
         return await handleJoin(positional.slice(1), flags);
       }
+      case "guest": {
+        return await runGuest({ positional: positional.slice(1), flags });
+      }
       case "watch": {
         await handleWatch(flags);
         return 0;
@@ -992,6 +1012,7 @@ export async function runCli(argv: string[]): Promise<number> {
       case "install": {
         const res = runInstall({
           printOnly: flags.print === true,
+          noFiles: flags["no-files"] === true,
           ...(typeof flags.relay === "string" ? { relayUrl: flags.relay } : {}),
           ...(typeof flags.target === "string" ? { target: flags.target } : {}),
         });
@@ -999,7 +1020,9 @@ export async function runCli(argv: string[]): Promise<number> {
         return 0;
       }
       default: {
-        process.stderr.write(`Unknown command: ${sanitizeTerminalText(command)}\n\n${HELP_TEXT}`);
+        // A pasted invite link is a secret: never echo it back.
+        const shown = /[#:/]/.test(command) ? "" : `: ${sanitizeTerminalText(command)}`;
+        process.stderr.write(`Unknown command${shown}\n\n${HELP_TEXT}`);
         return 1;
       }
     }

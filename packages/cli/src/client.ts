@@ -17,6 +17,9 @@ import {
   MIN_MAX_PEERS,
   normalizePeerName,
   normalizeRelayOrigin,
+  ARTIFACT_CAP_ACK_ID,
+  type ArtifactEnvelope,
+  isArtifactEnvelope,
   P2P_CAP_ACK_ID,
   parseInviteUrl,
   ProtocolError,
@@ -96,13 +99,50 @@ export interface ReceivedMessage {
   readonly to?: PeerInfo;
   /** Local-only flag on outgoing events indicating the message was redacted before encryption. */
   readonly redacted?: boolean;
+  /** Local-only flag on outgoing events: the human replaced the text, or overrode a DLP finding. */
+  readonly mark?: OutboundMark;
 }
 
-export interface SendOptions {
+export type OutboundMark = "edited" | "override";
+
+/** Local-only metadata carried onto the local "outgoing" event (never serialized on wire). */
+export interface OutboundFlags {
+  readonly redacted?: boolean;
+  readonly mark?: OutboundMark;
+}
+
+export interface SendOptions extends OutboundFlags {
   readonly to?: string;
   readonly ackTimeoutMs?: number;
-  /** Local-only metadata carried onto the local "outgoing" event (never serialized on wire). */
-  readonly redacted?: boolean;
+  /**
+   * Peer ids a human approved for this room broadcast. The send throws `AudienceChangedError`
+   * instead of encrypting when it would reach nobody or anyone outside this list.
+   */
+  readonly audience?: readonly string[];
+}
+
+/** A reviewed room broadcast would have reached someone the human did not approve. */
+export class AudienceChangedError extends Error {
+  constructor() {
+    super("The room's audience changed since the message was approved");
+    this.name = "AudienceChangedError";
+  }
+}
+
+/** Offers kept for a runtime that has not attached its file-transfer listener yet. */
+const MAX_EARLY_ARTIFACT_OFFERS = 4;
+
+export function pickOutboundFlags(flags: OutboundFlags | undefined): OutboundFlags {
+  return {
+    ...(flags?.redacted === true ? { redacted: true } : {}),
+    ...(flags?.mark !== undefined ? { mark: flags.mark } : {}),
+  };
+}
+
+/** An authenticated pairwise artifact envelope and the peer it arrived from. */
+export interface ArtifactEvent {
+  readonly from: PeerInfo;
+  readonly envelope: ArtifactEnvelope;
 }
 
 export interface SendResult {
@@ -142,6 +182,9 @@ export interface OpenChannelOptions {
   purpose?: string;
   initialMessage?: string;
   initialMessageRedacted?: boolean;
+  initialMessageMark?: OutboundMark;
+  /** Advertise that this endpoint can receive files (an inbox and human approval exist). */
+  artifactReceive?: boolean;
   ttlMinutes?: number;
   maxPeers?: number;
   name?: string;
@@ -161,6 +204,8 @@ export interface JoinChannelOptions {
    * Rejects any mismatch from `GET /api/channels/<id>` before opening a WebSocket.
    */
   expectedMaxPeers?: number;
+  /** Advertise that this endpoint can receive files (an inbox and human approval exist). */
+  artifactReceive?: boolean;
   handshakeTimeoutMs?: number;
   timeoutMs?: number;
   mode?: ChannelMode;
@@ -394,6 +439,10 @@ export class ChannelPeer extends EventEmitter {
   private outboundTransport: TransportKind = "relay";
   private p2pState: "idle" | "spawning" | "offered" | "connecting" | "cutover" | "active" | "failed" = "idle";
   private remoteP2pCapReceived = false;
+  private readonly artifactReceive: boolean;
+  private readonly earlyArtifactOffers: ArtifactEvent[] = [];
+  private remoteArtifactCap = false;
+  private remoteArtifactSpoken = false;
   private p2pHelper: P2pHelperProcess | null = null;
   private remoteP2pOffer: { endpoint_id: string; addrs: readonly string[] } | null = null;
   private localQuicReady = false;
@@ -441,6 +490,7 @@ export class ChannelPeer extends EventEmitter {
     pendingClientHello?: Uint8Array;
     responderHs?: ResponderHandshake;
     group?: GroupRoomPeer;
+    artifactReceive?: boolean;
   }) {
     super();
     this.channelId = params.channelId;
@@ -452,6 +502,19 @@ export class ChannelPeer extends EventEmitter {
     this.p2pBinaryPath = params.p2pBinaryPath;
     this.p2pTimeoutMs = params.p2pTimeoutMs;
     this.p2pStun = params.p2pStun;
+    this.artifactReceive = params.artifactReceive === true;
+    if (this.artifactReceive) {
+      // An early offer is only as alive as the session it arrived on.
+      const dropFrom = ({ peer_id }: { peer_id: string }): void => {
+        const kept = this.earlyArtifactOffers.filter((offer) => offer.from.peer_id !== peer_id);
+        this.earlyArtifactOffers.splice(0, this.earlyArtifactOffers.length, ...kept);
+      };
+      this.on("peer_left", dropFrom);
+      this.on("artifact_peer_reset", dropFrom);
+      this.on("closed", () => {
+        this.earlyArtifactOffers.length = 0;
+      });
+    }
     this.inviteUrl = params.inviteUrl;
     this.publicUrl = params.publicUrl;
     this.expiresAt = params.expiresAt;
@@ -478,9 +541,15 @@ export class ChannelPeer extends EventEmitter {
         "closed",
         "peer_joined",
         "peer_left",
+        "artifact",
+        "artifact_peer_reset",
       ] as const) {
         this.group.on(evName, (payload: unknown) => {
-          this.emit(evName, payload);
+          if (evName === "artifact") {
+            this.emitArtifact(payload as ArtifactEvent);
+          } else {
+            this.emit(evName, payload);
+          }
         });
       }
       return;
@@ -633,6 +702,7 @@ export class ChannelPeer extends EventEmitter {
           p2pBinaryPath,
           p2pTimeoutMs,
           p2pStun,
+          artifactReceive: options.artifactReceive === true,
           inviteUrl,
           publicUrl: endpoints.publicUrl,
           expiresAt: canonicalExpiresAt,
@@ -651,6 +721,7 @@ export class ChannelPeer extends EventEmitter {
           p2pBinaryPath,
           p2pTimeoutMs,
           p2pStun,
+          artifactReceive: options.artifactReceive === true,
           inviteUrl,
           publicUrl: endpoints.publicUrl,
           expiresAt: canonicalExpiresAt,
@@ -668,10 +739,10 @@ export class ChannelPeer extends EventEmitter {
           );
         }
         if (options.initialMessage !== undefined) {
-          group.enqueueInitialMessage(
-            options.initialMessage,
-            options.initialMessageRedacted === true,
-          );
+          group.enqueueInitialMessage(options.initialMessage, {
+            redacted: options.initialMessageRedacted === true,
+            mark: options.initialMessageMark,
+          });
         }
         return peer;
       }
@@ -688,6 +759,7 @@ export class ChannelPeer extends EventEmitter {
         p2pBinaryPath,
         p2pTimeoutMs,
         p2pStun,
+        artifactReceive: options.artifactReceive === true,
         inviteUrl,
         publicUrl: endpoints.publicUrl,
         expiresAt: canonicalExpiresAt,
@@ -708,10 +780,10 @@ export class ChannelPeer extends EventEmitter {
       }
 
       if (options.initialMessage !== undefined) {
-        peer.enqueuePreJoinMessage(
-          options.initialMessage,
-          options.initialMessageRedacted === true,
-        );
+        peer.enqueuePreJoinMessage(options.initialMessage, {
+          redacted: options.initialMessageRedacted === true,
+          mark: options.initialMessageMark,
+        });
       }
     } catch (err) {
       openedSocket.detachEarly();
@@ -851,6 +923,7 @@ export class ChannelPeer extends EventEmitter {
           p2pBinaryPath,
           p2pTimeoutMs,
           p2pStun,
+          artifactReceive: options.artifactReceive === true,
           inviteUrl: null,
           publicUrl: endpoints.publicUrl,
           expiresAt,
@@ -869,6 +942,7 @@ export class ChannelPeer extends EventEmitter {
           p2pBinaryPath,
           p2pTimeoutMs,
           p2pStun,
+          artifactReceive: options.artifactReceive === true,
           inviteUrl: null,
           publicUrl: endpoints.publicUrl,
           expiresAt,
@@ -895,6 +969,7 @@ export class ChannelPeer extends EventEmitter {
         p2pBinaryPath,
         p2pTimeoutMs,
         p2pStun,
+        artifactReceive: options.artifactReceive === true,
         // Responder never needs to retain the full #key invite URL string after parsing.
         inviteUrl: null,
         publicUrl: endpoints.publicUrl,
@@ -931,6 +1006,37 @@ export class ChannelPeer extends EventEmitter {
 
   get peerId(): string {
     return this.group ? this.group.peerId : this.role === "initiator" ? "p1" : "p2";
+  }
+
+  private get remotePeerId(): string {
+    return this.role === "initiator" ? "p2" : "p1";
+  }
+
+  /** Peers that advertised file-receive capability on their current pairwise session. */
+  get artifactCapablePeerIds(): string[] {
+    if (this.group) {
+      return this.group.artifactCapablePeerIds;
+    }
+    return this.state === "connected" && this.remoteArtifactCap ? [this.remotePeerId] : [];
+  }
+
+  /**
+   * Send one artifact envelope over the pairwise session with `peerId`. Offers and data need the
+   * peer's capability advertisement; accepts and results only answer a peer that already spoke
+   * the artifact protocol on this session. Returns false (sending nothing) otherwise.
+   */
+  sendArtifact(peerId: string, envelope: ArtifactEnvelope): boolean {
+    if (this.group) {
+      return this.group.sendArtifact(peerId, envelope);
+    }
+    if (this.state !== "connected" || !this.session || peerId !== this.remotePeerId) {
+      return false;
+    }
+    const initiates = envelope.type === "artifact_offer" || envelope.type === "artifact_data";
+    if (!(this.remoteArtifactCap || (!initiates && this.remoteArtifactSpoken))) {
+      return false;
+    }
+    return this.sendEncryptedFrame(this.session.encrypt(envelope));
   }
 
   get isOwner(): boolean {
@@ -1071,13 +1177,14 @@ export class ChannelPeer extends EventEmitter {
       typeof ackTimeoutOrOptions === "number"
         ? ackTimeoutOrOptions
         : (ackTimeoutOrOptions?.ackTimeoutMs ?? 5_000);
-    const redacted =
-      typeof ackTimeoutOrOptions === "object" && ackTimeoutOrOptions?.redacted === true;
+    const flags = pickOutboundFlags(
+      typeof ackTimeoutOrOptions === "object" ? ackTimeoutOrOptions : undefined,
+    );
     validateMessageText(text);
 
     if (this.state === "waiting") {
       if (this.role === "initiator") {
-        const queued = this.enqueuePreJoinMessage(text, redacted);
+        const queued = this.enqueuePreJoinMessage(text, flags);
         return {
           message_id: queued.id,
           delivered: false,
@@ -1129,7 +1236,7 @@ export class ChannelPeer extends EventEmitter {
       id: messageId,
       text,
       sent_at: sentAt,
-      ...(redacted ? { redacted: true } : {}),
+      ...flags,
     } satisfies ReceivedMessage);
 
     const delivered = await ackPromise;
@@ -1290,7 +1397,7 @@ export class ChannelPeer extends EventEmitter {
     this.finalizeClose(finalReason, true, true);
   }
 
-  private enqueuePreJoinMessage(text: string, redacted = false): ReceivedMessage {
+  private enqueuePreJoinMessage(text: string, flags: OutboundFlags = {}): ReceivedMessage {
     if (this.preJoinQueue.length >= MAX_PRE_JOIN_QUEUE) {
       throw new Error(
         `Pre-join outbound queue is full (max ${MAX_PRE_JOIN_QUEUE} messages). Wait for the peer to join before sending more.`,
@@ -1300,7 +1407,7 @@ export class ChannelPeer extends EventEmitter {
       id: randomUUID(),
       text,
       sent_at: new Date().toISOString(),
-      ...(redacted ? { redacted: true } : {}),
+      ...pickOutboundFlags(flags),
     };
     this.preJoinQueue.push(item);
     this.hasSentOutbound = true;
@@ -1516,11 +1623,21 @@ export class ChannelPeer extends EventEmitter {
         }
         return;
       }
+      if (envelope.id === ARTIFACT_CAP_ACK_ID) {
+        this.remoteArtifactCap = true;
+        return;
+      }
       const resolve = this.pendingAcks.get(envelope.id);
       if (resolve) {
         this.pendingAcks.delete(envelope.id);
         resolve(true);
       }
+      return;
+    }
+
+    if (isArtifactEnvelope(envelope)) {
+      this.remoteArtifactSpoken = true;
+      this.emitArtifact({ from: { peer_id: this.remotePeerId }, envelope });
       return;
     }
 
@@ -1606,6 +1723,34 @@ export class ChannelPeer extends EventEmitter {
           : undefined;
       this.finalizeClose(safeReason ?? "closed_by_peer", true);
     }
+  }
+
+  private advertiseArtifactCapability(): void {
+    if (!this.artifactReceive || !this.session) {
+      return;
+    }
+    this.sendEncryptedFrame(this.session.encrypt({ type: "ack", id: ARTIFACT_CAP_ACK_ID }));
+  }
+
+  /**
+   * The capability is advertised during the handshake, before the caller of `join` holds this peer
+   * and can listen. An offer that arrives in that gap is kept (bounded) instead of being lost.
+   */
+  private emitArtifact(event: ArtifactEvent): void {
+    if (this.listenerCount("artifact") > 0) {
+      this.emit("artifact", event);
+    } else if (
+      this.artifactReceive &&
+      event.envelope.type === "artifact_offer" &&
+      this.earlyArtifactOffers.length < MAX_EARLY_ARTIFACT_OFFERS
+    ) {
+      this.earlyArtifactOffers.push(event);
+    }
+  }
+
+  /** Offers received before any `artifact` listener was attached. Call once, after attaching. */
+  takeEarlyArtifactOffers(): ArtifactEvent[] {
+    return this.earlyArtifactOffers.splice(0);
   }
 
   private advertiseP2pCapabilityIfEligible(): void {
@@ -1911,6 +2056,7 @@ export class ChannelPeer extends EventEmitter {
     try {
       this.flushPreJoinQueue();
       this.advertiseP2pCapabilityIfEligible();
+      this.advertiseArtifactCapability();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "flush_failed";
       this.finalizeClose(`flush_error: ${msg}`, true);

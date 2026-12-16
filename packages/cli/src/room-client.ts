@@ -23,6 +23,9 @@ import {
   MAX_MESSAGE_BYTES,
   MAX_ROOM_LIFETIME_JOINS,
   normalizePeerName,
+  ARTIFACT_CAP_ACK_ID,
+  type ArtifactEnvelope,
+  isArtifactEnvelope,
   P2P_CAP_ACK_ID,
   ProtocolError,
   RemoteSenderKey,
@@ -43,6 +46,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import {
+  AudienceChangedError,
   MAX_P2P_CUTOVER_BUFFER_BYTES,
   MAX_PRE_JOIN_QUEUE,
   MAX_RECV_BATCH,
@@ -55,6 +59,9 @@ import {
   type RecvOptions,
   type RecvResult,
   type RoomRosterEvent,
+  type ArtifactEvent,
+  type OutboundFlags,
+  pickOutboundFlags,
   type SendOptions,
   type SendResult,
 } from "./client.js";
@@ -92,6 +99,9 @@ interface RemotePeerEntry {
   senderKeySent: boolean;
   authenticated: boolean;
   name?: string;
+  /** File-transfer capability, valid only for the current pairwise session. */
+  remoteArtifactCap: boolean;
+  remoteArtifactSpoken: boolean;
 
   // Per-pair direct P2P QUIC promotion state
   remoteP2pCapReceived: boolean;
@@ -124,6 +134,7 @@ export interface GroupRoomPeerParams {
   readonly p2pBinaryPath: string | null;
   readonly p2pTimeoutMs: number;
   readonly p2pStun: boolean;
+  readonly artifactReceive?: boolean;
   readonly inviteUrl: string | null;
   readonly publicUrl: string;
   readonly expiresAt: string;
@@ -190,6 +201,7 @@ export class GroupRoomPeer extends EventEmitter {
 
   // Per-room single iroh Endpoint mesh helper
   private readonly p2pBinaryPath: string | null;
+  private readonly artifactReceive: boolean;
   private readonly p2pTimeoutMs: number;
   private readonly p2pStun: boolean;
   private currentTransport: TransportKind = "relay";
@@ -236,6 +248,7 @@ export class GroupRoomPeer extends EventEmitter {
     this.p2pBinaryPath = params.p2pBinaryPath;
     this.p2pTimeoutMs = params.p2pTimeoutMs || DEFAULT_P2P_TIMEOUT_MS;
     this.p2pStun = params.p2pStun;
+    this.artifactReceive = params.artifactReceive === true;
     this.inviteUrl = params.inviteUrl;
     this.publicUrl = params.publicUrl;
     this.expiresAt = params.expiresAt;
@@ -392,8 +405,8 @@ export class GroupRoomPeer extends EventEmitter {
     return items.map((e) => e.message);
   }
 
-  enqueueInitialMessage(text: string, redacted = false): ReceivedMessage {
-    return this.enqueuePreJoinMessage(text, redacted);
+  enqueueInitialMessage(text: string, flags: OutboundFlags = {}): ReceivedMessage {
+    return this.enqueuePreJoinMessage(text, flags);
   }
 
   private formatClosedBeforeError(prefix: string): Error {
@@ -532,7 +545,7 @@ export class GroupRoomPeer extends EventEmitter {
         ? { ackTimeoutMs: ackTimeoutOrOptions }
         : (ackTimeoutOrOptions ?? {});
     const ackTimeoutMs = opts.ackTimeoutMs ?? 5_000;
-    const redacted = opts.redacted === true;
+    const flags = pickOutboundFlags(opts);
 
     if (this.state === "closed") {
       throw new Error("Channel is closed");
@@ -599,7 +612,7 @@ export class GroupRoomPeer extends EventEmitter {
         sent_at: sentAt,
         from: this.getSelfInfo(),
         to: targetInfo,
-        ...(redacted ? { redacted: true } : {}),
+        ...flags,
       } satisfies ReceivedMessage);
 
       const delivered = await ackPromise;
@@ -628,9 +641,20 @@ export class GroupRoomPeer extends EventEmitter {
     // Broadcast message: fan out to every connected peer that has received our active Sender Key
     // so distributed `next_seq` stays strictly in lockstep with actual fan-out.
     const broadcastRecipients = this.getBroadcastRecipients();
+    if (opts.audience !== undefined) {
+      // Checked against the peers this frame is about to be fanned out to, after every wait above:
+      // a peer that connected since the approval (even one not yet listed in `peers`) stops the send.
+      const approved = new Set(opts.audience);
+      if (
+        broadcastRecipients.length === 0 ||
+        broadcastRecipients.some((p) => !approved.has(p.peerId))
+      ) {
+        throw new AudienceChangedError();
+      }
+    }
     if (broadcastRecipients.length === 0) {
       if (this.isOwner && this.state === "waiting") {
-        const queued = this.enqueuePreJoinMessage(text, redacted);
+        const queued = this.enqueuePreJoinMessage(text, flags);
         return {
           message_id: queued.id,
           delivered: false,
@@ -682,7 +706,7 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: sentAt,
       from: this.getSelfInfo(),
-      ...(redacted ? { redacted: true } : {}),
+      ...flags,
     } satisfies ReceivedMessage);
 
     return {
@@ -908,7 +932,7 @@ export class GroupRoomPeer extends EventEmitter {
     this.finalizeClose(reason ?? "closed_by_local", true, true);
   }
 
-  private enqueuePreJoinMessage(text: string, redacted = false): ReceivedMessage {
+  private enqueuePreJoinMessage(text: string, flags: OutboundFlags = {}): ReceivedMessage {
     if (this.state === "closed") {
       throw new Error("Channel is closed");
     }
@@ -922,7 +946,7 @@ export class GroupRoomPeer extends EventEmitter {
       text,
       sent_at: new Date().toISOString(),
       from: this.getSelfInfo(),
-      ...(redacted ? { redacted: true } : {}),
+      ...pickOutboundFlags(flags),
     };
     // Preflight encoded JSON + AEAD overhead BEFORE accepting into the pre-join queue!
     this.assertEnvelopeFitsGroupFrame(
@@ -1132,6 +1156,8 @@ export class GroupRoomPeer extends EventEmitter {
       remoteSenderKey: null,
       senderKeySent: false,
       authenticated: false,
+      remoteArtifactCap: false,
+      remoteArtifactSpoken: false,
       remoteP2pCapReceived: false,
       localOfferSent: false,
       remoteP2pOffer: null,
@@ -1421,6 +1447,46 @@ export class GroupRoomPeer extends EventEmitter {
       const capFrame = entry.session.encrypt({ type: "ack", id: P2P_CAP_ACK_ID });
       this.sendPairFrame(entry, capFrame);
     }
+    this.advertiseArtifactCapability(entry);
+  }
+
+  private advertiseArtifactCapability(entry: RemotePeerEntry): void {
+    if (!this.artifactReceive || !entry.session) {
+      return;
+    }
+    try {
+      this.sendPairFrame(entry, entry.session.encrypt({ type: "ack", id: ARTIFACT_CAP_ACK_ID }));
+    } catch {
+      // Best-effort: without the advertisement the peer simply never offers files.
+    }
+  }
+
+  get artifactCapablePeerIds(): string[] {
+    return [...this.remotePeers.values()]
+      .filter((p) => p.authenticated && p.session !== null && p.remoteArtifactCap)
+      .map((p) => p.peerId);
+  }
+
+  sendArtifact(peerId: string, envelope: ArtifactEnvelope): boolean {
+    const entry = [...this.remotePeers.values()].find((p) => p.peerId === peerId);
+    if (
+      this.state === "closed" ||
+      !entry ||
+      !entry.authenticated ||
+      !entry.session ||
+      entry.recovering
+    ) {
+      return false;
+    }
+    const initiates = envelope.type === "artifact_offer" || envelope.type === "artifact_data";
+    if (!(entry.remoteArtifactCap || (!initiates && entry.remoteArtifactSpoken))) {
+      return false;
+    }
+    try {
+      return this.sendPairFrame(entry, entry.session.encrypt(envelope));
+    } catch {
+      return false;
+    }
   }
 
   private sendPairFrame(entry: RemotePeerEntry, frame: Uint8Array): boolean {
@@ -1545,11 +1611,25 @@ export class GroupRoomPeer extends EventEmitter {
         }
         return;
       }
+      if (envelope.id === ARTIFACT_CAP_ACK_ID) {
+        entry.remoteArtifactCap = true;
+        return;
+      }
       const resolve = this.pendingAcks.get(envelope.id);
       if (resolve) {
         this.pendingAcks.delete(envelope.id);
         resolve(true);
       }
+      return;
+    }
+
+    if (isArtifactEnvelope(envelope)) {
+      if (!entry.authenticated) {
+        return;
+      }
+      entry.remoteArtifactSpoken = true;
+      // Peer id only: a display name is peer-chosen text and must not ride in on an offer.
+      this.emit("artifact", { from: { peer_id: entry.peerId }, envelope } satisfies ArtifactEvent);
       return;
     }
 
@@ -1985,6 +2065,10 @@ export class GroupRoomPeer extends EventEmitter {
     entry.responderHs = null;
     entry.session?.close();
     entry.session = null;
+    // Capability belongs to the session that just ended; the peer re-advertises on the new one.
+    entry.remoteArtifactCap = false;
+    entry.remoteArtifactSpoken = false;
+    this.emit("artifact_peer_reset", { peer_id: entry.peerId });
 
     entry.recoveryPromise = new Promise<void>((resolve) => {
       entry.resolveRecovery = resolve;
@@ -2054,6 +2138,7 @@ export class GroupRoomPeer extends EventEmitter {
     // Rotate & redistribute our Sender Key (epoch + 1, seq = 0) across all live peers including
     // this newly recovered pair so any broadcasts lost in flight on QUIC cannot cause seq gaps.
     this.rotateAndRedistributeSenderKey();
+    this.advertiseArtifactCapability(entry);
     entry.resolveRecovery?.();
     entry.resolveRecovery = null;
     entry.recoveryPromise = null;

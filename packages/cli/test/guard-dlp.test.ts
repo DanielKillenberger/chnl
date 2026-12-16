@@ -569,7 +569,7 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     expect(watch.getCachedMessageCount("amber-lynx-4k9")).toBe(0);
   });
 
-  it("runs standard mode outbound DLP end-to-end with native MCP Elicitation (redact_and_send / cancel / allow_once), fail-closed non-elicitation client, and inbound hygiene", async () => {
+  it("runs standard mode outbound DLP end-to-end with native MCP Elicitation (approve_redacted / cancel / two-step allow_once), fail-closed non-elicitation client, and inbound hygiene", async () => {
     const relay = await createLocalMockRelay();
     cleanups.push(() => relay.close());
 
@@ -599,15 +599,23 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     const clientB = new Client({ name: "agent-b", version: "1.0.0" });
 
     const elicitRequestsA: Array<{ message: string; requestedSchema?: unknown }> = [];
-    let nextElicitResponseA:
-      | { action: "accept"; content: { decision: string } }
+    type ElicitReply =
+      | { action: "accept"; content: Record<string, string> }
       | { action: "decline" }
-      | { action: "cancel" } = { action: "accept", content: { decision: "cancel" } };
+      | { action: "cancel" };
+    let nextElicitResponseA: ElicitReply = { action: "accept", content: { decision: "cancel" } };
+    // Step 2 of allow_once is a separate elicitation with its own field.
+    let nextOverrideResponseA: ElicitReply = { action: "cancel" };
 
     clientA.setRequestHandler(ElicitRequestSchema, async (req) => {
-      const p = req.params as { message: string; requestedSchema?: unknown };
+      const p = req.params as {
+        message: string;
+        requestedSchema?: { properties?: Record<string, unknown> };
+      };
       elicitRequestsA.push({ message: p.message, requestedSchema: p.requestedSchema });
-      return nextElicitResponseA;
+      return p.requestedSchema?.properties?.confirm_override !== undefined
+        ? nextOverrideResponseA
+        : nextElicitResponseA;
     });
 
     await Promise.all([
@@ -720,8 +728,8 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     const watchInEv = await sseA.nextEvent((e) => e.type === "message_in" && e.text === "Normaltext");
     expect(watchInEv.sanitized_hidden_chars).toBe(3);
 
-    // 6. A sends secret -> elicitation prompt NEVER contains raw secret; human chooses "redact_and_send"
-    nextElicitResponseA = { action: "accept", content: { decision: "redact_and_send" } };
+    // 6. A sends secret -> elicitation prompt NEVER contains raw secret; human chooses "approve_redacted"
+    nextElicitResponseA = { action: "accept", content: { decision: "approve_redacted" } };
     const sendRes1 = parseToolJson<{ delivered: boolean; redacted: boolean; approval_decision: string }>(
       await clientA.callTool({
         name: "channel_send",
@@ -730,7 +738,20 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     );
     expect(sendRes1.delivered).toBe(true);
     expect(sendRes1.redacted).toBe(true);
-    expect(sendRes1.approval_decision).toBe("redact_and_send");
+    expect(sendRes1.approval_decision).toBe("approve_redacted");
+    const dlpSchema = elicitRequestsA.at(-1)?.requestedSchema as {
+      properties: { decision: { enum: string[]; default?: unknown }; edited_text: { default?: unknown } };
+      required: string[];
+    };
+    expect(dlpSchema.properties.decision.enum).toEqual([
+      "cancel",
+      "approve_redacted",
+      "approve_edited",
+      "allow_once",
+    ]);
+    expect(dlpSchema.properties.decision.default).toBeUndefined();
+    expect(dlpSchema.properties.edited_text.default).toBeUndefined();
+    expect(dlpSchema.required).toEqual(["decision"]);
     expect(JSON.stringify(elicitRequestsA.at(-1))).not.toContain(secretKey);
     expect(elicitRequestsA.at(-1)?.message).toContain("[REDACTED:anthropic-api-key]");
 
@@ -754,8 +775,31 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     expect(sendRes2.reason).toBe("secret_detected");
     expect(sendRes2.decision).toBe("decline");
 
-    // 8. A sends secret -> human chooses "allow_once" -> delivered once, Watch telemetry STILL masks secret without redacted:true
+    // 8a. allow_once alone never sends: step 2 cancelled -> blocked, nothing delivered
     nextElicitResponseA = { action: "accept", content: { decision: "allow_once" } };
+    nextOverrideResponseA = { action: "accept", content: { confirm_override: "cancel" } };
+    const promptsBeforeOverride = elicitRequestsA.length;
+    const halfOverride = parseToolJson<{ blocked: boolean; reason: string; decision: string }>(
+      await clientA.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: `Half override ${secretKey}` },
+      }),
+    );
+    expect(halfOverride).toMatchObject({ blocked: true, reason: "secret_detected", decision: "cancel" });
+    expect(elicitRequestsA.length).toBe(promptsBeforeOverride + 2);
+    const overridePrompt = elicitRequestsA.at(-1)!;
+    expect(overridePrompt.message).toContain("DANGER");
+    expect(overridePrompt.message).toContain("Shield flagged 1 potential secret (");
+    expect(overridePrompt.message).toContain("UNREDACTED");
+    expect(overridePrompt.message).toContain("Anthropic API Key");
+    expect(JSON.stringify(overridePrompt)).not.toContain(secretKey);
+    expect(
+      (overridePrompt.requestedSchema as { properties: { confirm_override: { enum: string[] } } })
+        .properties.confirm_override.enum,
+    ).toEqual(["cancel", "send_unredacted_once"]);
+
+    // 8b. Both confirmations -> delivered once, Watch telemetry STILL masks the secret and shows the override badge
+    nextOverrideResponseA = { action: "accept", content: { confirm_override: "send_unredacted_once" } };
     const sendRes3 = parseToolJson<{ delivered: boolean; approved: boolean; approval_decision: string }>(
       await clientA.callTool({
         name: "channel_send",
@@ -780,6 +824,17 @@ describe("Layer 4: Native MCP Elicitation Gate, Read-Only Watch UI & Guard Modes
     expect(JSON.stringify(liveOutAfterAllow)).not.toContain(secretKey);
     expect(liveOutAfterAllow.text).toBe("Allow once [REDACTED:anthropic-api-key]");
     expect(liveOutAfterAllow.redacted).toBeUndefined();
+    expect(liveOutAfterAllow.mark).toBe("override");
+
+    // 8c. The override is not remembered: the same secret is scanned and blocked again.
+    nextElicitResponseA = { action: "accept", content: { decision: "cancel" } };
+    const afterOverride = parseToolJson<{ blocked: boolean; reason: string }>(
+      await clientA.callTool({
+        name: "channel_send",
+        arguments: { channel_id: openA.channel_id, message: `Allow once ${secretKey}` },
+      }),
+    );
+    expect(afterOverride).toMatchObject({ blocked: true, reason: "secret_detected" });
 
     const sseAReconnect = await openSseStream(parseOrigin(openA.watch_url), parseToken(openA.watch_url));
     cleanups.push(async () => sseAReconnect.close());

@@ -108,6 +108,7 @@ const result = await build({
   format: "iife",
   target: "es2022",
   write: false,
+  define: { __CHNL_VERSION__: JSON.stringify(cliPkg.version) },
 });
 
 const js = result.outputFiles[0].text.trim();

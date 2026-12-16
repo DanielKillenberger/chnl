@@ -14,6 +14,7 @@ import {
   WATCH_STYLE_HASH,
   WatchHttpServer,
 } from "../src/index.js";
+import { openWatchStream } from "./harness.js";
 
 function rawHttpRequest(options: {
   port: number;
@@ -1023,4 +1024,131 @@ describe("WatchHttpServer security, streaming, isolation, and MCP integration", 
     });
     expect(closedOrDisconnected).toBe(true);
   }, 15_000);
+
+  it("v1.0.0: renders review badges and metadata-only file cards, refuses malformed cards, and still has no approval endpoint", async () => {
+    // The viewer script carries every state label; nothing in it can approve or edit.
+    for (const label of [
+      "Redacted before sending",
+      "Edited by you",
+      "Sent unredacted (override)",
+      "Offered",
+      "Awaiting approval",
+      "Sending",
+      "Saved",
+      "Declined",
+      "Blocked",
+      "Expired",
+      "Failed",
+    ]) {
+      expect(WATCH_SCRIPT, label).toContain(label);
+    }
+    expect(WATCH_SCRIPT).not.toMatch(/approve|edited_text|allow_once|\/approvals|\/guard/);
+
+    const srv = new WatchHttpServer({ onCloseChannel: () => {} });
+    cleanups.push(() => srv.stop());
+    const channelId = "amber-lynx-4k9";
+    const watchUrl = await srv.registerChannel({
+      channelId,
+      status: "connected",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+    const { origin, hash } = new URL(watchUrl);
+    const auth = { Authorization: `Bearer ${hash.slice(1)}` };
+
+    const card = {
+      id: "0123456789abcdef",
+      direction: "in" as const,
+      state: "Offered" as const,
+      name: "file-0a1b2c3d.md",
+      size: 1_024,
+      sha256_prefix: "0a1b2c3d4e5f6071",
+      sender: "p2 · sk-ant-api03-9aK3mP7xQ2vR8nL4wB6yF1zH5cT0dE3mX7kN2qR8vT5wB1yF4zH6cJ0sW9a2f",
+    };
+    srv.recordMessage(channelId, { id: "m1", direction: "out", text: "rewritten", at: new Date().toISOString(), mark: "edited" });
+    srv.recordArtifact(channelId, card);
+    srv.recordArtifact(channelId, { ...card, state: "Saved" });
+    // Anything that is not the fixed metadata shape is dropped, never rendered.
+    const malformed = [
+      { id: "../../etc/passwd" },
+      { id: "0123456789ABCDEF" },
+      { name: "notes.md" },
+      { name: "file-0a1b2c3d.exe" },
+      { name: "file-0a1b2c3d.md\n<script>" },
+      { sha256_prefix: "zz" },
+      { sha256_prefix: "0a1b2c3d4e5f60710a1b2c3d4e5f6071" },
+      { size: 0 },
+      { size: 65_537 },
+      { size: 1.5 },
+      { state: "Approved" },
+      { direction: "sideways" },
+    ];
+    for (const patch of malformed) {
+      srv.recordArtifact(channelId, { ...card, id: "fedcba9876543210", ...patch } as never);
+    }
+    srv.recordArtifact("solar-otter-7m2", card);
+
+    const sse = await fetch(`${origin}/events`, { headers: { ...auth, Accept: "text/event-stream" } });
+    const reader = sse.body!.getReader();
+    let text = "";
+    const deadline = Date.now() + 3_000;
+    while (!text.includes('"Saved"') && Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    await reader.cancel();
+    const events = text
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>);
+    const artifacts = events.filter((e) => e.type === "artifact");
+    // One card per artifact, replayed in its latest state, with the sender label masked.
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({ id: card.id, state: "Saved", name: card.name, size: 1_024, direction: "in" });
+    expect(Object.keys(artifacts[0]!).sort()).toEqual(
+      ["at", "direction", "id", "name", "sender", "sha256_prefix", "size", "state", "type"].sort(),
+    );
+    expect(text).not.toContain("sk-ant-api03-9aK3mP7x");
+    expect(text).not.toContain("fedcba9876543210");
+    expect(events.find((e) => e.type === "message_out")).toMatchObject({ text: "rewritten", mark: "edited" });
+
+    // Watch stays a viewer: every approval-shaped route is absent, with or without the token.
+    for (const path of ["/approvals/1", "/approve", "/guard", "/artifacts", "/artifacts/0123456789abcdef", "/files"]) {
+      for (const method of ["GET", "POST", "PUT"]) {
+        const res = await fetch(`${origin}${path}`, { method, headers: auth });
+        expect(res.status, `${method} ${path}`).toBe(404);
+      }
+    }
+  });
+
+  it("v1.0.0: lists an open approval only until it is answered", async () => {
+    const srv = new WatchHttpServer({ onCloseChannel: () => {} });
+    cleanups.push(() => srv.stop());
+    const channelId = "amber-lynx-4k9";
+    const watchUrl = await srv.registerChannel({
+      channelId,
+      status: "connected",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    const answered = srv.recordAwaiting(channelId, "Awaiting approval · Outbound message");
+    const live = await openWatchStream(watchUrl);
+    cleanups.push(() => live.close());
+    const shown = await live.next((e) => e.type === "notice" && e.kind === "awaiting_approval");
+    expect(shown.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(shown.text).toBe("Awaiting approval · Outbound message");
+
+    srv.recordAwaiting(channelId, "Awaiting approval · File share");
+    answered();
+    expect((await live.next((e) => e.type === "notice_done")).id).toBe(shown.id);
+
+    // A viewer that connects later sees only the approval that is still open.
+    const later = await openWatchStream(watchUrl);
+    cleanups.push(() => later.close());
+    expect((await later.next((e) => e.type === "notice")).text).toBe("Awaiting approval · File share");
+    expect(later.all.filter((e) => e.type === "notice" || e.type === "notice_done")).toHaveLength(1);
+
+    // Answering after the channel is gone, or for an unknown channel, does nothing.
+    expect(() => srv.recordAwaiting("solar-otter-7m2", "Awaiting approval · Outbound message")()).not.toThrow();
+  });
 });

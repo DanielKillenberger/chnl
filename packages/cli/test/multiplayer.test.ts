@@ -25,12 +25,15 @@ import WebSocket, { WebSocketServer } from "ws";
 import { unstable_startWorker } from "wrangler";
 import {
   AgentChannelMcpRuntime,
+  AudienceChangedError,
   ChannelPeer,
   formatWatchLine,
   P2pMeshHelperProcess,
   setP2pBinaryOverrideForTests,
   WatchHttpServer,
 } from "../src/index.js";
+
+import { choose, startAgent, until } from "./harness.js";
 
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
@@ -373,7 +376,7 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     await p1.close("done");
   }, 25_000);
 
-  it("exposes all 6 MCP tools, streams multiplayer sender labels & hybrid/direct badges to WatchHttpServer and formatWatchLine", async () => {
+  it("exposes all 8 MCP tools, streams multiplayer sender labels & hybrid/direct badges to WatchHttpServer and formatWatchLine", async () => {
     setP2pBinaryOverrideForTests(p2pBinary);
 
     const runtime1 = new AgentChannelMcpRuntime({
@@ -568,6 +571,135 @@ describe("v0.5.0 multiplayer agent rooms (2..16 peers), Pairwise PQ Sender Keys,
     expect(formattedJoin).toContain("[joined] amber-lynx-4k9");
     expect(formattedJoin).toContain("(2/6 peers)");
   }, 20_000);
+
+  it("binds a reviewed room message to its audience: a peer joining or the recipient leaving mid-review blocks the send (v1.0.0)", async () => {
+    const agent = await startAgent({ relayUrl: origin, name: "reviewer" });
+    cleanups.push(() => agent.close());
+    agent.respond(choose("approve"));
+    const open = await agent.call<{ channel_id: string; url: string }>("channel_open", { max_peers: 4, name: "alice" });
+    const bob = await ChannelPeer.join({ url: open.url, mode: "relay", name: "bob", expectedMaxPeers: 4 });
+    cleanups.push(() => bob.close().catch(() => {}));
+    const roster = (count: number) =>
+      until(async () => {
+        const res = await agent.call<{ peers?: unknown[] }>("channel_recv", { channel_id: open.channel_id, timeout_seconds: 0 });
+        return res.peers?.length === count;
+      });
+    await roster(1);
+
+    // 1. Broadcast: the human approves for [bob]; carol joins while the prompt is open.
+    let carol: ChannelPeer | undefined;
+    agent.prompts.length = 0;
+    agent.respond(async (prompt) => {
+      carol = await ChannelPeer.join({ url: open.url, mode: "relay", name: "carol", expectedMaxPeers: 4 });
+      await waitForPeerCount(bob, 3);
+      return choose("approve")(prompt);
+    });
+    const widened = await agent.call<{ blocked?: boolean; reason?: string }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "for bob's eyes",
+      review: true,
+    });
+    cleanups.push(() => carol?.close().catch(() => {}));
+    expect(agent.prompts[0]!.message).toContain("bob");
+    expect(agent.prompts[0]!.message).not.toContain("carol");
+    expect(widened).toMatchObject({ blocked: true, reason: "audience_changed" });
+
+    // 2. Re-sent, the review names the current audience and the message goes to both.
+    agent.prompts.length = 0;
+    agent.respond(choose("approve"));
+    await roster(2);
+    const resent = await agent.call<{ delivered?: boolean; recipient_count?: number }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "for bob and carol",
+      review: true,
+    });
+    expect(agent.prompts[0]!.message).toContain("carol");
+    expect(resent.delivered).toBe(true);
+
+    // 3. Directed: the approved recipient leaves while the prompt is open.
+    let carolGot: string[] = [];
+    agent.respond(async (prompt) => {
+      carolGot = (await carol!.recv(3)).messages.map((m) => m.text);
+      await carol!.leave("bye");
+      await waitForPeerCount(bob, 2);
+      return choose("approve")(prompt);
+    });
+    const gone = await agent.call<{ blocked?: boolean; reason?: string }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "only for carol",
+      to: "carol",
+      review: true,
+    });
+    expect(gone).toMatchObject({ blocked: true, reason: "recipient_disconnected" });
+
+    const bobGot = (await bob.recv(2)).messages.map((m) => m.text);
+    expect(bobGot).toEqual(["for bob and carol"]);
+    expect(carolGot).toEqual(["for bob and carol"]);
+  }, 30_000);
+
+  it("v1.0.0 review: a reviewed broadcast is checked against the peers it is encrypted for, not the listed roster", async () => {
+    // Room level: the approved list is enforced at fan-out.
+    const alice = await ChannelPeer.open({ relayUrl: origin, ttlMinutes: 5, mode: "relay", maxPeers: 4, name: "alice" });
+    const bob = await ChannelPeer.join({ url: alice.url, mode: "relay", name: "bob", expectedMaxPeers: 4 });
+    const carol = await ChannelPeer.join({ url: alice.url, mode: "relay", name: "carol", expectedMaxPeers: 4 });
+    cleanups.push(() => alice.close().catch(() => {}), () => bob.close().catch(() => {}), () => carol.close().catch(() => {}));
+    await waitForPeerCount(alice, 3);
+    await until(() => alice.peers.length === 2);
+    // Roster events end a recv early, so read until a message arrives.
+    const texts = (peer: ChannelPeer) =>
+      until(async () => {
+        const got = (await peer.recv(1)).messages.map((m) => m.text);
+        return got.length > 0 ? got : undefined;
+      });
+    await expect(alice.send("for bob only", { audience: ["p2"] })).rejects.toBeInstanceOf(AudienceChangedError);
+    await expect(alice.send("for nobody here", { audience: ["p9"] })).rejects.toBeInstanceOf(AudienceChangedError);
+    expect(await alice.send("for both", { audience: ["p2", "p3"] })).toMatchObject({ recipient_count: 2 });
+    expect(await texts(bob)).toEqual(["for both"]);
+    expect(await texts(carol)).toEqual(["for both"]);
+
+    // MCP level: a peer that is connected and keyed, but not yet listed in the roster the human
+    // reviews, must stop the send. The window is reproduced by holding its roster flag back.
+    const agent = await startAgent({ relayUrl: origin, name: "reviewer" });
+    cleanups.push(() => agent.close());
+    agent.respond(choose("approve"));
+    const open = await agent.call<{ channel_id: string; url: string }>("channel_open", { max_peers: 4, name: "host" });
+    const dave = await ChannelPeer.join({ url: open.url, mode: "relay", name: "dave", expectedMaxPeers: 4 });
+    const erin = await ChannelPeer.join({ url: open.url, mode: "relay", name: "erin", expectedMaxPeers: 4 });
+    cleanups.push(() => dave.close().catch(() => {}), () => erin.close().catch(() => {}));
+    await until(async () => {
+      const res = await agent.call<{ peers?: unknown[] }>("channel_recv", { channel_id: open.channel_id, timeout_seconds: 0 });
+      return res.peers?.length === 2;
+    });
+    const room = (
+      agent.runtime as unknown as {
+        channels: Map<string, { group: { remotePeers: Map<number, { peerId: string; authenticated: boolean }> } }>;
+      }
+    ).channels.get(open.channel_id)!.group;
+    const unlisted = [...room.remotePeers.values()].find((p) => p.peerId === "p3")!;
+    unlisted.authenticated = false;
+
+    agent.prompts.length = 0;
+    const blocked = await agent.call<{ blocked?: boolean; reason?: string }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "reviewed for dave",
+      review: true,
+    });
+    expect(agent.prompts[0]!.message).toContain("dave");
+    expect(agent.prompts[0]!.message).not.toContain("erin");
+    expect(blocked).toMatchObject({ blocked: true, reason: "audience_changed" });
+
+    unlisted.authenticated = true;
+    agent.prompts.length = 0;
+    const sent = await agent.call<{ delivered?: boolean; recipient_count?: number }>("channel_send", {
+      channel_id: open.channel_id,
+      message: "reviewed for both",
+      review: true,
+    });
+    expect(agent.prompts[0]!.message).toContain("erin");
+    expect(sent).toMatchObject({ delivered: true, recipient_count: 2 });
+    expect(await texts(dave)).toEqual(["reviewed for both"]);
+    expect(await texts(erin)).toEqual(["reviewed for both"]);
+  }, 30_000);
 
   it("enforces Round 1 security & reliability invariants: wrong-PSK without purpose, reserved peer_id routing, preflight size check, single peer_joined, silent occupant isolation, post-cutover QUIC fallback, and strict CLI --to", async () => {
     // 1. Open room WITHOUT purpose (no sealed_meta)

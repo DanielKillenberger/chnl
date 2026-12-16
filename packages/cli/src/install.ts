@@ -16,6 +16,7 @@ import {
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseToml } from "smol-toml";
+import { resolveArtifactDirs } from "./artifacts.js";
 import { getHomeDir, PACKAGE_VERSION } from "./config.js";
 
 export interface HarnessTarget {
@@ -33,6 +34,8 @@ export interface InstallOptions {
   homeDir?: string;
   command?: string;
   args?: string[];
+  /** Register a chat-only server: no file-transfer folders are created or configured. */
+  noFiles?: boolean;
 }
 
 export interface InstallResult {
@@ -168,19 +171,49 @@ function ensureSafePrivateDir(dir: string): void {
     if (st.uid !== uid) {
       throw new Error(`Unsafe directory (not owned by current user): ${dir}`);
     }
-    if ((st.mode & 0o077) !== 0) {
+    // Exactly 0700: no access for anyone else, and the owner can read, write, and list it
+    // (an owner-only 0500 folder would install fine and then fail every save).
+    if ((st.mode & 0o777) !== 0o700) {
       chmodSync(dir, 0o700);
       const rechecked = lstatSync(dir);
       if (
         rechecked.isSymbolicLink() ||
         !rechecked.isDirectory() ||
         rechecked.uid !== uid ||
-        (rechecked.mode & 0o077) !== 0
+        (rechecked.mode & 0o777) !== 0o700
       ) {
         throw new Error(`Unsafe directory permissions on ${dir}`);
       }
     }
   }
+}
+
+interface FileTransferDirs {
+  readonly exportDir: string;
+  readonly importDir: string;
+}
+
+/** The folders `chnl install` sets up for file transfer: `~/.chnl/outbox` and `~/.chnl/inbox`. */
+export function getFileTransferDirs(home = getHomeDir()): FileTransferDirs {
+  const base = join(home, ".chnl");
+  return { exportDir: join(base, "outbox"), importDir: join(base, "inbox") };
+}
+
+/**
+ * Create `~/.chnl`, its outbox, and its inbox as private (0700) real directories owned by the
+ * user, refusing a symlink at any of the three, and return the resolved paths to register.
+ */
+function ensureFileTransferDirs(home = getHomeDir()): FileTransferDirs {
+  const dirs = getFileTransferDirs(home);
+  for (const dir of [join(home, ".chnl"), dirs.exportDir, dirs.importDir]) {
+    ensureSafePrivateDir(dir);
+  }
+  // The same check the server runs at startup: a folder it would refuse is never registered.
+  const checked = resolveArtifactDirs({
+    exportDir: realpathSync(dirs.exportDir),
+    importDir: realpathSync(dirs.importDir),
+  });
+  return { exportDir: checked.exportDir!, importDir: checked.importDir! };
 }
 
 function installIsolatedLauncher(home = getHomeDir()): void {
@@ -320,7 +353,14 @@ type RecognizedGuardMode = "standard" | "strict";
 interface PreservedGuardConfig {
   readonly guardArg?: RecognizedGuardMode;
   readonly guardEnv?: RecognizedGuardMode;
+  /** File-transfer roots the user configured by hand: `--export-dir` / `--import-dir` values. */
+  readonly dirArgs?: Readonly<Record<string, string>>;
+  /** `CHNL_EXPORT_DIR` / `CHNL_IMPORT_DIR` entries. */
+  readonly dirEnv?: Readonly<Record<string, string>>;
 }
+
+const DIR_FLAGS = ["--export-dir", "--import-dir"] as const;
+const DIR_ENV_KEYS = ["CHNL_EXPORT_DIR", "CHNL_IMPORT_DIR"] as const;
 
 function parseRecognizedGuard(value: unknown): RecognizedGuardMode | undefined {
   if (typeof value !== "string") return undefined;
@@ -345,12 +385,22 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
   }
   const record = existingEntry as Record<string, unknown>;
   let guardArg: RecognizedGuardMode | undefined;
+  const dirArgs: Record<string, string> = {};
+  const dirEnv: Record<string, string> = {};
 
   if (Array.isArray(record.args)) {
     const args = record.args;
     for (let i = 0; i < args.length; i++) {
       const item = args[i];
       if (typeof item !== "string") continue;
+      const dirFlag = DIR_FLAGS.find((flag) => item === flag || item.startsWith(`${flag}=`));
+      if (dirFlag) {
+        const value = item === dirFlag ? args[++i] : item.slice(dirFlag.length + 1);
+        if (typeof value === "string" && value !== "") {
+          dirArgs[dirFlag] = value;
+        }
+        continue;
+      }
       if (item === "--guard") {
         guardArg = pickStrongerGuard(guardArg, parseRecognizedGuard(args[i + 1]));
         i++;
@@ -366,7 +416,14 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
     record.env !== null &&
     !Array.isArray(record.env)
   ) {
-    guardEnv = parseRecognizedGuard((record.env as Record<string, unknown>).CHNL_GUARD);
+    const existingEnv = record.env as Record<string, unknown>;
+    guardEnv = parseRecognizedGuard(existingEnv.CHNL_GUARD);
+    for (const key of DIR_ENV_KEYS) {
+      const value = existingEnv[key];
+      if (typeof value === "string" && value !== "") {
+        dirEnv[key] = value;
+      }
+    }
   }
 
   // If both CLI arg and env exist and either is strict, keep both monotonic at strict so
@@ -375,6 +432,8 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
   return {
     ...(guardArg ? { guardArg: stronger ?? guardArg } : {}),
     ...(guardEnv ? { guardEnv: stronger ?? guardEnv } : {}),
+    ...(Object.keys(dirArgs).length > 0 ? { dirArgs } : {}),
+    ...(Object.keys(dirEnv).length > 0 ? { dirEnv } : {}),
   };
 }
 
@@ -382,6 +441,7 @@ function applyPreservedGuard(
   invocation: { command: string; args: string[] },
   relayUrl: string | undefined,
   preserved: PreservedGuardConfig,
+  fileDirs: FileTransferDirs | null,
 ): { invocation: { command: string; args: string[] }; env?: Record<string, string> } {
   const args = [...invocation.args];
   const alreadyHasGuardArg = args.some((a) => a === "--guard" || a.startsWith("--guard="));
@@ -392,6 +452,24 @@ function applyPreservedGuard(
     }
     args.push("--guard", preserved.guardArg);
   }
+  // --no-files (null) registers a chat-only server. Otherwise folders the user configured by
+  // hand are kept exactly; only a registration without any get the default outbox and inbox.
+  const hasOwnDirs =
+    Object.keys(preserved.dirArgs ?? {}).length > 0 || Object.keys(preserved.dirEnv ?? {}).length > 0;
+  const dirArgs: Readonly<Record<string, string>> =
+    fileDirs === null
+      ? {}
+      : hasOwnDirs
+        ? (preserved.dirArgs ?? {})
+        : { "--export-dir": fileDirs.exportDir, "--import-dir": fileDirs.importDir };
+  for (const [flag, value] of Object.entries(dirArgs)) {
+    if (!args.some((a) => a === flag || a.startsWith(`${flag}=`))) {
+      if (!args.includes("mcp")) {
+        args.push("mcp");
+      }
+      args.push(flag, value);
+    }
+  }
 
   const env: Record<string, string> = {};
   if (relayUrl) {
@@ -399,6 +477,9 @@ function applyPreservedGuard(
   }
   if (preserved.guardEnv) {
     env.CHNL_GUARD = preserved.guardEnv;
+  }
+  if (fileDirs !== null) {
+    Object.assign(env, preserved.dirEnv);
   }
 
   return {
@@ -556,7 +637,8 @@ function atomicWrite(filePath: string, content: string): void {
 function upsertJsonConfig(
   filePath: string,
   invocation: { command: string; args: string[] },
-  relayUrl?: string,
+  relayUrl: string | undefined,
+  fileDirs: FileTransferDirs | null,
 ): void {
   const { exists } = assertSafeConfigTarget(filePath);
   let root: Record<string, unknown> = {};
@@ -579,7 +661,7 @@ function upsertJsonConfig(
   const existingServers = (root.mcpServers ?? {}) as Record<string, unknown>;
 
   const preserved = extractExistingGuardConfig(existingServers.agentchannel);
-  const effective = applyPreservedGuard(invocation, relayUrl, preserved);
+  const effective = applyPreservedGuard(invocation, relayUrl, preserved, fileDirs);
 
   root.mcpServers = {
     ...existingServers,
@@ -751,7 +833,8 @@ export function validateCodexToml(
 function upsertCodexToml(
   filePath: string,
   invocation: { command: string; args: string[] },
-  relayUrl?: string,
+  relayUrl: string | undefined,
+  fileDirs: FileTransferDirs | null,
 ): void {
   const { exists } = assertSafeConfigTarget(filePath);
   const existing = exists ? readFileSync(filePath, "utf8") : "";
@@ -775,7 +858,7 @@ function upsertCodexToml(
       ? (parsedExisting.mcp_servers as Record<string, unknown>)
       : undefined;
   const preserved = extractExistingGuardConfig(existingServers?.agentchannel);
-  const effective = applyPreservedGuard(invocation, relayUrl, preserved);
+  const effective = applyPreservedGuard(invocation, relayUrl, preserved, fileDirs);
 
   const block = buildCodexTomlBlock(effective.invocation, effective.env);
   const lines = existing.split(/\r?\n/);
@@ -860,13 +943,23 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     invocation.args[0] === getIsolatedLauncherPath(options.homeDir);
 
   if (options.printOnly) {
-    const note = usesIsolatedLauncher
-      ? "Note: run `npx -y chnl-dev install` (without --print) to generate the isolated launcher script, or install globally with: npm install -g chnl-dev && chnl install"
-      : undefined;
+    // Printing changes nothing on disk, so the snippet is chat-only: the folders may not exist.
+    const notes = [
+      ...(usesIsolatedLauncher
+        ? [
+            "Note: run `npx -y chnl-dev install` (without --print) to generate the isolated launcher script, or install globally with: npm install -g chnl-dev && chnl install",
+          ]
+        : []),
+      ...(options.noFiles
+        ? []
+        : [
+            "File transfer is not part of this snippet. `chnl install` (without --print) creates ~/.chnl/outbox and ~/.chnl/inbox and registers them.",
+          ]),
+    ];
     return {
       targets,
       updated: [],
-      output: formatConfigSnippets(invocation, normalizedRelayUrl, note),
+      output: formatConfigSnippets(invocation, normalizedRelayUrl, notes.join("\n\n") || undefined),
     };
   }
 
@@ -887,6 +980,20 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     installIsolatedLauncher(options.homeDir);
   }
 
+  let fileDirs: FileTransferDirs | null = null;
+  if (!options.noFiles) {
+    try {
+      fileDirs = ensureFileTransferDirs(options.homeDir);
+    } catch (err) {
+      throw new Error(
+        `Could not set up the file-transfer folders safely: ${(err as Error).message}. Fix that, or run the install with --no-files for a chat-only setup.`,
+      );
+    }
+  }
+  const filesLine = fileDirs
+    ? `File transfer folders: ${fileDirs.exportDir} (send) and ${fileDirs.importDir} (receive). Every transfer asks you first; folders you configured yourself are kept. Use --no-files for chat only.`
+    : "File transfer is off (--no-files).";
+
   if (selected.length === 0) {
     const note = usesIsolatedLauncher
       ? `Created isolated launcher at ${getIsolatedLauncherPath(options.homeDir)}. Paste the config above into your MCP harness, or install globally with: npm install -g chnl-dev && chnl install`
@@ -894,7 +1001,11 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     return {
       targets,
       updated: [],
-      output: `No supported agent harnesses detected automatically.\n\n${formatConfigSnippets(invocation, normalizedRelayUrl, note)}`,
+      output: `No supported agent harnesses detected automatically.\n\n${formatConfigSnippets(
+        applyPreservedGuard(invocation, undefined, {}, fileDirs).invocation,
+        normalizedRelayUrl,
+        [note, filesLine].filter(Boolean).join("\n\n"),
+      )}`,
     };
   }
 
@@ -908,9 +1019,9 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
   for (const target of selected) {
     try {
       if (target.format === "json") {
-        upsertJsonConfig(target.configPath, invocation, normalizedRelayUrl);
+        upsertJsonConfig(target.configPath, invocation, normalizedRelayUrl, fileDirs);
       } else {
-        upsertCodexToml(target.configPath, invocation, normalizedRelayUrl);
+        upsertCodexToml(target.configPath, invocation, normalizedRelayUrl, fileDirs);
       }
     } catch (err) {
       failures.push(`${target.label} (${target.configPath}): ${(err as Error).message}`);
@@ -928,6 +1039,6 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     throw new Error(`Could not update ${failures.join("; ")}.${updatedNote}`);
   }
 
-  lines.push("", "Restart your agent harness to load the new channel_* MCP tools.");
+  lines.push("", filesLine, "", "Restart your agent harness to load the new channel_* MCP tools.");
   return { targets, updated, output: lines.join("\n") };
 }

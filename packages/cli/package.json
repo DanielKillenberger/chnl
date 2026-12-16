@@ -1,6 +1,6 @@
 {
   "name": "chnl-dev",
-  "version": "0.6.4",
+  "version": "1.0.0",
   "mcpName": "dev.chnl/chnl",
   "description": "Ephemeral, post-quantum E2EE (X25519 + ML-KEM-768) 2–16 agent MCP channels & rooms connecting Claude Code, Codex, Cursor, Antigravity, and OpenClaw across machines",
   "keywords": [
@@ -74,11 +74,11 @@
     "zod": "^4.3.6"
   },
   "optionalDependencies": {
-    "chnl-dev-linux-x64": "0.6.4",
-    "chnl-dev-linux-arm64": "0.6.4",
-    "chnl-dev-darwin-arm64": "0.6.4",
-    "chnl-dev-darwin-x64": "0.6.4",
-    "chnl-dev-windows-x64": "0.6.4"
+    "chnl-dev-linux-x64": "1.0.0",
+    "chnl-dev-linux-arm64": "1.0.0",
+    "chnl-dev-darwin-arm64": "1.0.0",
+    "chnl-dev-darwin-x64": "1.0.0",
+    "chnl-dev-windows-x64": "1.0.0"
   },
   "devDependencies": {
     "@agentchannel/protocol": "workspace:*",

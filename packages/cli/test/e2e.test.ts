@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
-import { ChannelPeer, MAX_PRE_JOIN_QUEUE } from "../src/index.js";
+import { ChannelPeer, formatShareText, MAX_PRE_JOIN_QUEUE } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
 type StartedWorker = Awaited<ReturnType<typeof unstable_startWorker>>;
@@ -84,8 +84,10 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
         "channel_join",
         "channel_leave",
         "channel_open",
+        "channel_receive",
         "channel_recv",
         "channel_send",
+        "channel_share",
       ]);
 
       // Verify local watch socket was created with strict 0600 permissions
@@ -115,12 +117,13 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
         url: string;
         expires_at: string;
         share_text: string;
+        clipboard_content: string;
         initial_message_queued: boolean;
         next_action: string;
       }>(
         await clientA.callTool({
           name: "channel_open",
-          arguments: { purpose: "Debug webhook 401 signature", ttl_minutes: 15 },
+          arguments: { purpose: "Debug webhook 401 signature", name: "agent-a-label", ttl_minutes: 15 },
         }),
       );
       expect(openRes.channel_id).toMatch(/^[a-z]{3,12}-[a-z]{3,12}-[0-9a-hjkmnp-tv-z]{3}$/);
@@ -130,7 +133,17 @@ describe("end-to-end 2-agent MCP and CLI communication over local Worker/DO", ()
       expect(openRes.url).toMatch(
         new RegExp(`^${origin.replace(/\./g, "\\.")}/${openRes.channel_id}#[A-Za-z0-9_-]{22}$`),
       );
-      expect(openRes.share_text).toContain(openRes.url);
+      // share_text is the forwardable text: exactly the link plus fixed instructions. Nothing the
+      // opener typed (purpose, name) and no local credential or path can ride along in it.
+      expect(openRes.share_text).toBe(formatShareText(openRes.url));
+      expect(openRes.share_text.split(openRes.url)).toHaveLength(2);
+      expect(openRes.share_text.match(/https?:\/\//g)).toHaveLength(1);
+      expect(openRes.share_text).toContain("npx -y chnl-dev@1.0.0 guest");
+      expect(openRes.share_text).toContain("untrusted");
+      for (const leak of ["Debug webhook", "agent-a-label", "127.0.0.1:", "watch", ".sock", tempDir]) {
+        expect(openRes.share_text.replace(openRes.url, "")).not.toContain(leak);
+      }
+      expect(openRes.clipboard_content).toBe("share_text");
 
       // 2. Agent B joins via invite URL -> decrypts purpose locally & completes PQ handshake
       const joinRes = parseToolJson<{

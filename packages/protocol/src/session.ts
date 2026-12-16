@@ -25,12 +25,38 @@ const HEADER_BYTES = 1 + 8; // frame_type + u64_be(seq)
 const AEAD_TAG_BYTES = 16;
 export const MAX_SEQ = 0xffff_ffff_ffff_ffffn; // exact u64 max to prevent wraparound
 export const P2P_CAP_ACK_ID = "__chnl_v3_p2p__";
+/** Pairwise capability advertisement: "this endpoint can receive text file artifacts". */
+export const ARTIFACT_CAP_ACK_ID = "__chnl_artifact_v1__";
+export const MAX_ARTIFACT_BYTES = 65_536;
+/** Unpadded base64url length of MAX_ARTIFACT_BYTES. */
+export const MAX_ARTIFACT_DATA_CHARS = 87_382;
+export const ARTIFACT_EXTENSIONS = ["txt", "log", "json", "csv", "md", "diff", "patch"] as const;
+export const ARTIFACT_STATUSES = ["saved", "declined", "failed", "expired"] as const;
+export type ArtifactResultStatus = (typeof ARTIFACT_STATUSES)[number];
+// 16 bytes as canonical unpadded base64url: 22 chars whose last char carries 2 data bits.
+const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{21}[AQgw]$/;
+const ARTIFACT_NAME_RE = /^file-([0-9a-f]{8})\.(?:txt|log|json|csv|md|diff|patch)$/;
+const ARTIFACT_SHA256_RE = /^[0-9a-f]{64}$/;
 export const MESSAGE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const ISO_TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 export function isValidMessageId(value: unknown): value is string {
   return typeof value === "string" && MESSAGE_ID_RE.test(value);
+}
+
+/** Capability ids travel as `ack` envelopes and are never valid message ids. */
+export function isReservedAckId(value: unknown): boolean {
+  return value === P2P_CAP_ACK_ID || value === ARTIFACT_CAP_ACK_ID;
+}
+
+export function isValidArtifactId(value: unknown): value is string {
+  return typeof value === "string" && ARTIFACT_ID_RE.test(value);
+}
+
+/** The only artifact display name that crosses the wire: generated, bound to the content hash. */
+export function formatArtifactName(sha256: string, ext: string): string {
+  return `file-${sha256.slice(0, 8)}.${ext}`;
 }
 
 export function isValidIsoTimestamp(value: unknown): value is string {
@@ -123,7 +149,43 @@ export interface P2pCutoverAckEnvelope {
   readonly type: "p2p_cutover_ack";
 }
 
+export interface ArtifactOfferEnvelope {
+  readonly type: "artifact_offer";
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly sha256: string;
+}
+
+export interface ArtifactAcceptEnvelope {
+  readonly type: "artifact_accept";
+  readonly id: string;
+}
+
+export interface ArtifactDataEnvelope {
+  readonly type: "artifact_data";
+  readonly id: string;
+  readonly data: string;
+}
+
+export interface ArtifactResultEnvelope {
+  readonly type: "artifact_result";
+  readonly id: string;
+  readonly status: ArtifactResultStatus;
+}
+
+export type ArtifactEnvelope =
+  | ArtifactOfferEnvelope
+  | ArtifactAcceptEnvelope
+  | ArtifactDataEnvelope
+  | ArtifactResultEnvelope;
+
+export function isArtifactEnvelope(envelope: ChannelEnvelope): envelope is ArtifactEnvelope {
+  return envelope.type.startsWith("artifact_");
+}
+
 export type ChannelEnvelope =
+  | ArtifactEnvelope
   | MsgEnvelope
   | AckEnvelope
   | CloseEnvelope
@@ -179,14 +241,93 @@ function makeAad(channelIdBytes: Uint8Array, dirByte: number, seqBytes: Uint8Arr
   return out;
 }
 
+function hasExactKeys(obj: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(obj);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(obj, key));
+}
+
+function validateArtifactEnvelope(obj: Record<string, unknown>): ArtifactEnvelope | null {
+  if (obj.type === "artifact_offer") {
+    const nameMatch = typeof obj.name === "string" ? ARTIFACT_NAME_RE.exec(obj.name) : null;
+    if (
+      !hasExactKeys(obj, ["type", "id", "name", "size", "sha256"]) ||
+      !isValidArtifactId(obj.id) ||
+      nameMatch === null ||
+      typeof obj.size !== "number" ||
+      !Number.isInteger(obj.size) ||
+      obj.size < 1 ||
+      obj.size > MAX_ARTIFACT_BYTES ||
+      typeof obj.sha256 !== "string" ||
+      !ARTIFACT_SHA256_RE.test(obj.sha256) ||
+      nameMatch[1] !== obj.sha256.slice(0, 8)
+    ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid artifact_offer envelope fields");
+    }
+    return {
+      type: "artifact_offer",
+      id: obj.id,
+      name: obj.name as string,
+      size: obj.size,
+      sha256: obj.sha256,
+    };
+  }
+  if (obj.type === "artifact_accept") {
+    if (!hasExactKeys(obj, ["type", "id"]) || !isValidArtifactId(obj.id)) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid artifact_accept envelope fields");
+    }
+    return { type: "artifact_accept", id: obj.id };
+  }
+  if (obj.type === "artifact_data") {
+    if (
+      !hasExactKeys(obj, ["type", "id", "data"]) ||
+      !isValidArtifactId(obj.id) ||
+      typeof obj.data !== "string" ||
+      obj.data.length === 0 ||
+      obj.data.length > MAX_ARTIFACT_DATA_CHARS
+    ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid artifact_data envelope fields");
+    }
+    let decodedLength: number;
+    try {
+      // fromBase64Url rejects padding, foreign characters, and non-canonical trailing bits.
+      const decoded = fromBase64Url(obj.data);
+      decodedLength = decoded.length;
+      zeroBytes(decoded);
+    } catch {
+      throw new ProtocolError("INVALID_ENVELOPE", "artifact_data is not canonical base64url");
+    }
+    if (decodedLength < 1 || decodedLength > MAX_ARTIFACT_BYTES) {
+      throw new ProtocolError("INVALID_ENVELOPE", "artifact_data has invalid decoded length");
+    }
+    return { type: "artifact_data", id: obj.id, data: obj.data };
+  }
+  if (obj.type === "artifact_result") {
+    if (
+      !hasExactKeys(obj, ["type", "id", "status"]) ||
+      !isValidArtifactId(obj.id) ||
+      typeof obj.status !== "string" ||
+      !(ARTIFACT_STATUSES as readonly string[]).includes(obj.status)
+    ) {
+      throw new ProtocolError("INVALID_ENVELOPE", "Invalid artifact_result envelope fields");
+    }
+    return { type: "artifact_result", id: obj.id, status: obj.status as ArtifactResultStatus };
+  }
+  return null;
+}
+
 function validateEnvelope(raw: unknown): ChannelEnvelope {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new ProtocolError("INVALID_ENVELOPE", "Envelope must be an object with a type");
   }
   const obj = raw as Record<string, unknown>;
+  const artifact = validateArtifactEnvelope(obj);
+  if (artifact !== null) {
+    return artifact;
+  }
   if (obj.type === "msg") {
     if (
       !isValidMessageId(obj.id) ||
+      isReservedAckId(obj.id) ||
       typeof obj.text !== "string" ||
       !isValidIsoTimestamp(obj.sent_at)
     ) {
