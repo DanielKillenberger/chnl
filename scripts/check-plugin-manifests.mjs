@@ -27,7 +27,7 @@ assert.equal(entry.version, version, ".claude-plugin/marketplace.json plugin ver
 assert.deepEqual(Object.keys(mcp), ["mcpServers"]);
 assert.deepEqual(
   mcp.mcpServers,
-  { "chnl-dev": { command: "npx", args: ["-y", `chnl-dev@${version}`, "mcp"] } },
+  { mcp: { command: "npx", args: ["-y", `chnl-dev@${version}`, "mcp"] } },
   "plugins/chnl/.mcp.json runs the pinned chnl-dev release",
 );
 

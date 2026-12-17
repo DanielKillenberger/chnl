@@ -68,11 +68,15 @@ The legacy entry and tables are gone, `strict` survived in both forms, the sibli
 
 | Check | Result |
 | --- | --- |
-| `pnpm build && pnpm typecheck` | pass |
-| `node scripts/check-plugin-manifests.mjs` | `plugins/chnl (6 files, 94488 bytes), marketplace and server.json match chnl-dev@1.1.0` |
+| `pnpm build && pnpm typecheck` | pass (re-run after the R12 plugin key change) |
+| `node scripts/check-plugin-manifests.mjs` | `plugins/chnl (6 files, 94637 bytes), marketplace and server.json match chnl-dev@1.1.0` (plugin `.mcp.json` key `mcp`, R12) |
 | `claude plugin validate --strict --profile directory plugins/chnl` | `Validation passed`, nothing to report |
 | `vitest run test/install-rename.test.ts test/install.test.ts` | 49 / 49 pass (after review round 2 fixes) |
-| `pnpm test` (final head) | pass: protocol 26 / 26, worker 60 / 60, CLI 240 / 240. An earlier run had 2 multiplayer P2P-upgrade timeouts under full-suite load that passed alone (37 / 37); this change does not touch P2P code. |
+| `pnpm test` (after the R12 plugin key change) | pass: protocol 26 / 26, worker 60 / 60, CLI 240 / 240. An earlier run had 2 multiplayer P2P-upgrade timeouts under full-suite load that passed alone (37 / 37); this change does not touch P2P code. |
+
+## Plugin key (R12)
+
+`plugins/chnl/.mcp.json` registers the plugin's server as `mcp`, so Claude Code lists its tools as `mcp__plugin_chnl_mcp__channel_open` and so on, not `mcp__plugin_chnl_chnl-dev__*`. `scripts/check-plugin-manifests.mjs` asserts the `mcp` key, and `claude plugin validate --strict --profile directory plugins/chnl` passes with it. `chnl install` and `--print` still write `chnl-dev`.
 
 ## What the new tests cover
 

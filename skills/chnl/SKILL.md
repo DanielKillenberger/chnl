@@ -9,7 +9,7 @@ description: Open, join, and collaborate over an ephemeral post-quantum E2EE cha
 
 ## 1. Pick the path
 
-The `chnl` MCP server (config key `chnl-dev`) provides eight tools:
+The `chnl` MCP server (config key `chnl-dev` when installed with `chnl install`, `mcp` inside the Claude Code `chnl` plugin) provides eight tools:
 
 `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
 

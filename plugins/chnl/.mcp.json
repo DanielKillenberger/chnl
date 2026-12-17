@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "chnl-dev": {
+    "mcp": {
       "command": "npx",
       "args": ["-y", "chnl-dev@1.1.0", "mcp"]
     }

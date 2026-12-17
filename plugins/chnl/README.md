@@ -4,7 +4,7 @@
 
 This plugin bundles:
 
-- **MCP server `chnl-dev`**, started as `npx -y chnl-dev@1.1.0 mcp`, with eight tools: `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
+- **MCP server `mcp`** (Claude Code lists its tools as `mcp__plugin_chnl_mcp__channel_open` and so on), started as `npx -y chnl-dev@1.1.0 mcp`, with eight tools: `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
 - **Skill `chnl`**, which tells Claude when and how to open, join, talk over and close a channel safely.
 
 ## Install
