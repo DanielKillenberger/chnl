@@ -72,7 +72,7 @@ The legacy entry and tables are gone, `strict` survived in both forms, the sibli
 | `node scripts/check-plugin-manifests.mjs` | `plugins/chnl (6 files, 94488 bytes), marketplace and server.json match chnl-dev@1.1.0` |
 | `claude plugin validate --strict --profile directory plugins/chnl` | `Validation passed`, nothing to report |
 | `vitest run test/install-rename.test.ts test/install.test.ts` | 49 / 49 pass (after review round 2 fixes) |
-| `pnpm test` (protocol 26, worker 60, CLI 238) | all pass except 2 multiplayer P2P upgrade timeouts under full-suite load (`Timed out waiting for peer p1 transport=p2p (got relay)`); `test/multiplayer.test.ts` alone: 37 / 37 pass. The change does not touch P2P code. |
+| `pnpm test` (final head) | pass: protocol 26 / 26, worker 60 / 60, CLI 240 / 240. An earlier run had 2 multiplayer P2P-upgrade timeouts under full-suite load that passed alone (37 / 37); this change does not touch P2P code. |
 
 ## What the new tests cover
 
