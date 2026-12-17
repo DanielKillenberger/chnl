@@ -82,8 +82,10 @@ describe("CLI install and config helpers", () => {
     const home = makeTempHome();
     const res = runInstall({ printOnly: true, homeDir: home, relayUrl: "https://chat.example.com/" });
     expect(res.updated).toEqual([]);
-    expect(res.output).toContain('"agentchannel"');
-    expect(res.output).toContain("[mcp_servers.agentchannel]");
+    expect(res.output).toContain('"chnl-dev"');
+    expect(res.output).toContain("[mcp_servers.chnl-dev]");
+    expect(res.output).toContain("Add chnl-dev to your MCP client config:");
+    expect(res.output).not.toContain("agentchannel");
     expect(res.output).toContain("https://chat.example.com");
     expect(res.output).not.toContain("https://chat.example.com/");
     expect(existsSync(getIsolatedNpxPrefixDir(home))).toBe(false);
@@ -113,8 +115,8 @@ describe("CLI install and config helpers", () => {
       mcpServers: Record<string, { command: string; args?: string[] }>;
     };
     expect(claudeJson.mcpServers.existing).toEqual({ command: "echo" });
-    expect(claudeJson.mcpServers.agentchannel?.command).toBe(process.execPath);
-    const firstArgs = claudeJson.mcpServers.agentchannel?.args ?? [];
+    expect(claudeJson.mcpServers["chnl-dev"]?.command).toBe(process.execPath);
+    const firstArgs = claudeJson.mcpServers["chnl-dev"]?.args ?? [];
     expect(
       firstArgs.at(-1) === "mcp" || firstArgs[0] === getIsolatedLauncherPath(home),
     ).toBe(true);
@@ -199,7 +201,7 @@ describe("CLI install and config helpers", () => {
     // Duplicate table via equivalent quoted key must be rejected by standards-compliant TOML parser
     expect(() =>
       validateCodexToml(
-        '[mcp_servers."agentchannel"]\ncommand = "a"\nargs = ["mcp"]\n[mcp_servers.agentchannel]\ncommand = "x"\nargs = ["mcp"]\n',
+        '[mcp_servers."chnl-dev"]\ncommand = "a"\nargs = ["mcp"]\n[mcp_servers.chnl-dev]\ncommand = "x"\nargs = ["mcp"]\n',
         { command: "x", args: ["mcp"] },
       ),
     ).toThrow(/Malformed TOML/i);
@@ -527,9 +529,9 @@ describe("CLI install and config helpers", () => {
       expect(statSync(launcherPath).mode & 0o777).toBe(0o600);
 
       const claudeCfg = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")) as {
-        mcpServers: { agentchannel: { command: string; args: string[] } };
+        mcpServers: { "chnl-dev": { command: string; args: string[] } };
       };
-      const { command, args } = claudeCfg.mcpServers.agentchannel;
+      const { command, args } = claudeCfg.mcpServers["chnl-dev"];
       expect(command).toBe(process.execPath);
       const defaults = fileDirs(home);
       expect(args).toEqual([launcherPath, "mcp", "--export-dir", defaults.exportDir, "--import-dir", defaults.importDir]);
@@ -575,9 +577,9 @@ describe("CLI install and config helpers", () => {
       version: string;
       mcpName?: string;
     };
-    expect(pkgJson.version).toBe("1.1.0");
+    expect(pkgJson.version).toBe("1.1.1");
     expect(pkgJson.mcpName).toBe("dev.chnl/chnl");
-    expect(PACKAGE_VERSION).toBe("1.1.0");
+    expect(PACKAGE_VERSION).toBe("1.1.1");
     const tarball = join(outDir, `chnl-dev-${pkgJson.version}.tgz`);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
@@ -610,7 +612,7 @@ describe("CLI install and config helpers", () => {
     };
 
     expect(packedPkg.name).toBe("chnl-dev");
-    expect(packedPkg.version).toBe("1.1.0");
+    expect(packedPkg.version).toBe("1.1.1");
     expect(packedPkg.mcpName).toBe("dev.chnl/chnl");
     expect(packedPkg.repository?.url).toBe("git+https://github.com/DanielKillenberger/chnl.git");
     expect(packedPkg.publishConfig?.access).toBe("public");
@@ -636,11 +638,11 @@ describe("CLI install and config helpers", () => {
       agentchannel: "dist/bin.js",
     });
     expect(packedPkg.optionalDependencies).toEqual({
-      "chnl-dev-linux-x64": "1.1.0",
-      "chnl-dev-linux-arm64": "1.1.0",
-      "chnl-dev-darwin-arm64": "1.1.0",
-      "chnl-dev-darwin-x64": "1.1.0",
-      "chnl-dev-windows-x64": "1.1.0",
+      "chnl-dev-linux-x64": "1.1.1",
+      "chnl-dev-linux-arm64": "1.1.1",
+      "chnl-dev-darwin-arm64": "1.1.1",
+      "chnl-dev-darwin-x64": "1.1.1",
+      "chnl-dev-windows-x64": "1.1.1",
     });
 
     const runtimeDeps = {
@@ -655,10 +657,10 @@ describe("CLI install and config helpers", () => {
     const cliVersion = execFileSync(process.execPath, [join(cliDir, "dist/bin.js"), "--version"], {
       encoding: "utf8",
     }).trim();
-    expect(cliVersion).toBe("1.1.0");
+    expect(cliVersion).toBe("1.1.1");
   }, 20_000);
 
-  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@1.1.0 and MCP registry metadata", () => {
+  it("keeps root server.json and all five p2p-bin manifests synchronized with chnl-dev@1.1.1 and MCP registry metadata", () => {
     const cliDir = resolve(import.meta.dirname, "..");
     const repoRoot = resolve(cliDir, "../..");
     const cliPkg = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
@@ -722,7 +724,7 @@ describe("CLI install and config helpers", () => {
     const client = new Client({ name: "smoke-test", version: "0.0.1" });
     try {
       await client.connect(transport);
-      expect(client.getServerVersion()?.version).toBe("1.1.0");
+      expect(client.getServerVersion()?.version).toBe("1.1.1");
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         "channel_close",
@@ -792,8 +794,8 @@ describe("CLI install and config helpers", () => {
       runInstall({ homeDir: home });
       runInstall({ homeDir: home });
       const launcherPath = getIsolatedLauncherPath(home);
-      type Entry = { mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } } };
-      const claude = (JSON.parse(readFileSync(claudePath, "utf8")) as Entry).mcpServers.agentchannel;
+      type Entry = { mcpServers: { "chnl-dev": { args: string[]; env?: Record<string, string> } } };
+      const claude = (JSON.parse(readFileSync(claudePath, "utf8")) as Entry).mcpServers["chnl-dev"];
       expect(claude.args).toEqual([
         launcherPath,
         "mcp",
@@ -805,7 +807,7 @@ describe("CLI install and config helpers", () => {
         "/home/u/inbox",
       ]);
       expect(claude.env).toBeUndefined();
-      const cursor = (JSON.parse(readFileSync(cursorPath, "utf8")) as Entry).mcpServers.agentchannel;
+      const cursor = (JSON.parse(readFileSync(cursorPath, "utf8")) as Entry).mcpServers["chnl-dev"];
       expect(cursor.args).toEqual([launcherPath]);
       expect(cursor.env).toEqual({ CHNL_EXPORT_DIR: "/home/u/outbox", CHNL_IMPORT_DIR: "/home/u/inbox" });
       const codex = readFileSync(codexPath, "utf8");
@@ -843,8 +845,8 @@ describe("CLI install and config helpers", () => {
     }
     const expectedArgs = ["/opt/chnl/bin.js", "mcp", "--export-dir", dirs.exportDir, "--import-dir", dirs.importDir];
     for (const path of [join(home, ".claude.json"), join(home, ".cursor", "mcp.json")]) {
-      const entry = (JSON.parse(readFileSync(path, "utf8")) as { mcpServers: { agentchannel: { args: string[]; env?: unknown } } })
-        .mcpServers.agentchannel;
+      const entry = (JSON.parse(readFileSync(path, "utf8")) as { mcpServers: { "chnl-dev": { args: string[]; env?: unknown } } })
+        .mcpServers["chnl-dev"];
       expect(entry.args, path).toEqual(expectedArgs);
       expect(entry.env, path).toBeUndefined();
     }
@@ -932,8 +934,8 @@ describe("CLI install and config helpers", () => {
       args: ["/opt/chnl/bin.js", "mcp"],
     });
     const entry = (JSON.parse(readFileSync(claudePath, "utf8")) as {
-      mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } };
-    }).mcpServers.agentchannel;
+      mcpServers: { "chnl-dev": { args: string[]; env?: Record<string, string> } };
+    }).mcpServers["chnl-dev"];
     expect(entry.args).toEqual(["/opt/chnl/bin.js", "mcp", "--guard", "strict"]);
     expect(entry.env).toEqual({ CHNL_GUARD: "strict" });
     expect(existsSync(join(home, ".chnl"))).toBe(false);
@@ -1024,7 +1026,7 @@ describe("CLI install and config helpers", () => {
       const launcherPath = getIsolatedLauncherPath(home);
 
       const claudeAfter = JSON.parse(readFileSync(claudePath, "utf8")) as {
-        mcpServers: { agentchannel: { command: string; args: string[]; env?: Record<string, string> } };
+        mcpServers: { "chnl-dev": { command: string; args: string[]; env?: Record<string, string> } };
       };
       const defaults = fileDirs(home);
       const strictWithDefaults = [
@@ -1037,17 +1039,17 @@ describe("CLI install and config helpers", () => {
         "--import-dir",
         defaults.importDir,
       ];
-      expect(claudeAfter.mcpServers.agentchannel.args).toEqual(strictWithDefaults);
-      expect(claudeAfter.mcpServers.agentchannel.env).toEqual({
+      expect(claudeAfter.mcpServers["chnl-dev"].args).toEqual(strictWithDefaults);
+      expect(claudeAfter.mcpServers["chnl-dev"].env).toEqual({
         AGENTCHANNEL_RELAY_URL: "https://relay.example.com",
         CHNL_GUARD: "strict",
       });
 
       const cursorAfter = JSON.parse(readFileSync(cursorPath, "utf8")) as {
-        mcpServers: { agentchannel: { args: string[]; env?: Record<string, string> } };
+        mcpServers: { "chnl-dev": { args: string[]; env?: Record<string, string> } };
       };
-      expect(cursorAfter.mcpServers.agentchannel.args).toEqual(strictWithDefaults);
-      expect(cursorAfter.mcpServers.agentchannel.env).toEqual({
+      expect(cursorAfter.mcpServers["chnl-dev"].args).toEqual(strictWithDefaults);
+      expect(cursorAfter.mcpServers["chnl-dev"].env).toEqual({
         AGENTCHANNEL_RELAY_URL: "https://relay.example.com",
       });
 
@@ -1098,10 +1100,10 @@ describe("CLI install and config helpers", () => {
     function expectStrictPreserved(path: string): void {
       const cfg = readMcp(path);
       expect(cfg.mcpServers.sibling).toEqual({ command: "echo", args: ["keep-me"] });
-      const args = cfg.mcpServers.agentchannel?.args ?? [];
+      const args = cfg.mcpServers["chnl-dev"]?.args ?? [];
       expect(args[args.indexOf("--guard") + 1]).toBe("strict");
       expect(args.filter((a) => a === "--guard")).toHaveLength(1);
-      expect(cfg.mcpServers.agentchannel?.env?.CHNL_GUARD).toBe("strict");
+      expect(cfg.mcpServers["chnl-dev"]?.env?.CHNL_GUARD).toBe("strict");
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
 
@@ -1113,7 +1115,7 @@ describe("CLI install and config helpers", () => {
         const res = runInstall({ homeDir: home });
         expect(res.updated).toEqual(["antigravity"]);
         expect(res.output).toContain(`Antigravity (${agy2Path(home)})`);
-        expect(readMcp(agy2Path(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+        expect(readMcp(agy2Path(home)).mcpServers["chnl-dev"]?.command).toBe(process.execPath);
         expect(existsSync(join(home, ".gemini", "antigravity"))).toBe(false);
       },
     );
@@ -1132,7 +1134,7 @@ describe("CLI install and config helpers", () => {
       const res = runInstall({ homeDir: home });
       expect(res.updated).toEqual(["antigravity"]);
       expect(res.output).toContain(`Antigravity (legacy IDE) (${legacyPath(home)})`);
-      expect(readMcp(legacyPath(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+      expect(readMcp(legacyPath(home)).mcpServers["chnl-dev"]?.command).toBe(process.execPath);
       expect(existsSync(join(home, ".gemini", "config"))).toBe(false);
     });
 
@@ -1147,8 +1149,8 @@ describe("CLI install and config helpers", () => {
       expect(lines.filter((l) => l.includes(legacyPath(home)))).toEqual([
         `  ✓ Antigravity (legacy IDE) (${legacyPath(home)})`,
       ]);
-      expect(readMcp(agy2Path(home)).mcpServers.agentchannel).toBeDefined();
-      expect(readMcp(legacyPath(home)).mcpServers.agentchannel).toBeDefined();
+      expect(readMcp(agy2Path(home)).mcpServers["chnl-dev"]).toBeDefined();
+      expect(readMcp(legacyPath(home)).mcpServers["chnl-dev"]).toBeDefined();
     });
 
     it("--target antigravity writes Antigravity 2.0 on a fresh home and adds the legacy path only when it exists", () => {
@@ -1215,7 +1217,7 @@ describe("CLI install and config helpers", () => {
         expect(failedPart).toContain(`(${broken(home)}): `);
         expect(updatedPart).toContain(`(${valid(home)})`);
         expect(readFileSync(broken(home), "utf8")).toBe("{");
-        expect(readMcp(valid(home)).mcpServers.agentchannel?.command).toBe(process.execPath);
+        expect(readMcp(valid(home)).mcpServers["chnl-dev"]?.command).toBe(process.execPath);
         expectStrictPreserved(valid(home));
       }
     });

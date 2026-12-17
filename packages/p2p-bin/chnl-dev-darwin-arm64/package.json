@@ -1,6 +1,6 @@
 {
   "name": "chnl-dev-darwin-arm64",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Prebuilt direct P2P QUIC helper binary (chnl-p2p) for chnl-dev on darwin-arm64",
   "license": "MIT",
   "homepage": "https://chnl.dev",

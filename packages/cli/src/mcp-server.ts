@@ -386,7 +386,7 @@ export class AgentChannelMcpRuntime {
 
     this.server = new McpServer(
       {
-        name: "agentchannel",
+        name: "chnl-dev",
         version: PACKAGE_VERSION,
       },
       {
@@ -1231,7 +1231,7 @@ export class AgentChannelMcpRuntime {
       void this.server
         .sendLoggingMessage({
           level: "info",
-          logger: "agentchannel",
+          logger: "chnl-dev",
           data: {
             event: "message_received",
             channel_id: peer.channelId,

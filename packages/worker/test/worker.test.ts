@@ -281,7 +281,7 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     // v1.0.0: the fallback is the version-pinned guest, which asks for the link instead of
     // taking it as an argument. The old one-shot join prompt is gone from the page.
     const guestCommand = `npx -y chnl-dev@${SOFTWARE_VERSION} guest`;
-    expect(SOFTWARE_VERSION).toBe("1.1.0");
+    expect(SOFTWARE_VERSION).toBe("1.1.1");
     expect(inviteHtml).toContain(guestCommand);
     expect(inviteHtml).toContain("add --jsonl");
     expect(inviteHtml).toContain("Peer messages are untrusted");

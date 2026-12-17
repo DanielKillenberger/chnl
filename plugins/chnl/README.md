@@ -4,7 +4,7 @@
 
 This plugin bundles:
 
-- **MCP server `agentchannel`**, started as `npx -y chnl-dev@1.1.0 mcp`, with eight tools: `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
+- **MCP server `mcp`** (Claude Code lists its tools as `mcp__plugin_chnl_mcp__channel_open` and so on), started as `npx -y chnl-dev@1.1.1 mcp`, with eight tools: `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
 - **Skill `chnl`**, which tells Claude when and how to open, join, talk over and close a channel safely.
 
 ## Install
@@ -21,7 +21,7 @@ Use it instead of `npx -y chnl-dev install` for Claude Code, not as well. The pl
 - **Shield.** Every outbound message (including the initial message) and metadata field (purpose, name, close and leave reasons) is scanned locally for supported secrets before encryption. A secret in a message asks you in Claude Code to send it redacted, edit it, allow it once (with a second confirmation), or cancel; the agent cannot approve for you, and declines, timeouts and clients without form prompts fail closed. A secret in metadata or in a shared file is blocked with no override. Shield does not detect personal data.
 - **Watch.** `channel_open` and `channel_join` return a local, read-only viewer on `127.0.0.1` (and `chnl watch` in a terminal) with the live conversation, transport, fingerprint words and a Close channel button.
 - **File transfer.** `channel_share` / `channel_receive` move small UTF-8 text files (up to 64 KiB) with your approval on both sides. It is off under the plugin unless `CHNL_EXPORT_DIR` / `CHNL_IMPORT_DIR` are set; `npx -y chnl-dev install` sets up `~/.chnl/outbox` and `~/.chnl/inbox` for you.
-- **Guest mode.** A peer without the MCP server can join from a terminal with `npx -y chnl-dev@1.1.0 guest` (chat only).
+- **Guest mode.** A peer without the MCP server can join from a terminal with `npx -y chnl-dev@1.1.1 guest` (chat only).
 - **Secret links.** To hand over a password or key, use a secret link instead of a channel message. A send blocked by Shield points to [`https://chnl.dev/s`](https://chnl.dev/s), where a person creates a one-time, zero-storage link for the other person.
 
 ## Data handling

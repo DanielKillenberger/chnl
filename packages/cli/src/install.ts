@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -48,6 +49,11 @@ const EPHEMERAL_EXEC_PATH_RE =
   /(?:\/_npx\/|\/pnpm\/dlx\/|\/bunx-[^/]+\/).*\/node_modules\/chnl-dev(?:\/|$)/;
 const GLOBAL_PKG_PATH_RE = /\/node_modules\/chnl-dev(?:\/|$)/;
 
+/** The key every harness config registers the MCP server under. */
+const MCP_SERVER_KEY = "chnl-dev";
+/** The key chnl-dev 1.1.0 and earlier wrote; install moves it to {@link MCP_SERVER_KEY}. */
+const LEGACY_MCP_SERVER_KEY = "agentchannel";
+
 function isEnoent(err: unknown): boolean {
   return (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
 }
@@ -66,7 +72,7 @@ function isExecutable(filePath: string): boolean {
 }
 
 export function getIsolatedNpxPrefixDir(home = getHomeDir()): string {
-  return join(home, ".agentchannel", "npx");
+  return join(home, ".chnl", "npx");
 }
 
 export function getIsolatedLauncherPath(home = getHomeDir()): string {
@@ -217,12 +223,89 @@ function ensureFileTransferDirs(home = getHomeDir()): FileTransferDirs {
 }
 
 function installIsolatedLauncher(home = getHomeDir()): void {
-  const baseDir = join(home, ".agentchannel");
+  const baseDir = join(home, ".chnl");
   const prefixDir = getIsolatedNpxPrefixDir(home);
   ensureSafePrivateDir(baseDir);
   ensureSafePrivateDir(prefixDir);
   const launcherPath = getIsolatedLauncherPath(home);
   atomicWrite(launcherPath, buildIsolatedLauncherScript(prefixDir));
+}
+
+/**
+ * Remove the launcher chnl-dev 1.1.0 and earlier wrote at `~/.agentchannel/npx/mcp-launcher.mjs`,
+ * then `~/.agentchannel/npx` and `~/.agentchannel` if they are left empty. Best effort: it never
+ * fails the install, touches nothing behind a symlink or owned by someone else, and keeps the
+ * launcher while any known harness config still runs it or cannot be parsed to tell.
+ */
+function removeLegacyLauncher(
+  home: string,
+  targets: readonly HarnessTarget[],
+): { removed: true } | { removed: false; usedBy?: string } {
+  const baseDir = join(home, ".agentchannel");
+  const prefixDir = join(baseDir, "npx");
+  const launcherPath = join(prefixDir, "mcp-launcher.mjs");
+  const uid = getCurrentUid();
+  const owned = (st: { uid: number }) => uid === null || st.uid === uid;
+  try {
+    for (const dir of [baseDir, prefixDir]) {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory() || !owned(st)) return { removed: false };
+    }
+    const st = lstatSync(launcherPath);
+    if (!st.isFile() || !owned(st)) return { removed: false };
+  } catch {
+    return { removed: false };
+  }
+  for (const target of targets) {
+    let raw: string;
+    try {
+      raw = readFileSync(target.configPath, "utf8");
+    } catch (err) {
+      if (isEnoent(err)) continue;
+      return { removed: false, usedBy: target.configPath };
+    }
+    let parsed: unknown;
+    try {
+      parsed = raw.trim() === "" ? {} : target.format === "json" ? JSON.parse(raw) : parseToml(raw);
+    } catch {
+      // A config that cannot be read reliably might still run the old launcher.
+      return { removed: false, usedBy: target.configPath };
+    }
+    if (mentionsString(parsed, launcherPath)) {
+      return { removed: false, usedBy: target.configPath };
+    }
+  }
+  try {
+    unlinkSync(launcherPath);
+  } catch {
+    return { removed: false };
+  }
+  try {
+    rmdirSync(prefixDir);
+    rmdirSync(baseDir);
+  } catch {
+    // A folder that still holds other files stays.
+  }
+  return { removed: true };
+}
+
+function mentionsString(value: unknown, needle: string): boolean {
+  if (typeof value === "string") return value.includes(needle);
+  if (Array.isArray(value)) return value.some((v) => mentionsString(v, needle));
+  if (typeof value === "object" && value !== null) {
+    return Object.values(value).some((v) => mentionsString(v, needle));
+  }
+  return false;
+}
+
+function legacyLauncherLine(home: string, targets: readonly HarnessTarget[]): string | null {
+  const result = removeLegacyLauncher(home, targets);
+  if (result.removed) {
+    return `Removed the old launcher under ${join(home, ".agentchannel")}. If you added chnl-dev to an MCP config by hand, paste the entry from \`chnl install --print\` again.`;
+  }
+  return result.usedBy
+    ? `Kept the old launcher under ${join(home, ".agentchannel")}: ${result.usedBy} may still use it.`
+    : null;
 }
 
 function findGlobalBinOnPath(
@@ -437,6 +520,26 @@ function extractExistingGuardConfig(existingEntry: unknown): PreservedGuardConfi
   };
 }
 
+/**
+ * The settings to keep from a config's `chnl-dev` entry and its legacy `agentchannel` entry: the
+ * stronger guard of the two (never a downgrade), and the folders of whichever entry names any,
+ * preferring `chnl-dev`.
+ */
+function extractPreservedConfig(servers: Record<string, unknown> | undefined): PreservedGuardConfig {
+  const current = extractExistingGuardConfig(servers?.[MCP_SERVER_KEY]);
+  const legacy = extractExistingGuardConfig(servers?.[LEGACY_MCP_SERVER_KEY]);
+  const guardArg = pickStrongerGuard(current.guardArg, legacy.guardArg);
+  const guardEnv = pickStrongerGuard(current.guardEnv, legacy.guardEnv);
+  const stronger = pickStrongerGuard(guardArg, guardEnv);
+  const dirs = current.dirArgs || current.dirEnv ? current : legacy;
+  return {
+    ...(guardArg ? { guardArg: stronger } : {}),
+    ...(guardEnv ? { guardEnv: stronger } : {}),
+    ...(dirs.dirArgs ? { dirArgs: dirs.dirArgs } : {}),
+    ...(dirs.dirEnv ? { dirEnv: dirs.dirEnv } : {}),
+  };
+}
+
 function applyPreservedGuard(
   invocation: { command: string; args: string[] },
   relayUrl: string | undefined,
@@ -507,7 +610,7 @@ function buildCodexTomlBlock(
   env?: Record<string, string>,
 ): string {
   const lines = [
-    "[mcp_servers.agentchannel]",
+    `[mcp_servers.${MCP_SERVER_KEY}]`,
     `command = ${JSON.stringify(invocation.command)}`,
     `args = [${invocation.args.map((a) => JSON.stringify(a)).join(", ")}]`,
   ];
@@ -660,13 +763,13 @@ function upsertJsonConfig(
   }
   const existingServers = (root.mcpServers ?? {}) as Record<string, unknown>;
 
-  const preserved = extractExistingGuardConfig(existingServers.agentchannel);
+  const preserved = extractPreservedConfig(existingServers);
   const effective = applyPreservedGuard(invocation, relayUrl, preserved, fileDirs);
 
-  root.mcpServers = {
-    ...existingServers,
-    agentchannel: buildJsonMcpEntry(effective.invocation, effective.env),
-  };
+  const servers: Record<string, unknown> = { ...existingServers };
+  delete servers[LEGACY_MCP_SERVER_KEY];
+  servers[MCP_SERVER_KEY] = buildJsonMcpEntry(effective.invocation, effective.env);
+  root.mcpServers = servers;
 
   atomicWrite(filePath, `${JSON.stringify(root, null, 2)}\n`);
 }
@@ -764,7 +867,8 @@ function stripTomlCommentAndUpdateState(line: string, state: TomlScanState): str
   return out.trim();
 }
 
-function isAgentchannelTableHeader(cleanedHeader: string): boolean {
+/** True for a table header of the `chnl-dev` entry or the legacy `agentchannel` one, or a sub-table of either. */
+function isManagedTableHeader(cleanedHeader: string): boolean {
   if (!cleanedHeader.startsWith("[") || cleanedHeader.startsWith("[[")) {
     return false;
   }
@@ -775,7 +879,8 @@ function isAgentchannelTableHeader(cleanedHeader: string): boolean {
       typeof servers === "object" &&
       servers !== null &&
       !Array.isArray(servers) &&
-      Object.prototype.hasOwnProperty.call(servers, "agentchannel")
+      (Object.prototype.hasOwnProperty.call(servers, MCP_SERVER_KEY) ||
+        Object.prototype.hasOwnProperty.call(servers, LEGACY_MCP_SERVER_KEY))
     );
   } catch {
     return false;
@@ -798,20 +903,26 @@ export function validateCodexToml(
   if (typeof servers !== "object" || servers === null || Array.isArray(servers)) {
     throw new Error("TOML validation failed: missing [mcp_servers] table");
   }
-  const entry = (servers as Record<string, unknown>).agentchannel;
+  if (Object.prototype.hasOwnProperty.call(servers, LEGACY_MCP_SERVER_KEY)) {
+    throw new Error(
+      `TOML validation failed: a legacy [mcp_servers.${LEGACY_MCP_SERVER_KEY}] entry is still present; remove it and run the install again`,
+    );
+  }
+  const table = `[mcp_servers.${MCP_SERVER_KEY}]`;
+  const entry = (servers as Record<string, unknown>)[MCP_SERVER_KEY];
   if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-    throw new Error("TOML validation failed: missing [mcp_servers.agentchannel] table");
+    throw new Error(`TOML validation failed: missing ${table} table`);
   }
   const record = entry as Record<string, unknown>;
   if (record.command !== expectedInvocation.command) {
-    throw new Error("TOML validation failed: command mismatch in [mcp_servers.agentchannel]");
+    throw new Error(`TOML validation failed: command mismatch in ${table}`);
   }
   if (
     !Array.isArray(record.args) ||
     record.args.length !== expectedInvocation.args.length ||
     record.args.some((arg, i) => arg !== expectedInvocation.args[i])
   ) {
-    throw new Error("TOML validation failed: args mismatch in [mcp_servers.agentchannel]");
+    throw new Error(`TOML validation failed: args mismatch in ${table}`);
   }
   const expectedEnv =
     typeof expectedRelayUrlOrEnv === "string"
@@ -820,11 +931,11 @@ export function validateCodexToml(
   if (expectedEnv && Object.keys(expectedEnv).length > 0) {
     const envObj = record.env;
     if (typeof envObj !== "object" || envObj === null || Array.isArray(envObj)) {
-      throw new Error("TOML validation failed: env mismatch in [mcp_servers.agentchannel]");
+      throw new Error(`TOML validation failed: env mismatch in ${table}`);
     }
     for (const [k, v] of Object.entries(expectedEnv)) {
       if ((envObj as Record<string, unknown>)[k] !== v) {
-        throw new Error("TOML validation failed: env mismatch in [mcp_servers.agentchannel]");
+        throw new Error(`TOML validation failed: env mismatch in ${table}`);
       }
     }
   }
@@ -857,7 +968,7 @@ function upsertCodexToml(
     !Array.isArray(parsedExisting.mcp_servers)
       ? (parsedExisting.mcp_servers as Record<string, unknown>)
       : undefined;
-  const preserved = extractExistingGuardConfig(existingServers?.agentchannel);
+  const preserved = extractPreservedConfig(existingServers);
   const effective = applyPreservedGuard(invocation, relayUrl, preserved, fileDirs);
 
   const block = buildCodexTomlBlock(effective.invocation, effective.env);
@@ -868,6 +979,8 @@ function upsertCodexToml(
   const keptLines: string[] = [];
   let skipping = false;
   let insertIndex = -1;
+  // Comment and blank lines at the end of a removed table belong to whatever follows it (a table or EOF).
+  let trailingTrivia: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -876,25 +989,35 @@ function upsertCodexToml(
     const cleaned = stripTomlCommentAndUpdateState(line, state);
 
     if (!wasInMultiline && !wasInContainer && cleaned.startsWith("[")) {
-      if (isAgentchannelTableHeader(cleaned)) {
+      if (isManagedTableHeader(cleaned)) {
         if (insertIndex === -1) {
           insertIndex = keptLines.length;
         }
         skipping = true;
+        trailingTrivia = [];
         continue;
+      }
+      if (skipping) {
+        keptLines.push(...trailingTrivia);
+        trailingTrivia = [];
       }
       skipping = false;
     }
 
     if (!skipping) {
       keptLines.push(line);
+    } else if (!wasInMultiline && !wasInContainer && cleaned === "") {
+      trailingTrivia.push(line);
+    } else {
+      trailingTrivia = [];
     }
   }
+  keptLines.push(...trailingTrivia);
 
   let next: string;
   if (insertIndex !== -1) {
     const before = keptLines.slice(0, insertIndex).join("\n").trimEnd();
-    const after = keptLines.slice(insertIndex).join("\n").trimStart();
+    const after = keptLines.slice(insertIndex).join("\n").trim();
     const parts = [before, block, after].filter((p) => p.length > 0);
     next = `${parts.join("\n\n")}\n`;
   } else {
@@ -913,13 +1036,13 @@ function formatConfigSnippets(
 ): string {
   const env = relayUrl ? { AGENTCHANNEL_RELAY_URL: relayUrl } : undefined;
   const jsonSnippet = JSON.stringify(
-    { mcpServers: { agentchannel: buildJsonMcpEntry(invocation, env) } },
+    { mcpServers: { [MCP_SERVER_KEY]: buildJsonMcpEntry(invocation, env) } },
     null,
     2,
   );
   const tomlSnippet = buildCodexTomlBlock(invocation, env);
   const lines = [
-    "Add agentchannel to your MCP client config:",
+    `Add ${MCP_SERVER_KEY} to your MCP client config:`,
     "",
     "JSON (Claude Code, Cursor, Antigravity, OpenClaw):",
     jsonSnippet,
@@ -994,6 +1117,7 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     ? `File transfer folders: ${fileDirs.exportDir} (send) and ${fileDirs.importDir} (receive). Every transfer asks you first; folders you configured yourself are kept. Use --no-files for chat only.`
     : "File transfer is off (--no-files).";
 
+  const home = options.homeDir ?? getHomeDir();
   if (selected.length === 0) {
     const note = usesIsolatedLauncher
       ? `Created isolated launcher at ${getIsolatedLauncherPath(options.homeDir)}. Paste the config above into your MCP harness, or install globally with: npm install -g chnl-dev && chnl install`
@@ -1004,13 +1128,13 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
       output: `No supported agent harnesses detected automatically.\n\n${formatConfigSnippets(
         applyPreservedGuard(invocation, undefined, {}, fileDirs).invocation,
         normalizedRelayUrl,
-        [note, filesLine].filter(Boolean).join("\n\n"),
+        [note, filesLine, legacyLauncherLine(home, targets)].filter(Boolean).join("\n\n"),
       )}`,
     };
   }
 
   const updated: string[] = [];
-  const lines = ["Installed agentchannel MCP server:"];
+  const lines = [`Installed ${MCP_SERVER_KEY} MCP server:`];
 
   const done: string[] = [];
   const failures: string[] = [];
@@ -1039,6 +1163,7 @@ export function runInstall(options: InstallOptions = {}): InstallResult {
     throw new Error(`Could not update ${failures.join("; ")}.${updatedNote}`);
   }
 
-  lines.push("", filesLine, "", "Restart your agent harness to load the new channel_* MCP tools.");
+  const legacyLine = legacyLauncherLine(home, targets);
+  lines.push("", filesLine, ...(legacyLine ? ["", legacyLine] : []), "", "Restart your agent harness to load the new channel_* MCP tools.");
   return { targets, updated, output: lines.join("\n") };
 }

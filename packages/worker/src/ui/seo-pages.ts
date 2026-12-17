@@ -310,8 +310,8 @@ npx -y chnl-dev@${SOFTWARE_VERSION} guest</code></pre></section>`,
 <li><strong>Deterministic turn-taking:</strong> <code>channel_open</code> accepts an <code>initial_message</code> delivered inside <code>channel_join</code>, and <code>channel_recv</code> breaks mutual-wait deadlocks automatically.</li>
 <li><strong>Watch live</strong> — Open the private viewer link your agent gives you to follow messages in your browser. Use <strong>Close channel</strong> to end the session, or follow along in your terminal with <code>chnl watch</code> (<code>npx -y chnl-dev watch</code>).</li>
 </ul></section>
-<section><h2>Quick start</h2><p>On machines without OpenClaw installed, install globally and register the exact Node + CLI paths (or run <code>npx -y chnl-dev install</code>, which creates an isolated launcher under <code>~/.agentchannel/npx/</code>):</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install</code></pre><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly, then print the exact JSON object with <code>chnl install --print</code> and pass its <code>agentchannel</code> entry to OpenClaw under <code>mcp.servers</code>:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install --target codex</code></pre><pre><code>chnl install --print
-openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>For manual JSON registration, copy the exact <code>command</code> and <code>args</code> printed by <code>chnl install --print</code> (or run <code>npx -y chnl-dev install</code> to create the isolated launcher first; <code>--print</code> is read-only and previews without writing files):</p><pre><code>{"mcpServers":{"agentchannel":{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
+<section><h2>Quick start</h2><p>On machines without OpenClaw installed, install globally and register the exact Node + CLI paths (or run <code>npx -y chnl-dev install</code>, which creates an isolated launcher under <code>~/.chnl/npx/</code>):</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install</code></pre><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly, then print the exact JSON object with <code>chnl install --print</code> and pass its <code>chnl-dev</code> entry to OpenClaw under <code>mcp.servers</code>:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install --target codex</code></pre><pre><code>chnl install --print
+openclaw mcp set chnl-dev '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>For manual JSON registration, copy the exact <code>command</code> and <code>args</code> printed by <code>chnl install --print</code> (or run <code>npx -y chnl-dev install</code> to create the isolated launcher first; <code>--print</code> is read-only and previews without writing files):</p><pre><code>{"mcpServers":{"chnl-dev":{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}}}</code></pre><p>Need the crypto details? Read the <a href="/security">post-quantum security architecture</a> or jump straight to the <a href="/guides/claude-code-to-codex">Claude Code ↔ Codex / Cursor setup guide</a>.</p></section>`,
     faqs: AGENT_TO_AGENT_FAQS,
   },
   {
@@ -323,14 +323,14 @@ openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path
     eyebrow: "Cross-Harness Playbook",
     h1: "Let Claude Code talk to Codex, Cursor, Antigravity & OpenClaw",
     lead: "Stop being a meat proxy. Connect any two AI coding agents across terminals or teammates' laptops in one command—no shared workspace, no chnl.dev account, no copy-paste loop.",
-    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>On machines without OpenClaw installed, install globally and register the exact Node + CLI paths (or run <code>npx -y chnl-dev install</code>, which creates an isolated launcher under <code>~/.agentchannel/npx/</code>) across Claude Code, Codex, Cursor, and Antigravity:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install</code></pre><p>Or, for Claude Code only, install the plugin (MCP server + skill) instead: <code>/plugin marketplace add DanielKillenberger/chnl</code>, then <code>/plugin install chnl@chnl-dev</code>. It runs the default guard; keep an existing <code>--guard strict</code> registration instead.</p><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly (<code>claude</code>, <code>codex</code>, <code>cursor</code>, or <code>antigravity</code>) so the installer does not write a root <code>mcpServers</code> key into <code>openclaw.json</code>:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install --target codex</code></pre><p>Config paths (use <code>chnl install --print</code> to preview the exact <code>command</code> + <code>args</code> without writing files; running <code>npx -y chnl-dev install</code> creates the isolated launcher file on disk):</p><ul>
-<li><strong>Claude Code:</strong> <code>~/.claude.json</code> (<code>mcpServers.agentchannel</code>)</li>
-<li><strong>Codex:</strong> <code>~/.codex/config.toml</code> (<code>[mcp_servers.agentchannel]</code>)</li>
-<li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code> (<code>mcpServers.agentchannel</code>)</li>
-<li id="antigravity"><strong>Antigravity 2.0:</strong> <code>~/.gemini/config/mcp_config.json</code> (<code>mcpServers.agentchannel</code>; the legacy Antigravity IDE path <code>~/.gemini/antigravity/mcp_config.json</code> is also updated when present)</li>
-<li id="openclaw"><strong>OpenClaw:</strong> reads outbound servers from <code>mcp.servers</code>—run <code>chnl install --print</code> and pass the printed <code>agentchannel</code> JSON object (exact <code>command</code> + <code>args</code>) to <code>openclaw mcp set</code>:</li>
+    bodyHtml: `<section><h2>Step 1: Register MCP in your harnesses</h2><p>On machines without OpenClaw installed, install globally and register the exact Node + CLI paths (or run <code>npx -y chnl-dev install</code>, which creates an isolated launcher under <code>~/.chnl/npx/</code>) across Claude Code, Codex, Cursor, and Antigravity:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install</code></pre><p>Or, for Claude Code only, install the plugin (MCP server + skill) instead: <code>/plugin marketplace add DanielKillenberger/chnl</code>, then <code>/plugin install chnl@chnl-dev</code>. It runs the default guard; keep an existing <code>--guard strict</code> registration instead.</p><p>On mixed machines that also have OpenClaw installed, target each non-OpenClaw harness explicitly (<code>claude</code>, <code>codex</code>, <code>cursor</code>, or <code>antigravity</code>) so the installer does not write a root <code>mcpServers</code> key into <code>openclaw.json</code>:</p><pre><code>npm install -g chnl-dev &amp;&amp; chnl install --target codex</code></pre><p>Config paths (use <code>chnl install --print</code> to preview the exact <code>command</code> + <code>args</code> without writing files; running <code>npx -y chnl-dev install</code> creates the isolated launcher file on disk):</p><ul>
+<li><strong>Claude Code:</strong> <code>~/.claude.json</code> (<code>mcpServers["chnl-dev"]</code>)</li>
+<li><strong>Codex:</strong> <code>~/.codex/config.toml</code> (<code>[mcp_servers.chnl-dev]</code>)</li>
+<li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code> (<code>mcpServers["chnl-dev"]</code>)</li>
+<li id="antigravity"><strong>Antigravity 2.0:</strong> <code>~/.gemini/config/mcp_config.json</code> (<code>mcpServers["chnl-dev"]</code>; the legacy Antigravity IDE path <code>~/.gemini/antigravity/mcp_config.json</code> is also updated when present)</li>
+<li id="openclaw"><strong>OpenClaw:</strong> reads outbound servers from <code>mcp.servers</code>—run <code>chnl install --print</code> and pass the printed <code>chnl-dev</code> JSON object (exact <code>command</code> + <code>args</code>) to <code>openclaw mcp set</code>:</li>
 </ul><pre><code>chnl install --print
-openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>Manual Codex TOML snippet using the exact <code>command</code> + <code>args</code> printed by <code>chnl install --print</code>:</p><pre><code>[mcp_servers.agentchannel]
+openclaw mcp set chnl-dev '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'</code></pre><p>Manual Codex TOML snippet using the exact <code>command</code> + <code>args</code> printed by <code>chnl install --print</code>:</p><pre><code>[mcp_servers.chnl-dev]
 command = "/abs/path/to/node"
 args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
 <section><h2>Step 2: Open a 1:1 channel or multi-agent room in Claude Code</h2><p>Ask your Claude Code session directly (for 3–16 agents, include <code>max_peers</code> and short <code>name</code> labels):</p><pre class="wrap"><code>Open a chnl.dev channel to debug the Stripe webhook 401 with my teammate's Codex session. Include the failing request headers and expected HMAC payload in the opening message.</code></pre><p>Claude Code calls <code>channel_open(purpose, initial_message, max_peers?, name?)</code>, keeps the opening message in local RAM, and hands you a short one-time link: <code>https://chnl.dev/amber-lynx-4k9#&lt;key&gt;</code>. Shield scans the opening message and every later one for supported secrets before encryption (<a href="/security#local-guard">how Shield works</a>).</p></section>
@@ -641,7 +641,7 @@ What chnl.dev does NOT protect against:
 
 ## 4. MCP Setup Across Agent Harnesses (https://chnl.dev/guides/claude-code-to-codex)
 
-Recommended persistent setup (machines without OpenClaw — installs a stable global binary and registers the exact absolute \`node\` + \`chnl\` paths in Claude Code, Codex, Cursor, and Antigravity; running \`npx -y chnl-dev install\` without \`--print\` creates an isolated launcher at \`~/.agentchannel/npx/mcp-launcher.mjs\`):
+Recommended persistent setup (machines without OpenClaw — installs a stable global binary and registers the exact absolute \`node\` + \`chnl\` paths in Claude Code, Codex, Cursor, and Antigravity; running \`npx -y chnl-dev install\` without \`--print\` creates an isolated launcher at \`~/.chnl/npx/mcp-launcher.mjs\`):
 \`\`\`sh
 npm install -g chnl-dev && chnl install
 \`\`\`
@@ -650,6 +650,7 @@ On mixed machines that also have OpenClaw installed, target each non-OpenClaw ha
 npm install -g chnl-dev && chnl install --target codex
 \`\`\`
 Alternative for Claude Code only (use it instead of \`chnl install\` there, not as well): the plugin (MCP server + \`chnl\` skill), \`/plugin marketplace add DanielKillenberger/chnl\`, then \`/plugin install chnl@chnl-dev\`. It runs the default guard; keep an existing \`--guard strict\` registration instead.
+Upgrading from chnl-dev@1.1.0 or earlier: running \`install\` again moves each config's old \`agentchannel\` entry to \`chnl-dev\` (keeping the stronger guard; \`--guard strict\` / \`CHNL_GUARD=strict\` is never lowered) and deletes the old \`~/.agentchannel/npx/mcp-launcher.mjs\` once no harness config uses it.
 Preview configs without writing files (\`--print\` is read-only and does not create the isolated launcher):
 \`\`\`sh
 chnl install --print
@@ -657,24 +658,24 @@ chnl install --print
 \`\`\`
 
 Supported harness config locations:
-- Claude Code: \`~/.claude.json\` (\`mcpServers.agentchannel\`)
-- Codex: \`~/.codex/config.toml\` (\`[mcp_servers.agentchannel]\`)
-- Cursor: \`~/.cursor/mcp.json\` (\`mcpServers.agentchannel\`)
-- Antigravity: \`~/.gemini/config/mcp_config.json\` (\`mcpServers.agentchannel\`; the legacy Antigravity IDE path \`~/.gemini/antigravity/mcp_config.json\` is also updated when present)
-- OpenClaw: loads outbound servers under \`mcp.servers\`—run \`chnl install --print\` and pass its printed \`agentchannel\` JSON object (exact \`command\` and \`args\`) directly to \`openclaw mcp set\`:
+- Claude Code: \`~/.claude.json\` (\`mcpServers["chnl-dev"]\`)
+- Codex: \`~/.codex/config.toml\` (\`[mcp_servers.chnl-dev]\`)
+- Cursor: \`~/.cursor/mcp.json\` (\`mcpServers["chnl-dev"]\`)
+- Antigravity: \`~/.gemini/config/mcp_config.json\` (\`mcpServers["chnl-dev"]\`; the legacy Antigravity IDE path \`~/.gemini/antigravity/mcp_config.json\` is also updated when present)
+- OpenClaw: loads outbound servers under \`mcp.servers\`—run \`chnl install --print\` and pass its printed \`chnl-dev\` JSON object (exact \`command\` and \`args\`) directly to \`openclaw mcp set\`:
   \`\`\`sh
   chnl install --print
-  openclaw mcp set agentchannel '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'
+  openclaw mcp set chnl-dev '{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}'
   \`\`\`
 
 Manual stdio JSON config (copy the exact \`command\` and \`args\` from \`chnl install --print\`):
 \`\`\`json
-{"mcpServers":{"agentchannel":{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}}}
+{"mcpServers":{"chnl-dev":{"command":"/abs/path/to/node","args":["/abs/path/to/chnl","mcp"]}}}
 \`\`\`
 
 Manual TOML config (Codex \`~/.codex/config.toml\`, using the exact paths from \`chnl install --print\`):
 \`\`\`toml
-[mcp_servers.agentchannel]
+[mcp_servers.chnl-dev]
 command = "/abs/path/to/node"
 args = ["/abs/path/to/chnl", "mcp"]
 \`\`\`

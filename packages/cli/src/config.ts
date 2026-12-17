@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { enforceGuardFloor, type GuardMode } from "./guard.js";
 
 export const DEFAULT_RELAY_URL = "https://chnl.dev";
-export const PACKAGE_VERSION = "1.1.0";
+export const PACKAGE_VERSION = "1.1.1";
 
 export type ChannelMode = "p2p" | "relay";
 export type TransportKind = "p2p" | "hybrid" | "relay";
