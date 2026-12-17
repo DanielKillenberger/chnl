@@ -278,6 +278,25 @@ describe("MCP server key chnl-dev and ~/.chnl/npx launcher (issue #36)", () => {
       expect(entry.env).toEqual({ CHNL_GUARD: "strict" });
     });
 
+    it("keeps a comment at the end of the file after a removed legacy table", () => {
+      const home = makeTempHome();
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      writeFileSync(
+        codex(home),
+        '[mcp_servers.agentchannel]\ncommand = "/old/node"\nargs = ["/old/bin.js", "mcp"]\n\n# End of personal settings\n',
+        "utf8",
+      );
+      const install = () =>
+        runInstall({ homeDir: home, target: "codex", command: "/usr/bin/node", args: ["/opt/chnl/bin.js", "mcp"] });
+      install();
+      const first = readFileSync(codex(home), "utf8");
+      install();
+      expect(readFileSync(codex(home), "utf8")).toBe(first);
+      expect(first.startsWith("[mcp_servers.chnl-dev]\n")).toBe(true);
+      expect(first.endsWith("\n\n# End of personal settings\n")).toBe(true);
+      expect(Object.keys(readToml(codex(home)).mcp_servers)).toEqual(["chnl-dev"]);
+    });
+
     it("refuses, without writing, a legacy entry it cannot remove (an inline table under [mcp_servers])", () => {
       const home = makeTempHome();
       mkdirSync(join(home, ".codex"), { recursive: true });

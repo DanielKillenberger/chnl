@@ -979,7 +979,7 @@ function upsertCodexToml(
   const keptLines: string[] = [];
   let skipping = false;
   let insertIndex = -1;
-  // Comment and blank lines at the end of a removed table belong to whatever table follows it.
+  // Comment and blank lines at the end of a removed table belong to whatever follows it (a table or EOF).
   let trailingTrivia: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -1012,6 +1012,7 @@ function upsertCodexToml(
       trailingTrivia = [];
     }
   }
+  keptLines.push(...trailingTrivia);
 
   let next: string;
   if (insertIndex !== -1) {
