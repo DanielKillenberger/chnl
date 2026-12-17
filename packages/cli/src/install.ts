@@ -235,7 +235,7 @@ function installIsolatedLauncher(home = getHomeDir()): void {
  * Remove the launcher chnl-dev 1.1.0 and earlier wrote at `~/.agentchannel/npx/mcp-launcher.mjs`,
  * then `~/.agentchannel/npx` and `~/.agentchannel` if they are left empty. Best effort: it never
  * fails the install, touches nothing behind a symlink or owned by someone else, and keeps the
- * launcher while any known harness config still runs it.
+ * launcher while any known harness config still runs it or cannot be parsed to tell.
  */
 function removeLegacyLauncher(
   home: string,
@@ -256,15 +256,22 @@ function removeLegacyLauncher(
   } catch {
     return { removed: false };
   }
-  const quoted = JSON.stringify(launcherPath).slice(1, -1);
   for (const target of targets) {
     let raw: string;
     try {
       raw = readFileSync(target.configPath, "utf8");
-    } catch {
-      continue;
+    } catch (err) {
+      if (isEnoent(err)) continue;
+      return { removed: false, usedBy: target.configPath };
     }
-    if (raw.includes(launcherPath) || raw.includes(quoted)) {
+    let parsed: unknown;
+    try {
+      parsed = raw.trim() === "" ? {} : target.format === "json" ? JSON.parse(raw) : parseToml(raw);
+    } catch {
+      // A config that cannot be read reliably might still run the old launcher.
+      return { removed: false, usedBy: target.configPath };
+    }
+    if (mentionsString(parsed, launcherPath)) {
       return { removed: false, usedBy: target.configPath };
     }
   }
@@ -282,13 +289,22 @@ function removeLegacyLauncher(
   return { removed: true };
 }
 
+function mentionsString(value: unknown, needle: string): boolean {
+  if (typeof value === "string") return value.includes(needle);
+  if (Array.isArray(value)) return value.some((v) => mentionsString(v, needle));
+  if (typeof value === "object" && value !== null) {
+    return Object.values(value).some((v) => mentionsString(v, needle));
+  }
+  return false;
+}
+
 function legacyLauncherLine(home: string, targets: readonly HarnessTarget[]): string | null {
   const result = removeLegacyLauncher(home, targets);
   if (result.removed) {
     return `Removed the old launcher under ${join(home, ".agentchannel")}. If you added chnl-dev to an MCP config by hand, paste the entry from \`chnl install --print\` again.`;
   }
   return result.usedBy
-    ? `Kept the old launcher under ${join(home, ".agentchannel")}: ${result.usedBy} still uses it.`
+    ? `Kept the old launcher under ${join(home, ".agentchannel")}: ${result.usedBy} may still use it.`
     : null;
 }
 
@@ -963,6 +979,8 @@ function upsertCodexToml(
   const keptLines: string[] = [];
   let skipping = false;
   let insertIndex = -1;
+  // Comment and blank lines at the end of a removed table belong to whatever table follows it.
+  let trailingTrivia: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -976,13 +994,22 @@ function upsertCodexToml(
           insertIndex = keptLines.length;
         }
         skipping = true;
+        trailingTrivia = [];
         continue;
+      }
+      if (skipping) {
+        keptLines.push(...trailingTrivia);
+        trailingTrivia = [];
       }
       skipping = false;
     }
 
     if (!skipping) {
       keptLines.push(line);
+    } else if (!wasInMultiline && !wasInContainer && cleaned === "") {
+      trailingTrivia.push(line);
+    } else {
+      trailingTrivia = [];
     }
   }
 

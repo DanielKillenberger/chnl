@@ -214,6 +214,7 @@ describe("MCP server key chnl-dev and ~/.chnl/npx launcher (issue #36)", () => {
       'CHNL_GUARD = "strict"',
       'AGENTCHANNEL_RELAY_URL = "https://old.example"',
       "",
+      "# fast profile, for quick edits",
       "[profiles.fast]",
       'model = "mini"',
       "",
@@ -232,9 +233,10 @@ describe("MCP server key chnl-dev and ~/.chnl/npx launcher (issue #36)", () => {
       expect(first).not.toContain("agentchannel]");
       expect(first).not.toContain("agentchannel.env]");
       expect(first).not.toContain("https://old.example");
-      for (const kept of ["# my codex settings", "[mcp_servers.other] # keep me", "[profiles.fast]", 'model = "mini"']) {
+      for (const kept of ["# my codex settings", "[mcp_servers.other] # keep me", 'model = "mini"']) {
         expect(first).toContain(kept);
       }
+      expect(first).toContain("# fast profile, for quick edits\n[profiles.fast]");
       expect(first.match(/^\[mcp_servers\.chnl-dev\]$/gm)).toHaveLength(1);
 
       const parsed = readToml(codex(home));
@@ -335,11 +337,27 @@ describe("MCP server key chnl-dev and ~/.chnl/npx launcher (issue #36)", () => {
       );
       const res = viaNpx(() => runInstall({ homeDir: home, target: "claude" }));
       expect(readFileSync(legacyLauncher(home), "utf8")).toBe("// old launcher\n");
-      expect(res.output).toContain(`Kept the old launcher under ${join(home, ".agentchannel")}: ${codex(home)} still uses it.`);
+      expect(res.output).toContain(`Kept the old launcher under ${join(home, ".agentchannel")}: ${codex(home)} may still use it.`);
 
       // Once Codex is moved too, the next install removes it.
       viaNpx(() => runInstall({ homeDir: home }));
       expect(existsSync(join(home, ".agentchannel"))).toBe(false);
+    });
+
+    it("keeps the old launcher when an untouched JSON config names it with escaped slashes or cannot be parsed", () => {
+      for (const cursorJson of [
+        (home: string) =>
+          JSON.stringify({ mcpServers: { agentchannel: { command: "node", args: [legacyLauncher(home)] } } }).replaceAll("/", "\\/"),
+        () => "{ not json",
+      ]) {
+        const home = makeTempHome();
+        seedLegacyLauncher(home);
+        mkdirSync(join(home, ".cursor"), { recursive: true });
+        writeFileSync(cursor(home), cursorJson(home), "utf8");
+        const res = viaNpx(() => runInstall({ homeDir: home, target: "claude" }));
+        expect(readFileSync(legacyLauncher(home), "utf8")).toBe("// old launcher\n");
+        expect(res.output).toContain(`${cursor(home)} may still use it.`);
+      }
     });
 
     it.each([

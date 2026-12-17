@@ -71,7 +71,7 @@ The legacy entry and tables are gone, `strict` survived in both forms, the sibli
 | `pnpm build && pnpm typecheck` | pass |
 | `node scripts/check-plugin-manifests.mjs` | `plugins/chnl (6 files, 94488 bytes), marketplace and server.json match chnl-dev@1.1.0` |
 | `claude plugin validate --strict --profile directory plugins/chnl` | `Validation passed`, nothing to report |
-| `vitest run test/install-rename.test.ts test/install.test.ts` | 47 / 47 pass |
+| `vitest run test/install-rename.test.ts test/install.test.ts` | 48 / 48 pass (after review round 1 fixes) |
 | `pnpm test` (protocol 26, worker 60, CLI 238) | all pass except 2 multiplayer P2P upgrade timeouts under full-suite load (`Timed out waiting for peer p1 transport=p2p (got relay)`); `test/multiplayer.test.ts` alone: 37 / 37 pass. The change does not touch P2P code. |
 
 ## What the new tests cover
@@ -81,8 +81,8 @@ The legacy entry and tables are gone, `strict` survived in both forms, the sibli
 - a fresh npx install writes `chnl-dev` with the `~/.chnl/npx` launcher to Claude, Cursor, Codex and both Antigravity paths; `--print` JSON and TOML snippets parse to the `chnl-dev` entry;
 - JSON migration for legacy-only strict, `chnl-dev` standard + legacy strict, and `chnl-dev` strict + legacy standard: the legacy key is removed, siblings and other top-level keys are kept, the guard ends `strict`, and a second run is byte-identical;
 - folder flags move from the legacy entry, and a `chnl-dev` entry's own folders win;
-- Codex TOML migration removes `[mcp_servers.agentchannel]` and `.env`, keeps comments, `[mcp_servers.other]` and `[profiles.fast]`, keeps `strict`, and is byte-identical on re-run; a quoted `"chnl-dev"` table plus a quoted legacy `.env` merge into one strict entry; an inline legacy entry fails without writing;
-- legacy launcher: removed with its empty folders on npx and on global installs; `~/.agentchannel` with other files is kept; a symlink at `~/.agentchannel`, `~/.agentchannel/npx` or the launcher is never followed (target bytes intact); a launcher another config still runs is kept with a note and removed on the next install that moves that config.
+- Codex TOML migration removes `[mcp_servers.agentchannel]` and `.env`, keeps comments (including one directly above the table after the removed one), `[mcp_servers.other]` and `[profiles.fast]`, keeps `strict`, and is byte-identical on re-run; a quoted `"chnl-dev"` table plus a quoted legacy `.env` merge into one strict entry; an inline legacy entry fails without writing;
+- legacy launcher: removed with its empty folders on npx and on global installs; `~/.agentchannel` with other files is kept; a symlink at `~/.agentchannel`, `~/.agentchannel/npx` or the launcher is never followed (target bytes intact); a launcher another config still runs is kept with a note and removed on the next install that moves that config; a JSON config naming it with escaped slashes (`\/`), or one that cannot be parsed, also keeps it.
 
 ## Retention
 
