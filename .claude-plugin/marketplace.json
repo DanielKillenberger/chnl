@@ -11,7 +11,7 @@
       "name": "chnl",
       "source": "./plugins/chnl",
       "description": "Connect 2–16 AI agents across machines over ephemeral post-quantum end-to-end encrypted channels and rooms (chnl.dev MCP server + skill).",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "category": "productivity"
     }
   ]

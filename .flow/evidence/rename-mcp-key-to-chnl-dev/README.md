@@ -78,6 +78,10 @@ The legacy entry and tables are gone, `strict` survived in both forms, the sibli
 
 `plugins/chnl/.mcp.json` registers the plugin's server as `mcp`, so Claude Code lists its tools as `mcp__plugin_chnl_mcp__channel_open` and so on, not `mcp__plugin_chnl_chnl-dev__*`. `scripts/check-plugin-manifests.mjs` asserts the `mcp` key, and `claude plugin validate --strict --profile directory plugins/chnl` passes with it. `chnl install` and `--print` still write `chnl-dev`.
 
+## Release 1.1.1 (R13)
+
+After the version bump: `pnpm install --frozen-lockfile` is clean; `node scripts/check-plugin-manifests.mjs` prints `plugins/chnl (6 files, 94637 bytes), marketplace and server.json match chnl-dev@1.1.1`; `claude plugin validate --strict --profile directory plugins/chnl` passes; `pnpm --filter @agentchannel/worker build:ui` generates `SOFTWARE_VERSION = "1.1.1"`; `pnpm typecheck` passes; `pnpm test` passes with protocol 26 / 26, worker 60 / 60 and CLI 240 / 240. The packed tarball, `dist/bin.js --version` and the MCP `serverInfo.version` all report `1.1.1` (checked in `install.test.ts`).
+
 ## What the new tests cover
 
 `packages/cli/test/install-rename.test.ts`:

@@ -23,8 +23,9 @@ after: [secret-open-reveal-cta]
 - **R8:** The old launcher is kept, with a one-line note, while any known harness config (including ones this run did not select, such as Codex under `--target claude`) still references it in any parsed string value, or cannot be read or parsed to tell, so an untouched registration does not break. `[inferred]`
 - **R9:** A Codex config whose legacy entry cannot be removed line-by-line (an inline `agentchannel = {…}` under `[mcp_servers]`) fails the install for that file without writing it, rather than leaving two registrations. `[inferred]`
 - **R10:** The MCP `serverInfo.name` and logging `logger` are `chnl-dev`; `chnl --help`, `chnl watch` messages, the plugin `.mcp.json`, plugin README, both `SKILL.md` copies (the plugin `.mcp.json` and plugin README part is superseded by R12), `README.md`, `docs/architecture.md`, and the site (`/`, `/guides/claude-code-to-codex`, `/llms-full.txt`) name the `chnl-dev` key and `~/.chnl/npx/` path, and README and `/llms-full.txt` explain the upgrade.
-- **R11:** The `agentchannel` CLI bin alias, the `@agentchannel/*` workspace package names, the `AGENTCHANNEL_*` environment variables and all package versions (`1.1.0`) are unchanged.
+- **R11:** The `agentchannel` CLI bin alias, the `@agentchannel/*` workspace package names, the `AGENTCHANNEL_*` environment variables and all package versions (`1.1.0`) are unchanged. (The version part is superseded by R13.)
 - **R12:** The Claude Code plugin registers its server under the key `mcp` in `plugins/chnl/.mcp.json`, so Claude Code lists the tools as `mcp__plugin_chnl_mcp__*` instead of `mcp__plugin_chnl_chnl-dev__*`. The plugin README and `scripts/check-plugin-manifests.mjs` match, and both `SKILL.md` copies name `chnl-dev` for `chnl install` and `mcp` inside the plugin. `chnl install` targets, `--print`, CLI output, `serverInfo.name`, README installer docs and the site keep `chnl-dev`.
+- **R13:** The change ships as `1.1.1`. The version moves from `1.1.0` in every synchronised file: `packages/cli/package.json` (version and the five `chnl-dev-*` optional dependencies), `PACKAGE_VERSION` in `packages/cli/src/config.ts`, the five `packages/p2p-bin/chnl-dev-*` manifests, `server.json`, `.claude-plugin/marketplace.json`, `plugins/chnl/.claude-plugin/plugin.json`, the pinned `chnl-dev@` in `plugins/chnl/.mcp.json`, the plugin README, both `SKILL.md` copies, `README.md`, the `pnpm-lock.yaml` specifiers, and the version-pinned tests. The Worker's `SOFTWARE_VERSION` is generated from `packages/cli/package.json` at build time. Mentions of `1.1.0` as the release being upgraded from stay. `crates/chnl-p2p` (`0.5.0`) is versioned separately and does not change.
 
 ## Threat Model & Invariants
 
@@ -56,7 +57,7 @@ after: [secret-open-reveal-cta]
 
 ## Boundaries
 
-- No version bump; publishing `1.1.1` is the owner's call.
+- No publishing by hand: GitHub Actions deploys the Worker and publishes the CLI on merge; the owner publishes to the MCP Registry.
 - No rename of the `agentchannel` CLI alias, `@agentchannel/*` workspace packages, `AGENTCHANNEL_*` env vars, the watch socket directory, or product wording in tool descriptions.
 - No change to OpenClaw's `mcp.servers` entries: the installer never wrote them, so users re-run `openclaw mcp set chnl-dev …` by hand as the docs show.
 - Configs added by hand in harnesses the installer does not know cannot be detected; the removal note tells the user to re-paste from `chnl install --print`.
@@ -67,4 +68,5 @@ after: [secret-open-reveal-cta]
 - The TOML rewrite now trims trailing blank lines after the inserted block. Without it, re-installing when the managed table sat mid-file added one newline per run; the migration places the new table where the legacy table was, which made that case common.
 - Rejected: deleting the old launcher unconditionally. `chnl install --target claude` on a machine whose Codex still ran the old launcher would have broken Codex silently (R8).
 - Plugin key `mcp` (R12): Daniel chose it on 17 Dec 2026 ("Option B") to avoid the double `chnl` in Claude Code plugin tool names (`mcp__plugin_chnl_chnl-dev__*`). The standalone install keeps `chnl-dev`, because there the key is the only product name the harness shows.
+- Release `1.1.1` (R13): Daniel approved shipping this change as `1.1.1` on 17 Dec 2026, after the review reached SHIP.
 - Evidence: `.flow/evidence/rename-mcp-key-to-chnl-dev/README.md`.
