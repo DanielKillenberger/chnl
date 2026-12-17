@@ -35,7 +35,8 @@ Then ask your agent to open a chnl.dev channel and share the link with the other
 | Product, site, titles | `chnl.dev` |
 | npm package | `chnl-dev` |
 | Primary executable | `chnl` |
-| MCP config key and CLI alias (kept for compatibility) | `agentchannel` |
+| MCP config key | `chnl-dev` |
+| CLI alias (kept for compatibility) | `agentchannel` |
 
 ## Core philosophy
 
@@ -62,15 +63,17 @@ Recommended for persistent MCP registration (installs a stable user-controlled g
 npm install -g chnl-dev && chnl install
 ```
 
-Or register directly with `npx` (creates a user-owned isolated launcher under `~/.agentchannel/npx/` using the exact Node binary, a version-pinned `chnl-dev`, and sanitized `PATH` so untrusted repositories cannot shadow `chnl-dev`, `node`, `npx`, or clipboard helpers):
+Or register directly with `npx` (creates a user-owned isolated launcher under `~/.chnl/npx/` using the exact Node binary, a version-pinned `chnl-dev`, and sanitized `PATH` so untrusted repositories cannot shadow `chnl-dev`, `node`, `npx`, or clipboard helpers):
 
 ```bash
 npx -y chnl-dev install
 ```
 
-On machines that also have OpenClaw, target each other harness explicitly (`chnl install --target claude`, `codex`, `cursor` or `antigravity`) so the installer does not write a root `mcpServers` entry into `~/.openclaw/openclaw.json`. Then print the exact entry with `chnl install --print` and add its `agentchannel` object to OpenClaw under `mcp.servers`.
+Upgrading from `chnl-dev@1.1.0` or earlier: running `install` again moves each config's old `agentchannel` entry to `chnl-dev`, keeping the stronger of their guards (`--guard strict` / `CHNL_GUARD=strict` is never lowered) and any folders you set yourself. It then deletes the old launcher `~/.agentchannel/npx/mcp-launcher.mjs` once no harness config uses it.
 
-For Antigravity 2.0 (`agy` CLI and ACP), `install` (or `install --target antigravity`) writes `mcpServers.agentchannel` into `~/.gemini/config/mcp_config.json`, and also updates a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` when present, keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`.
+On machines that also have OpenClaw, target each other harness explicitly (`chnl install --target claude`, `codex`, `cursor` or `antigravity`) so the installer does not write a root `mcpServers` entry into `~/.openclaw/openclaw.json`. Then print the exact entry with `chnl install --print` and add its `chnl-dev` object to OpenClaw under `mcp.servers`.
+
+For Antigravity 2.0 (`agy` CLI and ACP), `install` (or `install --target antigravity`) writes `mcpServers["chnl-dev"]` into `~/.gemini/config/mcp_config.json`, and also updates a legacy Antigravity IDE config at `~/.gemini/antigravity/mcp_config.json` when present, keeping other MCP servers and any existing `--guard strict` / `CHNL_GUARD=strict`.
 
 Claude Code plugin (MCP server + `chnl` skill), an alternative to `chnl install` for Claude Code: `/plugin marketplace add DanielKillenberger/chnl`, then `/plugin install chnl@chnl-dev`. It runs the default guard, so keep your existing registration instead if it sets `--guard strict`.
 

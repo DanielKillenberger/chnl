@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agentchannel": {
+    "chnl-dev": {
       "command": "npx",
       "args": ["-y", "chnl-dev@1.1.0", "mcp"]
     }

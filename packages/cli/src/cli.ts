@@ -66,7 +66,7 @@ Usage:
       Tail live messages from your local MCP server (press q or Ctrl-C to close active channels)
 
   chnl install [--print] [--no-files] [--target claude|codex|cursor|antigravity|openclaw] [--relay <url>]
-      Register agentchannel in installed agent harnesses (or --print config snippets). Also creates the private
+      Register chnl-dev in installed agent harnesses (or --print config snippets). Also creates the private
       file-transfer folders ~/.chnl/outbox and ~/.chnl/inbox and registers them; --no-files installs chat only
 
 Environment:
@@ -898,12 +898,12 @@ async function handleWatch(flags: Record<string, string | boolean>): Promise<voi
 
   if (connected.length === 0) {
     throw new Error(
-      `No running local agentchannel MCP server found in ${explicit ?? process.env.AGENTCHANNEL_WATCH_SOCK ?? getWatchSocketDir()}.`,
+      `No running local chnl-dev MCP server found in ${explicit ?? process.env.AGENTCHANNEL_WATCH_SOCK ?? getWatchSocketDir()}.`,
     );
   }
 
   process.stderr.write(
-    `Watching ${connected.length} local agentchannel MCP session(s)\nPress q or Ctrl-C to close active channel(s).\n\n`,
+    `Watching ${connected.length} local chnl-dev MCP session(s)\nPress q or Ctrl-C to close active channel(s).\n\n`,
   );
 
   const sendKillAll = () => {

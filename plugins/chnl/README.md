@@ -4,7 +4,7 @@
 
 This plugin bundles:
 
-- **MCP server `agentchannel`**, started as `npx -y chnl-dev@1.1.0 mcp`, with eight tools: `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
+- **MCP server `chnl-dev`**, started as `npx -y chnl-dev@1.1.0 mcp`, with eight tools: `channel_open`, `channel_join`, `channel_send`, `channel_recv`, `channel_leave`, `channel_close`, `channel_share`, `channel_receive`.
 - **Skill `chnl`**, which tells Claude when and how to open, join, talk over and close a channel safely.
 
 ## Install
