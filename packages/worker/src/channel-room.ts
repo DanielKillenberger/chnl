@@ -21,6 +21,11 @@ import {
   ROOM_TAG_PEER_LEFT,
 } from "@agentchannel/protocol/room-wire";
 import { DurableObject } from "cloudflare:workers";
+import { recordWsAttach, type WsAttachDetail } from "./telemetry.js";
+
+export interface ChannelRoomEnv {
+  ANALYTICS?: AnalyticsEngineDataset;
+}
 
 export type ChannelStatus = "uninitialized" | "waiting" | "active" | "closed";
 
@@ -134,7 +139,7 @@ function safeCloseSocket(ws: WebSocket | null, code: number, reason: string): vo
   }
 }
 
-export class ChannelRoom extends DurableObject<unknown> {
+export class ChannelRoom extends DurableObject<ChannelRoomEnv> {
   // Pure relay-generated lifecycle metadata (status, expiresAt, slot/peer counters, maxPeers)
   // is stored in KEY_META so hibernation and retired-ID checks survive wakeups.
   // ZERO peer-supplied bytes (messages, handshakes, names, or sealed_meta) are ever written to SQLite:
@@ -146,7 +151,7 @@ export class ChannelRoom extends DurableObject<unknown> {
   private readonly peerInboundRates = new Map<number, PeerInboundRateBucket>();
   private readonly slotEgressRates = new Map<number, SlotEgressRateBucket>();
 
-  constructor(ctx: DurableObjectState, env: unknown) {
+  constructor(ctx: DurableObjectState, env: ChannelRoomEnv) {
     super(ctx, env);
   }
 
@@ -770,7 +775,7 @@ export class ChannelRoom extends DurableObject<unknown> {
 
     const maxPeers = meta.maxPeers ?? DEFAULT_MAX_PEERS;
     if (maxPeers > 2) {
-      return this.handleRoomWebSocket(meta, maxPeers, client, server);
+      return this.handleRoomWebSocket(request, meta, maxPeers, client, server);
     }
 
     let slot: 0 | 1;
@@ -830,10 +835,21 @@ export class ChannelRoom extends DurableObject<unknown> {
       }
     }
 
+    const activePeerCount =
+      (this.ctx.getWebSockets("slot:0").length > 0 ? 1 : 0) +
+      (this.ctx.getWebSockets("slot:1").length > 0 ? 1 : 0);
+    recordWsAttach(
+      this.env?.ANALYTICS,
+      request,
+      slot === 0 ? "1to1_peer1" : "1to1_peer2",
+      activePeerCount,
+    );
+
     return new Response(null, { status: 101, webSocket: client });
   }
 
   private async handleRoomWebSocket(
+    request: Request,
     meta: ChannelMetaRecord,
     maxPeers: number,
     client: WebSocket,
@@ -894,6 +910,15 @@ export class ChannelRoom extends DurableObject<unknown> {
         // Ignore dead peer; its close handler will clean it up.
       }
     }
+
+    const activePeerCount = activePeers.length + 1;
+    const detail: WsAttachDetail =
+      activePeerCount === 1
+        ? "room_peer1"
+        : activePeerCount === 2
+          ? "room_peer2"
+          : "room_peer3plus";
+    recordWsAttach(this.env?.ANALYTICS, request, detail, activePeerCount);
 
     return new Response(null, { status: 101, webSocket: client });
   }

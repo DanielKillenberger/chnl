@@ -27,6 +27,12 @@
       "new_sqlite_classes": ["ChannelRoom"]
     }
   ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "ANALYTICS",
+      "dataset": "chnl_telemetry"
+    }
+  ],
   "vars": {
     "DEFAULT_DOMAIN": "chnl.dev",
     "RATE_LIMIT_PER_MIN": "30"
