@@ -826,11 +826,11 @@ describe("ChannelRoom ws_attach telemetry transitions", () => {
     });
   });
 
-  it("does not emit ws_attach when initial welcome or notify send fails", async () => {
+  it("does not emit ws_attach when initial notify, buffered-hello forward, or room welcome send fails", async () => {
     await withMockWebSocketGlobals(async (createdPairs) => {
       const { dataset, points } = makeAnalyticsSpy();
 
-      // 1:1 notify_failed on Slot 1 attach
+      // 1. 1:1 notify_failed on Slot 1 attach
       const { ctx: ctx1 } = makeMockState();
       const room1 = new ChannelRoom(ctx1, { ANALYTICS: dataset });
       await room1.fetch(
@@ -842,15 +842,69 @@ describe("ChannelRoom ws_attach telemetry transitions", () => {
       );
       await room1.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
       expect(points).toHaveLength(1);
-      // Force Slot 0 send to throw when Slot 1 joins
       createdPairs[0]![1].failSend = true;
       await room1.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
       expect(points).toHaveLength(1);
+      expect(createdPairs[1]![1].closed?.code).toBe(1011);
+
+      // 2. 1:1 forward_failed when Slot 0 buffered ClientHello and Slot 1 send throws
+      const { ctx: ctx2 } = makeMockState();
+      const room2 = new ChannelRoom(ctx2, { ANALYTICS: dataset });
+      await room2.fetch(
+        new Request("https://channel/init", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ttl_seconds: 300 }),
+        }),
+      );
+      await room2.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
+      expect(points).toHaveLength(2);
+      const slot0Server2 = createdPairs[2]![1];
+      await room2.webSocketMessage(
+        slot0Server2 as unknown as WebSocket,
+        new Uint8Array([0x01, 0x02, 0x03]).buffer,
+      );
+      // Force the next WebSocketPair server socket (Slot 1) to throw on send
+      const origWsp = (globalThis as Record<string, unknown>).WebSocketPair as new () => {
+        0: MockSocket;
+        1: MockSocket;
+      };
+      (globalThis as Record<string, unknown>).WebSocketPair = class extends origWsp {
+        constructor() {
+          super();
+          this[1].failSend = true;
+        }
+      };
+      try {
+        await room2.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
+        expect(points).toHaveLength(2);
+        expect(createdPairs[3]![1].closed?.code).toBe(1011);
+
+        // 3. Room welcome_failed when server.send(welcomeFrame) throws
+        const { ctx: ctx3 } = makeMockState();
+        const room3 = new ChannelRoom(ctx3, { ANALYTICS: dataset });
+        await room3.fetch(
+          new Request("https://channel/init", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ttl_seconds: 300, max_peers: 4 }),
+          }),
+        );
+        await room3.fetch(new Request("https://channel/ws", { headers: { upgrade: "websocket" } }));
+        expect(points).toHaveLength(2);
+        expect(createdPairs[4]![1].closed).toEqual({ code: 1000, reason: "room_empty" });
+        const room3Status = (await (
+          await room3.fetch(new Request("https://channel/status"))
+        ).json()) as { status: string };
+        expect(room3Status.status).toBe("closed");
+      } finally {
+        (globalThis as Record<string, unknown>).WebSocketPair = origWsp;
+      }
     });
   });
 
   it("stays fail-open if ANALYTICS throws inside ChannelRoom", async () => {
-    await withMockWebSocketGlobals(async () => {
+    await withMockWebSocketGlobals(async (createdPairs) => {
       const { ctx } = makeMockState();
       const room = new ChannelRoom(ctx, {
         ANALYTICS: {
@@ -866,10 +920,13 @@ describe("ChannelRoom ws_attach telemetry transitions", () => {
           body: JSON.stringify({ ttl_seconds: 300 }),
         }),
       );
-      const res = await room.fetch(
+      const res = (await room.fetch(
         new Request("https://channel/ws", { headers: { upgrade: "websocket" } }),
-      );
+      )) as Response & { webSocket?: unknown };
       expect(res.status).toBe(200);
+      expect(res.webSocket).toBe(createdPairs[0]![0]);
+      expect(createdPairs[0]![1].accepted).toBe(true);
+      expect(createdPairs[0]![1].closed).toBeNull();
     });
   });
 });
@@ -1215,5 +1272,40 @@ describe("scripts/metrics.mjs parsing and aggregation", () => {
     expect(text).toContain("Top external referrers: [unavailable] referrers timeout");
     expect(text).toContain("Geo split: [unavailable] geo timeout");
     expect(text).not.toContain("Top external referrers: none");
+
+    // Primary query unavailable -> data is null (never fabricated zero counts)
+    const unavail = await metrics.fetchTelemetry(7, async () => ({
+      ok: false,
+      status: "unavailable",
+      reason: "cf timed out",
+    }));
+    expect(unavail.status).toBe("unavailable");
+    expect(unavail.data).toBeNull();
+
+    // Empty dataset -> status='empty' with zero-count data structure
+    const empty = await metrics.fetchTelemetry(7, async () => ({
+      ok: false,
+      status: "empty",
+      reason: "Dataset chnl_telemetry has no data yet",
+    }));
+    expect(empty.status).toBe("empty");
+    expect(empty.data?.total_events).toBe(0);
+
+    // Timeout and maxBuffer terminate child and reject promptly
+    await expect(
+      metrics.runSubprocess(
+        process.execPath,
+        ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 10000);"],
+        { timeoutMs: 150 },
+      ),
+    ).rejects.toMatchObject({ code: "ETIMEDOUT" });
+
+    await expect(
+      metrics.runSubprocess(
+        process.execPath,
+        ["-e", "process.stdout.write('x'.repeat(4096));"],
+        { timeoutMs: 3_000, maxBuffer: 512 },
+      ),
+    ).rejects.toMatchObject({ code: "EMAXBUFFER" });
   });
 });

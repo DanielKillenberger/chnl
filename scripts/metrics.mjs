@@ -90,12 +90,27 @@ export function runSubprocess(command, args, options = {}) {
       reject(err);
     };
 
-    const timer = setTimeout(() => {
+    const terminateChild = () => {
       try {
         child.kill("SIGTERM");
       } catch {
         // Ignore kill error if process already exited.
       }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+      }, 200);
+      killTimer.unref();
+      child.unref();
+    };
+
+    const timer = setTimeout(() => {
+      terminateChild();
       const err = new Error(`${command} timed out after ${timeoutMs}ms`);
       err.code = "ETIMEDOUT";
       finishError(err);
@@ -104,11 +119,7 @@ export function runSubprocess(command, args, options = {}) {
     const onChunk = (target) => (chunk) => {
       totalBytes += chunk.byteLength;
       if (totalBytes > maxBuffer) {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // Ignore kill error
-        }
+        terminateChild();
         const err = new Error(`${command} output exceeded ${maxBuffer} byte limit`);
         err.code = "EMAXBUFFER";
         finishError(err);
@@ -375,7 +386,7 @@ export async function fetchTelemetry(days, sqlRunner = runCfSql) {
     return {
       status: first.status,
       note: first.reason,
-      data: aggregateTelemetry([], null, null),
+      data: first.status === "empty" ? aggregateTelemetry([], [], []) : null,
     };
   }
 
