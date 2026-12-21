@@ -54,6 +54,23 @@ const COUNTRY_RE = /^[A-Z]{2}$/;
 const COLO_RE = /^[A-Z]{3}$/;
 const HOSTNAME_RE = /^[a-z0-9.-]+$/;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const EMBEDDED_IPV4_RE = /(?:^|[.-])\d{1,3}(?:[.-]\d{1,3}){3}(?:[.-]|$)/;
+const PRIVATE_OR_IDENTIFYING_SUFFIXES = [
+  ".local",
+  ".localhost",
+  ".localdomain",
+  ".internal",
+  ".lan",
+  ".home",
+  ".home.arpa",
+  ".corp",
+  ".onion",
+  ".ts.net",
+  ".github.dev",
+  ".nip.io",
+  ".sslip.io",
+  ".xip.io",
+];
 const MAX_REFERER_URL_LENGTH = 8192;
 const MAX_REFERER_HOST_LENGTH = 128;
 
@@ -189,7 +206,9 @@ export function sanitizeRefererHost(
     host.startsWith(".") ||
     host.endsWith(".") ||
     host.includes("..") ||
-    IPV4_RE.test(host)
+    IPV4_RE.test(host) ||
+    EMBEDDED_IPV4_RE.test(host) ||
+    PRIVATE_OR_IDENTIFYING_SUFFIXES.some((suffix) => host.endsWith(suffix))
   ) {
     return "";
   }

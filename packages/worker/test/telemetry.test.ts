@@ -95,7 +95,7 @@ function makeMockState() {
     },
   };
 
-  return { ctx: ctx as unknown as DurableObjectState, sockets };
+  return { ctx: ctx as unknown as DurableObjectState, sockets, store };
 }
 
 function makeAnalyticsSpy() {
@@ -125,10 +125,12 @@ function makeRequest(
 function makeMockEnv(options: {
   analytics?: AnalyticsEngineDataset;
   rooms?: Map<string, ChannelRoom>;
+  stores?: Map<string, Map<string, unknown>>;
   onStubFetch?: (channelId: string, request: Request) => void;
   defaultDomain?: string;
 } = {}): Env {
   const rooms = options.rooms ?? new Map<string, ChannelRoom>();
+  const stores = options.stores ?? new Map<string, Map<string, unknown>>();
   const ns = {
     idFromName(name: string) {
       return name as unknown as DurableObjectId;
@@ -141,9 +143,10 @@ function makeMockEnv(options: {
           options.onStubFetch?.(channelId, req);
           let room = rooms.get(channelId);
           if (!room) {
-            const { ctx } = makeMockState();
+            const { ctx, store } = makeMockState();
             room = new ChannelRoom(ctx, { ANALYTICS: options.analytics });
             rooms.set(channelId, room);
+            stores.set(channelId, store);
           }
           return room.fetch(req);
         },
@@ -377,6 +380,21 @@ describe("telemetry classification & sanitization unit tests", () => {
     expect(sanitizeRefererHost("http://203.0.113.10/path")).toBe("");
     expect(sanitizeRefererHost("https://[2001:db8::1]/path")).toBe("");
     expect(sanitizeRefererHost(`https://${"a".repeat(125)}.com/x`)).toBe("");
+    // Reject private/local/dev/identifying suffixes and embedded IPv4 labels
+    for (const privateRef of [
+      "http://daniels-macbook-pro.local:3000/",
+      "https://laptop.tail1234.ts.net/app",
+      "https://alice-chnl-x7q9.app.github.dev/",
+      "https://wiki.internal/secret",
+      "http://router.lan/admin",
+      "http://nas.home.arpa/",
+      "http://10.0.0.5.nip.io/app",
+      "https://10-0-0-5.sslip.io/app",
+      "https://foo.192.168.1.2.example.com/",
+      "http://hiddenservice.onion/",
+    ]) {
+      expect(sanitizeRefererHost(privateRef)).toBe("");
+    }
   });
 
   it("sanitizes country and colo codes strictly", () => {
@@ -936,11 +954,13 @@ describe("Adversarial canary privacy-regression suite", () => {
     await withMockWebSocketGlobals(async (createdPairs) => {
       const { dataset, points } = makeAnalyticsSpy();
       const rooms = new Map<string, ChannelRoom>();
+      const stores = new Map<string, Map<string, unknown>>();
       const forwardedWsHeaders: Headers[] = [];
 
       const env = makeMockEnv({
         analytics: dataset,
         rooms,
+        stores,
         onStubFetch(_channelId, req) {
           if (new URL(req.url).pathname === "/ws") {
             forwardedWsHeaders.push(new Headers(req.headers));
@@ -1107,10 +1127,13 @@ describe("Adversarial canary privacy-regression suite", () => {
         doubles: [1, 1],
       });
 
-      // Global canary sweep across EVERY emitted datapoint
+      // Global canary sweep across EVERY emitted datapoint AND DO storage
       expect(points.length).toBeGreaterThanOrEqual(7);
       const serialized = JSON.stringify(points);
       const serializedLower = serialized.toLowerCase();
+      const serializedStores = JSON.stringify(
+        [...stores.values()].map((m) => Object.fromEntries(m.entries())),
+      );
 
       const forbiddenTokens = [
         ...Object.values(canaries),
@@ -1119,16 +1142,18 @@ describe("Adversarial canary privacy-regression suite", () => {
       for (const token of forbiddenTokens) {
         expect(serialized).not.toContain(token);
         expect(serializedLower).not.toContain(token.toLowerCase());
+        expect(serializedStores).not.toContain(token);
       }
 
-      // Also assert buildSanitizedWsHeaders drops mixed-case X-Chnl-* headers
+      // Also assert buildSanitizedWsHeaders drops mixed-case and repeated X-Chnl-* headers
+      const repeatedHeaders = new Headers();
+      repeatedHeaders.append("X-Chnl-Country", "ZZ");
+      repeatedHeaders.append("x-chnl-country", "YY");
+      repeatedHeaders.append("X-Chnl-Foo", "bad");
+      repeatedHeaders.append("Referer", "https://leak.example/x");
       const mixed = buildSanitizedWsHeaders(
         makeRequest("https://chnl.dev/ws/test", {
-          headers: {
-            "X-Chnl-Foo": "bad",
-            "X-CHNL-COUNTRY": "ZZ",
-            Referer: "https://leak.example/x",
-          },
+          headers: repeatedHeaders,
           cf: { country: "JP", colo: "NRT" },
         }),
       );
@@ -1291,14 +1316,25 @@ describe("scripts/metrics.mjs parsing and aggregation", () => {
     expect(empty.status).toBe("empty");
     expect(empty.data?.total_events).toBe(0);
 
-    // Timeout and maxBuffer terminate child and reject promptly
-    await expect(
-      metrics.runSubprocess(
+    // Timeout escalates to SIGKILL and actually terminates a SIGTERM-ignoring child
+    let childPid = 0;
+    try {
+      await metrics.runSubprocess(
         process.execPath,
-        ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 10000);"],
+        [
+          "-e",
+          "process.on('SIGTERM', () => {}); process.stdout.write(String(process.pid) + '\\n'); setTimeout(() => {}, 10000);",
+        ],
         { timeoutMs: 150 },
-      ),
-    ).rejects.toMatchObject({ code: "ETIMEDOUT" });
+      );
+      throw new Error("expected timeout");
+    } catch (err) {
+      expect(err).toMatchObject({ code: "ETIMEDOUT" });
+      childPid = Number.parseInt(String((err as { stdout?: string }).stdout ?? "").trim(), 10);
+    }
+    expect(childPid).toBeGreaterThan(0);
+    await new Promise((r) => setTimeout(r, 350));
+    expect(() => process.kill(childPid, 0)).toThrow();
 
     await expect(
       metrics.runSubprocess(

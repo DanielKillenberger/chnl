@@ -52,6 +52,7 @@ function toNumber(value) {
 function summarizeErrorText(raw) {
   const lines = String(raw ?? "")
     .replace(/\u001b\[[0-9;]*m/g, "")
+    .replace(/\b[a-f0-9]{32}\b/gi, "[redacted]")
     .split(/\r?\n/)
     .map((line) => line.replace(/^[│┌└◆\s]+/, "").trim())
     .filter((line) => line.length > 0 && line !== "Error");
@@ -90,6 +91,14 @@ export function runSubprocess(command, args, options = {}) {
       reject(err);
     };
 
+    let killTimer = null;
+    const clearKillTimer = () => {
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    };
+
     const terminateChild = () => {
       try {
         child.kill("SIGTERM");
@@ -98,16 +107,22 @@ export function runSubprocess(command, args, options = {}) {
       }
       child.stdout?.destroy();
       child.stderr?.destroy();
-      const killTimer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Process already exited.
-        }
-      }, 200);
-      killTimer.unref();
+      if (child.exitCode === null && child.signalCode === null && killTimer === null) {
+        // Keep killTimer referenced until child exits or SIGKILL runs so Node cannot exit
+        // early and leave an orphaned SIGTERM-ignoring subprocess behind.
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Process already exited.
+          }
+        }, 200);
+      }
       child.unref();
     };
+
+    child.once("exit", clearKillTimer);
 
     const timer = setTimeout(() => {
       terminateChild();
@@ -136,6 +151,7 @@ export function runSubprocess(command, args, options = {}) {
     });
 
     child.on("close", (code, signal) => {
+      clearKillTimer();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
