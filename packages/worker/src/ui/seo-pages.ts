@@ -1,4 +1,5 @@
 import { SEO_STYLE, SEO_STYLE_PATH, SOFTWARE_VERSION } from "./invite-client.bundle.js";
+import sitePaths from "./site-paths.json";
 
 const SITE_ORIGIN = "https://chnl.dev";
 const REPO_URL = "https://github.com/DanielKillenberger/chnl";
@@ -429,11 +430,20 @@ args = ["/abs/path/to/chnl", "mcp"]</code></pre></section>
 
 export const SEO_PAGE_PATHS: readonly string[] = SEO_PAGES.map((p) => p.path);
 
-export const SITE_PAGES: ReadonlyArray<{ readonly path: string; readonly lastmod: string }> = [
-  { path: "/", lastmod: HOME_LASTMOD },
-  ...SEO_PAGES.map((p) => ({ path: p.path, lastmod: p.lastmod })),
-  { path: "/s", lastmod: "2026-12-16" },
-];
+const LASTMOD_BY_PATH = new Map<string, string>([
+  ["/", HOME_LASTMOD],
+  ...SEO_PAGES.map((p): [string, string] => [p.path, p.lastmod]),
+  ["/s", "2026-12-16"],
+]);
+
+export const SITE_PAGES: ReadonlyArray<{ readonly path: string; readonly lastmod: string }> =
+  sitePaths.map((path) => {
+    const lastmod = LASTMOD_BY_PATH.get(path);
+    if (!lastmod) {
+      throw new Error(`Unknown site path in site-paths.json: ${path}`);
+    }
+    return { path, lastmod };
+  });
 
 const HEADER_NAV: ReadonlyArray<readonly [string, string]> = [
   ["/", "Home"],

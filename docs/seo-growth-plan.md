@@ -203,7 +203,8 @@ Open PRs against:
 - [ ] Submit `https://chnl.dev/sitemap.xml` under **Sitemaps**.
 
 ### 5.4 IndexNow Ping (Optional Instant Indexing for Bing / DuckDuckGo / Yandex)
-- [ ] When ready to automate instant re-indexing on future doc updates, generate a 32-hex IndexNow key, serve `/<key>.txt` from `packages/worker`, and `POST https://api.indexnow.org/indexnow` with the updated URL list in CI after deploy.
+- [x] Serve the 32-hex IndexNow verification key at `/<key>.txt` from `packages/worker` (`vars.INDEXNOW_KEY` in `packages/worker/wrangler.jsonc`) and submit the canonical `sitemap.xml` URL list via `scripts/ping-indexnow.mjs` (`pnpm indexnow:ping`) in `.github/workflows/deploy-worker.yml` (`continue-on-error: true`; spec: `.flow/specs/indexnow.md`).
+- [ ] Verify live `https://chnl.dev/<key>.txt` and the post-deploy IndexNow step after merging and deploying to `chnl.dev`.
 
 ### 5.5 AI Search (GEO) Citation Check (7–14 Days Post-Deploy)
 - [ ] Test live queries in Perplexity, ChatGPT Search, and Claude Search:

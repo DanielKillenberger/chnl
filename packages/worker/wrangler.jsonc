@@ -35,6 +35,7 @@
   ],
   "vars": {
     "DEFAULT_DOMAIN": "chnl.dev",
-    "RATE_LIMIT_PER_MIN": "30"
+    "RATE_LIMIT_PER_MIN": "30",
+    "INDEXNOW_KEY": "88201c715918e2830200c32fe89b7329"
   }
 }

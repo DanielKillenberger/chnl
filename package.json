@@ -17,7 +17,8 @@
     "typecheck": "pnpm --filter @agentchannel/protocol build && pnpm --filter @agentchannel/worker build:ui && pnpm -r typecheck",
     "test": "node scripts/check-plugin-manifests.mjs && pnpm --filter @agentchannel/protocol build && pnpm --filter @agentchannel/worker build:ui && pnpm --filter chnl-dev build && pnpm --filter @agentchannel/protocol test && pnpm --filter @agentchannel/worker test && pnpm --filter chnl-dev test",
     "dev:worker": "pnpm --filter @agentchannel/worker dev",
-    "metrics": "node scripts/metrics.mjs"
+    "metrics": "node scripts/metrics.mjs",
+    "indexnow:ping": "node scripts/ping-indexnow.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
