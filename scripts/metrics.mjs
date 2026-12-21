@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
 
 const DATASET = "chnl_telemetry";
 const NPM_PACKAGE = "chnl-dev";
@@ -69,19 +66,93 @@ function isAccountSelectionError(text) {
   return /CLOUDFLARE_ACCOUNT_ID|more than one account/i.test(text);
 }
 
+export function runSubprocess(command, args, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const maxBuffer = options.maxBuffer ?? 4 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: options.env ?? process.env,
+      windowsHide: true,
+    });
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const finishError = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      err.stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      err.stderr = Buffer.concat(stderrChunks).toString("utf8");
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore kill error if process already exited.
+      }
+      const err = new Error(`${command} timed out after ${timeoutMs}ms`);
+      err.code = "ETIMEDOUT";
+      finishError(err);
+    }, timeoutMs);
+
+    const onChunk = (target) => (chunk) => {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBuffer) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore kill error
+        }
+        const err = new Error(`${command} output exceeded ${maxBuffer} byte limit`);
+        err.code = "EMAXBUFFER";
+        finishError(err);
+        return;
+      }
+      target.push(chunk);
+    };
+
+    child.stdout.on("data", onChunk(stdoutChunks));
+    child.stderr.on("data", onChunk(stderrChunks));
+
+    child.on("error", (err) => {
+      finishError(err);
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (code !== 0) {
+        const err = new Error(
+          signal ? `${command} terminated by ${signal}` : `${command} exited with code ${code}`,
+        );
+        err.exitCode = code;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}
+
 async function runCfSql(sql) {
   let stdout = "";
   let stderr = "";
   try {
-    const res = await execFileAsync(
+    const res = await runSubprocess(
       "cf",
       ["-q", "analytics-engine", "sql", "query", "--body", sql],
-      {
-        env: process.env,
-        timeout: 15_000,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-      },
+      { timeoutMs: 15_000, maxBuffer: 4 * 1024 * 1024 },
     );
     stdout = res.stdout ?? "";
     stderr = res.stderr ?? "";
@@ -220,42 +291,57 @@ export function aggregateTelemetry(eventRows, referrerRows, geoRows) {
     }
   }
 
-  const topReferrers = referrerRows
-    .map((r) => ({
-      host: String(r.referer_host ?? ""),
-      count: Math.round(toNumber(r.total)),
-    }))
-    .filter((r) => r.host.length > 0 && r.count > 0)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 10);
+  const topReferrers =
+    referrerRows === null
+      ? null
+      : referrerRows
+          .map((r) => ({
+            host: String(r.referer_host ?? ""),
+            count: Math.round(toNumber(r.total)),
+          }))
+          .filter((r) => r.host.length > 0 && r.count > 0)
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 10);
 
-  let geoCh = 0;
-  let geoExternal = 0;
-  let geoUnknown = 0;
-  const countryTotals = new Map();
+  let geo = null;
+  if (geoRows !== null) {
+    let geoCh = 0;
+    let geoExternal = 0;
+    let geoUnknown = 0;
+    const countryTotals = new Map();
 
-  for (const row of geoRows) {
-    const count = Math.round(toNumber(row.total));
-    if (count <= 0) continue;
-    const country = String(row.country ?? "XX").toUpperCase();
-    countryTotals.set(country, (countryTotals.get(country) ?? 0) + count);
-    if (country === "CH") {
-      geoCh += count;
-    } else if (country === "XX" || country === "") {
-      geoUnknown += count;
-    } else {
-      geoExternal += count;
+    for (const row of geoRows) {
+      const count = Math.round(toNumber(row.total));
+      if (count <= 0) continue;
+      const country = String(row.country ?? "XX").toUpperCase();
+      countryTotals.set(country, (countryTotals.get(country) ?? 0) + count);
+      if (country === "CH") {
+        geoCh += count;
+      } else if (country === "XX" || country === "") {
+        geoUnknown += count;
+      } else {
+        geoExternal += count;
+      }
     }
+
+    const topCountries = [...countryTotals.entries()]
+      .map(([country, count]) => ({ country, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+
+    geo = {
+      ch: geoCh,
+      external: geoExternal,
+      unknown: geoUnknown,
+      top_countries: topCountries,
+    };
   }
 
-  const topCountries = [...countryTotals.entries()]
-    .map(([country, count]) => ({ country, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 10);
-
-  const oneToOneCompletionRate =
+  // Anonymous events have no channel ID, so channels spanning the window edge can make
+  // peer2 exceed peer1; report this as a windowed attach ratio rather than cohort completion.
+  const windowedPeer2ToPeer1Ratio =
     wsAttach["1to1_peer1"] > 0
-      ? Number(((wsAttach["1to1_peer2"] / wsAttach["1to1_peer1"]) * 100).toFixed(1))
+      ? Number((wsAttach["1to1_peer2"] / wsAttach["1to1_peer1"]).toFixed(3))
       : null;
 
   return {
@@ -271,48 +357,62 @@ export function aggregateTelemetry(eventRows, referrerRows, geoRows) {
       ),
     },
     top_referrers: topReferrers,
-    geo: {
-      ch: geoCh,
-      external: geoExternal,
-      unknown: geoUnknown,
-      top_countries: topCountries,
-    },
+    geo,
     funnel: {
       channel_creates: channelCreates,
       invite_views: inviteViews,
       secret_views: secretViews,
       ws_attach: wsAttach,
-      one_to_one_completion_pct: oneToOneCompletionRate,
+      windowed_peer2_to_peer1_ratio: windowedPeer2ToPeer1Ratio,
     },
   };
 }
 
-async function fetchTelemetry(days) {
+export async function fetchTelemetry(days, sqlRunner = runCfSql) {
   const queries = buildTelemetryQueries(days);
-  const first = await runCfSql(queries.events);
+  const first = await sqlRunner(queries.events);
   if (!first.ok) {
     return {
       status: first.status,
       note: first.reason,
-      data: aggregateTelemetry([], [], []),
+      data: aggregateTelemetry([], null, null),
     };
   }
 
   const [refRes, geoRes] = await Promise.all([
-    runCfSql(queries.referrers),
-    runCfSql(queries.geo),
+    sqlRunner(queries.referrers),
+    sqlRunner(queries.geo),
   ]);
+
+  const sectionErrors = {};
+  if (!refRes.ok) {
+    sectionErrors.referrers = refRes.reason ?? "referrers query failed";
+  }
+  if (!geoRes.ok) {
+    sectionErrors.geo = geoRes.reason ?? "geo query failed";
+  }
 
   const data = aggregateTelemetry(
     first.rows,
-    refRes.ok ? refRes.rows : [],
-    geoRes.ok ? geoRes.rows : [],
+    refRes.ok ? refRes.rows : null,
+    geoRes.ok ? geoRes.rows : null,
   );
 
-  if (data.total_events === 0) {
+  const hasSectionErrors = Object.keys(sectionErrors).length > 0;
+
+  if (data.total_events === 0 && !hasSectionErrors) {
     return {
       status: "empty",
       note: `No events recorded in ${DATASET} over the last ${days} day(s).`,
+      data,
+    };
+  }
+
+  if (hasSectionErrors) {
+    return {
+      status: "partial",
+      note: `Partial query failure (${Object.keys(sectionErrors).join(", ")} unavailable).`,
+      section_errors: sectionErrors,
       data,
     };
   }
@@ -371,11 +471,9 @@ async function fetchNpmStats(days) {
 }
 
 async function runGhApi(endpoint) {
-  const res = await execFileAsync("gh", ["api", endpoint], {
-    env: process.env,
-    timeout: 10_000,
+  const res = await runSubprocess("gh", ["api", endpoint], {
+    timeoutMs: 10_000,
     maxBuffer: 2 * 1024 * 1024,
-    windowsHide: true,
   });
   return JSON.parse(res.stdout);
 }
@@ -417,15 +515,18 @@ async function fetchGitHubStats() {
   }
 }
 
-function formatTextReport(report) {
+export function formatTextReport(report) {
   const lines = [];
   lines.push(`chnl.dev metrics — last ${report.window_days} day(s) (${report.generated_at})`);
   lines.push("");
 
   lines.push(`Edge Telemetry (${DATASET})`);
-  if (report.telemetry.status !== "ok") {
+  if (report.telemetry.status !== "ok" && report.telemetry.status !== "partial") {
     lines.push(`  [${report.telemetry.status}] ${report.telemetry.note}`);
   } else {
+    if (report.telemetry.status === "partial") {
+      lines.push(`  [partial] ${report.telemetry.note}`);
+    }
     const t = report.telemetry.data;
     const pv = t.page_views;
     lines.push(
@@ -439,7 +540,11 @@ function formatTextReport(report) {
       );
     }
 
-    if (t.top_referrers.length > 0) {
+    if (t.top_referrers === null) {
+      lines.push(
+        `  Top external referrers: [unavailable] ${report.telemetry.section_errors?.referrers ?? "query failed"}`,
+      );
+    } else if (t.top_referrers.length > 0) {
       lines.push(
         `  Top external referrers: ${t.top_referrers.slice(0, 8).map((r) => `${r.host} (${r.count})`).join(", ")}`,
       );
@@ -447,16 +552,22 @@ function formatTextReport(report) {
       lines.push("  Top external referrers: none");
     }
 
-    const geoTotal = t.geo.ch + t.geo.external + t.geo.unknown;
-    const chPct = geoTotal > 0 ? ((t.geo.ch / geoTotal) * 100).toFixed(1) : "0.0";
-    const extPct = geoTotal > 0 ? ((t.geo.external / geoTotal) * 100).toFixed(1) : "0.0";
-    const topGeo = t.geo.top_countries
-      .slice(0, 6)
-      .map((c) => `${c.country}:${c.count}`)
-      .join(", ");
-    lines.push(
-      `  Geo split: CH ${t.geo.ch} (${chPct}%) vs external ${t.geo.external} (${extPct}%)${t.geo.unknown > 0 ? `, unknown ${t.geo.unknown}` : ""}${topGeo ? ` — top: ${topGeo}` : ""}`,
-    );
+    if (t.geo === null) {
+      lines.push(
+        `  Geo split: [unavailable] ${report.telemetry.section_errors?.geo ?? "query failed"}`,
+      );
+    } else {
+      const geoTotal = t.geo.ch + t.geo.external + t.geo.unknown;
+      const chPct = geoTotal > 0 ? ((t.geo.ch / geoTotal) * 100).toFixed(1) : "0.0";
+      const extPct = geoTotal > 0 ? ((t.geo.external / geoTotal) * 100).toFixed(1) : "0.0";
+      const topGeo = t.geo.top_countries
+        .slice(0, 6)
+        .map((c) => `${c.country}:${c.count}`)
+        .join(", ");
+      lines.push(
+        `  Geo split: CH ${t.geo.ch} (${chPct}%) vs external ${t.geo.external} (${extPct}%)${t.geo.unknown > 0 ? `, unknown ${t.geo.unknown}` : ""}${topGeo ? ` — top: ${topGeo}` : ""}`,
+      );
+    }
 
     const f = t.funnel;
     lines.push(
@@ -465,10 +576,12 @@ function formatTextReport(report) {
     lines.push(
       `  Link views: invite_view ${f.invite_views.total} (browser: ${f.invite_views.browser_nav}, agent_text: ${f.invite_views.agent_text}) | secret_view ${f.secret_views.total} (browser: ${f.secret_views.browser_nav}, agent_text: ${f.secret_views.agent_text})`,
     );
-    const completion =
-      f.one_to_one_completion_pct !== null ? `${f.one_to_one_completion_pct}%` : "n/a";
+    const ratioLabel =
+      f.windowed_peer2_to_peer1_ratio !== null
+        ? ` (windowed peer2/peer1 ratio: ${f.windowed_peer2_to_peer1_ratio.toFixed(2)}x)`
+        : "";
     lines.push(
-      `  WS attaches: 1:1 peer1=${f.ws_attach["1to1_peer1"]} -> peer2=${f.ws_attach["1to1_peer2"]} (${completion} 2-peer completion) | rooms peer1=${f.ws_attach.room_peer1}, peer2=${f.ws_attach.room_peer2}, peer3+=${f.ws_attach.room_peer3plus}`,
+      `  WS attaches: 1:1 peer1=${f.ws_attach["1to1_peer1"]}, peer2=${f.ws_attach["1to1_peer2"]}${ratioLabel} | rooms peer1=${f.ws_attach.room_peer1}, peer2=${f.ws_attach.room_peer2}, peer3+=${f.ws_attach.room_peer3plus}`,
     );
   }
 

@@ -58,12 +58,12 @@ const MAX_REFERER_URL_LENGTH = 8192;
 const MAX_REFERER_HOST_LENGTH = 128;
 
 const VERIFIED_BOT_UA_RE =
-  /\b(?:googlebot|google-extended|google-inspectiontool|bingbot|msnbot|duckduckbot|applebot|applebot-extended|yandexbot|baiduspider|slurp|gptbot|oai-searchbot|chatgpt-user|claudebot|claude-web|anthropic-ai|perplexitybot|perplexity-user|bytespider|ccbot|meta-externalagent|facebookexternalhit|twitterbot|linkedinbot|slackbot|discordbot|telegrambot|whatsapp|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|amazonbot|cohere-ai|diffbot|omgili|youbot|embedly|quora link preview|redditbot|rogerbot|screaming frog|uptimerobot)\b/i;
+  /\b(?:googlebot|google-extended|google-inspectiontool|bingbot|msnbot|duckduckbot|applebot|applebot-extended|yandexbot|baiduspider|slurp|gptbot|oai-searchbot|chatgpt-user|claudebot|claude-searchbot|claude-user|claude-web|anthropic-ai|perplexitybot|perplexity-user|bytespider|ccbot|meta-externalagent|facebookexternalhit|twitterbot|linkedinbot|slackbot|discordbot|telegrambot|whatsapp|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|amazonbot|cohere-ai|diffbot|omgili|youbot|embedly|quora link preview|redditbot|rogerbot|screaming frog|uptimerobot)\b/i;
 
 const CLI_NODE_UA_RE = /\b(?:node|undici|chnl)\b/i;
 
 const HEADLESS_OR_BOT_UA_RE =
-  /headless|playwright|puppeteer|selenium|webdriver|phantomjs|slimerjs|crawler|spider|scraper|\bbot\b|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|axios|go-http-client|scrapy|libwww|okhttp|postman|insomnia/i;
+  /headless|playwright|puppeteer|selenium|webdriver|phantomjs|slimerjs|crawler|spider|scraper|bot\b|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|axios|go-http-client|scrapy|libwww|okhttp|postman|insomnia/i;
 
 interface RequestCfFields {
   country?: unknown;

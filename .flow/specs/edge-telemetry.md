@@ -20,7 +20,7 @@ Give the `chnl.dev` operator anonymous, aggregated funnel visibility (browser vi
 
 - **Cloudflare Worker edge (`packages/worker/src/index.ts`)**: trusted to read `request.cf.country`, `request.cf.colo`, and `request.cf.botManagement?.verifiedBot`, strip incoming `x-chnl-*` headers on `/ws/<id>`, and pass sanitized internal headers to `ChannelRoom`.
 - **Cloudflare Durable Object (`ChannelRoom`)**: trusted to re-validate internal `x-chnl-*` headers against closed allowlists and emit `ws_attach` only after accepting a WebSocket connection.
-- **Cloudflare Workers Analytics Engine (`env.ANALYTICS`)**: stores only the bounded, allowlisted anonymous counters defined below.
+- **Cloudflare Workers Analytics Engine (`env.ANALYTICS`)**: stores only anonymous per-event records (timestamp plus the bounded, allowlisted dimensions defined below, aggregated at query time).
 
 ### Security & privacy invariants
 

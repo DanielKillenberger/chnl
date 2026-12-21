@@ -248,6 +248,34 @@ describe("telemetry classification & sanitization unit tests", () => {
       ),
     ).toBe("verified_bot");
 
+    for (const ua of ["Claude-SearchBot/1.0", "Claude-User/1.0", "OAI-SearchBot/1.0", "ChatGPT-User/1.0"]) {
+      expect(
+        classifyHttpClientKind(
+          makeRequest("https://chnl.dev/", {
+            headers: {
+              "user-agent": ua,
+              "sec-fetch-mode": "navigate",
+              "sec-fetch-dest": "document",
+            },
+          }),
+          null,
+        ),
+      ).toBe("verified_bot");
+    }
+
+    expect(
+      classifyHttpClientKind(
+        makeRequest("https://chnl.dev/", {
+          headers: {
+            "user-agent": "SiteAuditBot/0.97",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+        }),
+        null,
+      ),
+    ).toBe("bot_or_script");
+
     expect(
       classifyHttpClientKind(
         makeRequest("https://chnl.dev/", {
@@ -1110,7 +1138,82 @@ describe("scripts/metrics.mjs parsing and aggregation", () => {
     ]);
     expect(agg.geo).toMatchObject({ ch: 6, external: 14, unknown: 1 });
     expect(agg.funnel.channel_creates).toEqual({ total: 13, "1to1": 8, room: 2, legacy_secret: 3 });
-    expect(agg.funnel.one_to_one_completion_pct).toBe(75);
+    expect(agg.funnel.windowed_peer2_to_peer1_ratio).toBe(0.75);
     expect(agg.funnel.ws_attach.room_peer3plus).toBe(3);
+
+    // Window-boundary case where peer2 > peer1 does not claim cohort completion percentage
+    const edgeAgg = metrics.aggregateTelemetry(
+      [
+        { event: "ws_attach", route: "/ws", client_kind: "ws_client", detail: "1to1_peer1", total: 1 },
+        { event: "ws_attach", route: "/ws", client_kind: "ws_client", detail: "1to1_peer2", total: 2 },
+      ],
+      [],
+      [],
+    );
+    expect(edgeAgg.funnel.windowed_peer2_to_peer1_ratio).toBe(2);
+    const edgeText = metrics.formatTextReport({
+      generated_at: "2026-12-21T00:00:00.000Z",
+      window_days: 7,
+      telemetry: { status: "ok", data: edgeAgg },
+      npm: { status: "unavailable", package: "chnl-dev", note: "test" },
+      github: { status: "unavailable", repo: "DanielKillenberger/chnl", note: "test" },
+    });
+    expect(edgeText).toContain("windowed peer2/peer1 ratio: 2.00x");
+    expect(edgeText).not.toContain("200%");
+    expect(edgeText).not.toContain("completion");
+  });
+
+  it("closes child stdin immediately in runSubprocess and preserves partial query failures honestly", async () => {
+    const metrics = await import("../../../scripts/metrics.mjs");
+
+    // Child process that reads stdin until EOF must exit immediately, never stalling on open stdin
+    const res = await metrics.runSubprocess(
+      process.execPath,
+      [
+        "-e",
+        "let data=''; process.stdin.on('data', c => data += c); process.stdin.on('end', () => { process.stdout.write('EOF:' + data.length); });",
+      ],
+      { timeoutMs: 3_000 },
+    );
+    expect(res.stdout).toBe("EOF:0");
+
+    // Partial failure: events succeed, referrers fail, geo fails -> status='partial', no fabricated zeros
+    let callIdx = 0;
+    const partial = await metrics.fetchTelemetry(7, async () => {
+      callIdx++;
+      if (callIdx === 1) {
+        return {
+          ok: true,
+          rows: [
+            { event: "page_view", route: "/", client_kind: "browser_nav", detail: "html", total: 5 },
+          ],
+        };
+      }
+      if (callIdx === 2) {
+        return { ok: false, status: "unavailable", reason: "referrers timeout" };
+      }
+      return { ok: false, status: "unavailable", reason: "geo timeout" };
+    });
+
+    expect(partial.status).toBe("partial");
+    expect(partial.section_errors).toEqual({
+      referrers: "referrers timeout",
+      geo: "geo timeout",
+    });
+    expect(partial.data.page_views.total).toBe(5);
+    expect(partial.data.top_referrers).toBeNull();
+    expect(partial.data.geo).toBeNull();
+
+    const text = metrics.formatTextReport({
+      generated_at: "2026-12-21T00:00:00.000Z",
+      window_days: 7,
+      telemetry: partial,
+      npm: { status: "unavailable", package: "chnl-dev", note: "test" },
+      github: { status: "unavailable", repo: "DanielKillenberger/chnl", note: "test" },
+    });
+    expect(text).toContain("[partial]");
+    expect(text).toContain("Top external referrers: [unavailable] referrers timeout");
+    expect(text).toContain("Geo split: [unavailable] geo timeout");
+    expect(text).not.toContain("Top external referrers: none");
   });
 });
