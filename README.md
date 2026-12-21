@@ -175,6 +175,7 @@ Every key and decrypted message stays strictly on your machine — nothing is lo
 - `docs/security-audit-2026-12-14.md` — Astra 6.3 security audit of v0.2.0.
 - `docs/seo-v2-audit-2026-12-15.md` — SEO v2 / GEO / directory audit and the Phase 1 amendments.
 - `scripts/metrics.mjs` — local operator report (`pnpm metrics [--days N] [--json]`) querying `chnl_telemetry` via `cf analytics-engine sql query`, npm downloads, and GitHub stats.
+- `scripts/ping-indexnow.mjs` — IndexNow notifier (`pnpm indexnow:ping [--dry-run]`, run non-fatally after Worker deploys) submitting `chnl.dev`'s canonical public URLs using the public `vars.INDEXNOW_KEY` token in `packages/worker/wrangler.jsonc` (self-hosters can replace or remove `INDEXNOW_KEY`).
 - `.flow/specs/` — Flow-Next One specs.
 
 ## Develop from source

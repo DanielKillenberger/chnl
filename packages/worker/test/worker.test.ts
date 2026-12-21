@@ -752,12 +752,24 @@ describe("Cloudflare Worker + ChannelRoom Durable Object", () => {
     }
 
     // Static slugs do not collide with channel API routes
-    for (const staticSlug of ["how-it-works", "security", "guides", "robots.txt", "sitemap.xml", "llms-full.txt", SEO_STYLE_PATH.slice(1)]) {
+    for (const staticSlug of ["how-it-works", "security", "guides", "robots.txt", "sitemap.xml", "llms-full.txt", "88201c715918e2830200c32fe89b7329.txt", SEO_STYLE_PATH.slice(1)]) {
       expect(isValidChannelId(staticSlug)).toBe(false);
       const apiRes = await fetch(`${origin}/api/channels/${staticSlug}`);
       expect(apiRes.status).toBe(404);
       expect(await apiRes.json()).toMatchObject({ error: "Invalid channel ID" });
     }
+
+    // IndexNow verification file serves configured 32-hex key on GET/HEAD and 404 on wrong keys
+    const indexNowKey = "88201c715918e2830200c32fe89b7329";
+    for (const method of ["GET", "HEAD"]) {
+      const keyRes = await fetch(`${origin}/${indexNowKey}.txt`, { method });
+      expect(keyRes.status).toBe(200);
+      expect(keyRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(keyRes.headers.get("cache-control")).toBe("public, max-age=86400");
+      expect(keyRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await keyRes.text()).toBe(method === "HEAD" ? "" : indexNowKey);
+    }
+    expect((await fetch(`${origin}/${"0".repeat(32)}.txt`)).status).toBe(404);
 
     // Ephemeral invite pages strictly enforce X-Robots-Tag: noindex, nofollow on HTML, text, and HEAD
     const ephemeralId = generateChannelId();

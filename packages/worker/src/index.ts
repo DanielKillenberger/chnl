@@ -64,9 +64,11 @@ export interface Env {
   ANALYTICS?: AnalyticsEngineDataset;
   DEFAULT_DOMAIN?: string;
   RATE_LIMIT_PER_MIN?: string;
+  INDEXNOW_KEY?: string;
 }
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const INDEXNOW_KEY_RE = /^[a-f0-9]{32}$/;
 const RATE_WINDOW_MS = 60_000;
 const DEFAULT_RATE_LIMIT = 30;
 
@@ -566,6 +568,20 @@ export default {
           headers: {
             "content-type": "application/xml; charset=utf-8",
             "cache-control": "public, max-age=3600",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      if (
+        typeof env.INDEXNOW_KEY === "string" &&
+        INDEXNOW_KEY_RE.test(env.INDEXNOW_KEY) &&
+        pathname === `/${env.INDEXNOW_KEY}.txt`
+      ) {
+        return new Response(request.method === "HEAD" ? null : env.INDEXNOW_KEY, {
+          status: 200,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "public, max-age=86400",
             "x-content-type-options": "nosniff",
           },
         });
