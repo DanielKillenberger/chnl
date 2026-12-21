@@ -22,6 +22,15 @@ import {
 } from "./channel-room.js";
 import { FixedWindowRateLimiter } from "./rate-limit.js";
 import {
+  buildSanitizedWsHeaders,
+  type ChannelCreateDetail,
+  recordChannelCreate,
+  recordInviteView,
+  recordPageView,
+  recordSecretView,
+  viewDetailFromTextType,
+} from "./telemetry.js";
+import {
   HOME_SCRIPT_HASH,
   HOME_STYLE_HASH,
   INVITE_SCRIPT_HASH,
@@ -52,6 +61,7 @@ export { ChannelRoom };
 
 export interface Env {
   CHANNEL_ROOM: DurableObjectNamespace;
+  ANALYTICS?: AnalyticsEngineDataset;
   DEFAULT_DOMAIN?: string;
   RATE_LIMIT_PER_MIN?: string;
 }
@@ -478,11 +488,15 @@ async function handleCreateChannel(request: Request, env: Env): Promise<Response
     }
 
     const data = (await res.json()) as { expires_at: string; max_peers?: number };
+    const effectiveMaxPeers = data.max_peers ?? maxPeers;
+    const createDetail: ChannelCreateDetail =
+      effectiveMaxPeers > 2 ? "room" : idFormat === "legacy" ? "legacy_secret" : "1to1";
+    recordChannelCreate(env, request, createDetail, effectiveMaxPeers);
     return jsonResponse(
       {
         channel_id: channelId,
         expires_at: data.expires_at,
-        max_peers: data.max_peers ?? maxPeers,
+        max_peers: effectiveMaxPeers,
       },
       201,
     );
@@ -557,6 +571,9 @@ export default {
         });
       }
       if (pathname === "/llms.txt") {
+        if (request.method === "GET") {
+          recordPageView(env, request, url, "/llms.txt", "text", null);
+        }
         return new Response(request.method === "HEAD" ? null : renderLlmsTxt(), {
           status: 200,
           headers: {
@@ -567,6 +584,9 @@ export default {
         });
       }
       if (pathname === "/llms-full.txt") {
+        if (request.method === "GET") {
+          recordPageView(env, request, url, "/llms-full.txt", "text", null);
+        }
         return new Response(request.method === "HEAD" ? null : renderLlmsFullTxt(), {
           status: 200,
           headers: {
@@ -578,6 +598,9 @@ export default {
       }
       const seoHtml = renderSeoPage(pathname);
       if (seoHtml !== null) {
+        if (request.method === "GET") {
+          recordPageView(env, request, url, pathname, "html", null);
+        }
         return new Response(request.method === "HEAD" ? null : seoHtml, {
           status: 200,
           headers: htmlHeaders(SEO_CSP, false, { "cache-control": "public, max-age=300" }),
@@ -587,6 +610,9 @@ export default {
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
       const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (request.method === "GET") {
+        recordPageView(env, request, url, "/", viewDetailFromTextType(textType), textType);
+      }
       if (textType) {
         return new Response(request.method === "HEAD" ? null : renderHomeText(), {
           status: 200,
@@ -627,7 +653,7 @@ export default {
       return stub.fetch(
         new Request("https://channel/ws", {
           method: "GET",
-          headers: request.headers,
+          headers: buildSanitizedWsHeaders(request),
         }),
       );
     }
@@ -639,6 +665,14 @@ export default {
       const head = request.method === "HEAD";
       const noindex = secretOpen ? NOINDEX_HEADER : undefined;
       const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (!head) {
+        const detail = viewDetailFromTextType(textType);
+        if (secretOpen) {
+          recordSecretView(env, request, detail, textType);
+        } else {
+          recordPageView(env, request, url, "/s", detail, textType);
+        }
+      }
       if (textType) {
         return new Response(head ? null : renderSecretText(secretOpen), {
           status: 200,
@@ -667,6 +701,9 @@ export default {
     ) {
       const channelId = inviteMatch[1]!;
       const textType = negotiateTextMediaType(request.headers.get("accept"));
+      if (request.method === "GET") {
+        recordInviteView(env, request, viewDetailFromTextType(textType), textType);
+      }
       if (textType) {
         return new Response(request.method === "HEAD" ? null : renderInviteText(channelId, url.origin), {
           status: 200,
