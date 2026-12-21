@@ -146,8 +146,8 @@ export function resolveIndexNowKey(options = {}) {
   return { key: configured, source: "wrangler" };
 }
 
-export function loadCanonicalUrls(sitePathsPath = DEFAULT_SITE_PATHS_PATH) {
-  const parsed = JSON.parse(readFileSync(sitePathsPath, "utf8"));
+export function loadCanonicalUrls() {
+  const parsed = JSON.parse(readFileSync(DEFAULT_SITE_PATHS_PATH, "utf8"));
   if (!Array.isArray(parsed) || parsed.length === 0) {
     throw new Error("site-paths.json must contain a non-empty array of public paths");
   }
@@ -201,7 +201,7 @@ export async function pingIndexNow(options = {}) {
     return { status: "skipped", reason: "missing_key" };
   }
 
-  const urlList = loadCanonicalUrls(options.sitePathsPath);
+  const urlList = loadCanonicalUrls();
   const payload = buildIndexNowPayload(key, urlList);
 
   if (dryRun) {

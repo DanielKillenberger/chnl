@@ -28,7 +28,7 @@ import { renderSitemapXml, SEO_PAGE_PATHS, SITE_PAGES } from "../src/ui/seo-page
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const PING_SCRIPT = resolve(REPO_ROOT, "scripts/ping-indexnow.mjs");
-const CONFIGURED_KEY = "88201c715918e2830200c32fe89b7329";
+const TEST_KEY = "88201c715918e2830200c32fe89b7329";
 
 function makeAnalyticsSpy() {
   const points: AnalyticsEngineDataPoint[] = [];
@@ -61,17 +61,17 @@ function makeEnv(indexNowKey?: string, analytics?: AnalyticsEngineDataset): Env 
 describe("Worker IndexNow verification endpoint", () => {
   it("serves GET and HEAD at /<INDEXNOW_KEY>.txt with exact headers, body, and zero telemetry", async () => {
     const spy = makeAnalyticsSpy();
-    const env = makeEnv(CONFIGURED_KEY, spy.dataset);
+    const env = makeEnv(TEST_KEY, spy.dataset);
 
-    const getRes = await worker.fetch(new Request(`https://chnl.dev/${CONFIGURED_KEY}.txt`), env);
+    const getRes = await worker.fetch(new Request(`https://chnl.dev/${TEST_KEY}.txt`), env);
     expect(getRes.status).toBe(200);
     expect(getRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
     expect(getRes.headers.get("cache-control")).toBe("public, max-age=86400");
     expect(getRes.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(await getRes.text()).toBe(CONFIGURED_KEY);
+    expect(await getRes.text()).toBe(TEST_KEY);
 
     const headRes = await worker.fetch(
-      new Request(`https://chnl.dev/${CONFIGURED_KEY}.txt`, { method: "HEAD" }),
+      new Request(`https://chnl.dev/${TEST_KEY}.txt`, { method: "HEAD" }),
       env,
     );
     expect(headRes.status).toBe(200);
@@ -81,7 +81,7 @@ describe("Worker IndexNow verification endpoint", () => {
     expect(await headRes.text()).toBe("");
 
     const postRes = await worker.fetch(
-      new Request(`https://chnl.dev/${CONFIGURED_KEY}.txt`, { method: "POST" }),
+      new Request(`https://chnl.dev/${TEST_KEY}.txt`, { method: "POST" }),
       env,
     );
     expect(postRes.status).toBe(405);
@@ -91,22 +91,22 @@ describe("Worker IndexNow verification endpoint", () => {
 
   it("returns 404 for wrong keys, uppercase/malformed paths, and traversal attempts", async () => {
     const spy = makeAnalyticsSpy();
-    const env = makeEnv(CONFIGURED_KEY, spy.dataset);
+    const env = makeEnv(TEST_KEY, spy.dataset);
     const wrongKey = "0".repeat(32);
 
     const invalidPaths = [
       `/${wrongKey}.txt`,
-      `/${CONFIGURED_KEY.toUpperCase()}.txt`,
-      `/${CONFIGURED_KEY.slice(0, 31)}.txt`,
-      `/${CONFIGURED_KEY}a.txt`,
-      `/${CONFIGURED_KEY}`,
-      `/${CONFIGURED_KEY}.txt.bak`,
-      `/${CONFIGURED_KEY}.txt/extra`,
-      `/sub/${CONFIGURED_KEY}.txt`,
+      `/${TEST_KEY.toUpperCase()}.txt`,
+      `/${TEST_KEY.slice(0, 31)}.txt`,
+      `/${TEST_KEY}a.txt`,
+      `/${TEST_KEY}`,
+      `/${TEST_KEY}.txt.bak`,
+      `/${TEST_KEY}.txt/extra`,
+      `/sub/${TEST_KEY}.txt`,
       `/../${wrongKey}.txt`,
-      `/..%2f${CONFIGURED_KEY}.txt`,
-      `/%2e%2e%2f${CONFIGURED_KEY}.txt`,
-      `/${CONFIGURED_KEY}%2etxt`,
+      `/..%2f${TEST_KEY}.txt`,
+      `/%2e%2e%2f${TEST_KEY}.txt`,
+      `/${TEST_KEY}%2etxt`,
     ];
 
     for (const path of invalidPaths) {
@@ -122,19 +122,19 @@ describe("Worker IndexNow verification endpoint", () => {
     const malformedKeys: Array<string | undefined> = [
       undefined,
       "",
-      CONFIGURED_KEY.toUpperCase(),
+      TEST_KEY.toUpperCase(),
       "a".repeat(31),
       "a".repeat(33),
       "g".repeat(32),
-      ` ${CONFIGURED_KEY}`,
-      `${CONFIGURED_KEY}\n`,
+      ` ${TEST_KEY}`,
+      `${TEST_KEY}\n`,
       "../secret",
       "a/b/c",
     ];
 
     for (const badKey of malformedKeys) {
       const env = makeEnv(badKey, spy.dataset);
-      const targetPath = badKey ? `/${badKey}.txt` : `/${CONFIGURED_KEY}.txt`;
+      const targetPath = badKey ? `/${badKey}.txt` : `/${TEST_KEY}.txt`;
       const res = await worker.fetch(new Request(`https://chnl.dev${targetPath}`), env);
       expect(res.status, `expected 404 when INDEXNOW_KEY=${JSON.stringify(badKey)}`).toBe(404);
     }
@@ -151,10 +151,10 @@ describe("Worker IndexNow verification endpoint", () => {
   });
 
   it("never collides with /<channelId> invite routing", async () => {
-    expect(isValidChannelId(`${CONFIGURED_KEY}.txt`)).toBe(false);
-    expect(isValidChannelId(CONFIGURED_KEY)).toBe(false);
+    expect(isValidChannelId(`${TEST_KEY}.txt`)).toBe(false);
+    expect(isValidChannelId(TEST_KEY)).toBe(false);
 
-    const env = makeEnv(CONFIGURED_KEY);
+    const env = makeEnv(TEST_KEY);
     for (const id of [generateChannelId(), generateLegacyChannelId()]) {
       const res = await worker.fetch(new Request(`https://chnl.dev/${id}`), env);
       expect(res.status).toBe(200);
@@ -187,9 +187,11 @@ describe("scripts/ping-indexnow.mjs", () => {
     // Ensure site-paths.json / SITE_PAGES covers every canonical public page and nothing else.
     expect(SITE_PAGES.map((p) => p.path).sort()).toEqual(["/", ...SEO_PAGE_PATHS, "/s"].sort());
 
+    // Pass an explicit fixture key so self-hosters who replace or remove vars.INDEXNOW_KEY
+    // in wrangler.jsonc still pass pre-deploy tests cleanly.
     const stdout = execFileSync(process.execPath, [PING_SCRIPT, "--dry-run"], {
       cwd: REPO_ROOT,
-      env: { ...process.env, INDEXNOW_KEY: undefined },
+      env: { ...process.env, INDEXNOW_KEY: TEST_KEY },
       encoding: "utf8",
     });
 
@@ -202,8 +204,8 @@ describe("scripts/ping-indexnow.mjs", () => {
 
     expect(payload).toEqual({
       host: "chnl.dev",
-      key: CONFIGURED_KEY,
-      keyLocation: `https://chnl.dev/${CONFIGURED_KEY}.txt`,
+      key: TEST_KEY,
+      keyLocation: `https://chnl.dev/${TEST_KEY}.txt`,
       urlList: sitemapUrls,
     });
     expect(payload.urlList).toHaveLength(10);
@@ -243,6 +245,13 @@ describe("scripts/ping-indexnow.mjs", () => {
       key: envKey,
       source: "wrangler",
     });
+
+    // Real wrangler.jsonc parses cleanly whether INDEXNOW_KEY is set or omitted by a self-hoster.
+    const realResolution = mod.resolveIndexNowKey({ env: {} });
+    expect(realResolution.source).toBe("wrangler");
+    if (realResolution.key !== null) {
+      expect(realResolution.key).toMatch(mod.INDEXNOW_KEY_RE);
+    }
   });
 
   it("degrades cleanly when INDEXNOW_KEY is absent and rejects malformed keys without network calls", async () => {
@@ -276,7 +285,7 @@ describe("scripts/ping-indexnow.mjs", () => {
     expect(wranglerSkip).toEqual({ status: "skipped", reason: "missing_key" });
 
     // Malformed keys reject without invoking fetch.
-    for (const bad of [CONFIGURED_KEY.toUpperCase(), "short", "../traversal", "z".repeat(32)]) {
+    for (const bad of [TEST_KEY.toUpperCase(), "short", "../traversal", "z".repeat(32)]) {
       await expect(
         mod.pingIndexNow({ env: { INDEXNOW_KEY: bad }, fetchImpl: fetchSpy }),
       ).rejects.toThrow(/Invalid INDEXNOW_KEY/);
@@ -295,7 +304,7 @@ describe("scripts/ping-indexnow.mjs", () => {
     };
 
     const res = await mod.pingIndexNow({
-      env: { INDEXNOW_KEY: CONFIGURED_KEY },
+      env: { INDEXNOW_KEY: TEST_KEY },
       fetchImpl: okFetch,
     });
     expect(res.status).toBe("ok");
@@ -312,7 +321,7 @@ describe("scripts/ping-indexnow.mjs", () => {
     // Non-2xx response surfaces status + body snippet.
     await expect(
       mod.pingIndexNow({
-        env: { INDEXNOW_KEY: CONFIGURED_KEY },
+        env: { INDEXNOW_KEY: TEST_KEY },
         fetchImpl: async () => new Response("Invalid key format", { status: 422 }),
       }),
     ).rejects.toThrow(/HTTP 422: Invalid key format/);
@@ -320,7 +329,7 @@ describe("scripts/ping-indexnow.mjs", () => {
     // Network error rejects.
     await expect(
       mod.pingIndexNow({
-        env: { INDEXNOW_KEY: CONFIGURED_KEY },
+        env: { INDEXNOW_KEY: TEST_KEY },
         fetchImpl: async () => {
           throw new Error("network unreachable");
         },
@@ -330,7 +339,7 @@ describe("scripts/ping-indexnow.mjs", () => {
     // Bounded timeout via AbortSignal.timeout aborts a hung request.
     await expect(
       mod.pingIndexNow({
-        env: { INDEXNOW_KEY: CONFIGURED_KEY },
+        env: { INDEXNOW_KEY: TEST_KEY },
         timeoutMs: 25,
         fetchImpl: (_url: string, init: RequestInit) =>
           new Promise((_resolve, reject) => {
