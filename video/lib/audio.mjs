@@ -127,10 +127,10 @@ export function synth(duration, compose) {
   }
   const TAU = 2 * Math.PI;
   // Low body that falls in pitch, with a short knuckle on top.
-  function thud(at, level, from = 118, to = 44, duration = 0.75) {
+  function thud(at, level, from = 118, to = 44, duration = 0.75, send = 0.12) {
     const knock = bandPass(1.1);
     let phase = 0;
-    place(at, duration, 0, 0.12, (time, u) => {
+    place(at, duration, 0, send, (time, u) => {
       phase += (TAU * (to + (from - to) * Math.exp(-time * 26))) / rate;
       const body = Math.sin(phase) * Math.min(1, time / 0.003) * (1 - u) ** 2.4;
       return level * (body + 1.5 * knock(hiss(), 1500) * Math.exp(-time * 170));

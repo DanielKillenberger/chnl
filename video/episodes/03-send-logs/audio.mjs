@@ -10,9 +10,9 @@ export default function compose({ note, chord, sweep, pop, thud, tap, whoosh, pl
   note(0, 116.54, 0.62, 0.15, 0, 0, 0, 0.004);
   pluck(0.62, 164.81, 0.22, 0.1, 0.5, 1.2);
   note(0.62, 82.41, 0.85, 0.19, 0, 0, 0, 0.006);
-  // 1.7 The ask, then a refusal that stops the room. Nothing sounds from 4.0 to 4.4.
+  // 1.7 The ask, then a refusal that stops the room. It stays dry so 4.0 to 4.4 is silent.
   pop(1.7, 440, -0.24);
-  thud(3.2, 0.36, 96, 39, 0.78);
+  thud(3.2, 0.36, 96, 39, 0.78, 0);
 
   // 4.4 The link sets off and the music starts with it.
   pop(4.4, 587.33, -0.26);
