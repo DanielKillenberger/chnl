@@ -2,7 +2,8 @@
 export function synth(duration, compose) {
   const rate = 48000,
     frames = duration * rate,
-    out = new Float32Array(frames * 2);
+    out = new Float32Array(frames * 2),
+    room = new Float32Array(frames * 2);
   let seed = 91;
   // Two-pole Butterworth filter. Each voice and stereo channel has independent history.
   function lowPass(hz) {
@@ -94,9 +95,139 @@ export function synth(duration, compose) {
     chime(at + 0.042, 659, 0.105, -0.12);
     chime(at + 0.151, 988, 0.071, 0.15);
   }
-  compose({ bed, note, chime, chord, sweep, pop, shield, click, check });
-  const left = lowPass(3700),
-    right = lowPass(3700);
+  // The voices below carry the crisp half of the palette. Each one places its own share in the room.
+  function place(at, duration, pan, send, voice) {
+    const offset = Math.round(at * rate);
+    for (let i = 0; i < duration * rate && offset + i < frames; i++) {
+      const time = i / rate,
+        u = time / duration;
+      const sample = voice(time, u) * Math.min(1, (1 - u) * 12);
+      const angle = typeof pan === "function" ? pan(u) : pan;
+      const j = (offset + i) * 2;
+      out[j] += sample * (1 - angle);
+      out[j + 1] += sample * (1 + angle);
+      room[j] += sample * send * (1 - angle);
+      room[j + 1] += sample * send * (1 + angle);
+    }
+  }
+  function hiss() {
+    seed = (1664525 * seed + 1013904223) >>> 0;
+    return seed / 2147483648 - 1;
+  }
+  // State-variable band pass with a moving center.
+  function bandPass(q) {
+    let low = 0,
+      band = 0;
+    return (sample, hz) => {
+      const f = 2 * Math.sin((Math.PI * hz) / rate);
+      low += f * band;
+      band += f * (sample - low - band / q);
+      return band / q;
+    };
+  }
+  const TAU = 2 * Math.PI;
+  // Low body that falls in pitch, with a short knuckle on top.
+  function thud(at, level, from = 118, to = 44, duration = 0.75, send = 0.12) {
+    const knock = bandPass(1.1);
+    let phase = 0;
+    place(at, duration, 0, send, (time, u) => {
+      phase += (TAU * (to + (from - to) * Math.exp(-time * 26))) / rate;
+      const body = Math.sin(phase) * Math.min(1, time / 0.003) * (1 - u) ** 2.4;
+      return level * (body + 1.5 * knock(hiss(), 1500) * Math.exp(-time * 170));
+    });
+  }
+  // Fingertip on a real button: press, then a lighter release.
+  function tap(at, level, pan = 0) {
+    for (const [delay, hz, gain] of [
+      [0, 2300, 1],
+      [0.075, 3400, 0.42],
+    ]) {
+      const snap = bandPass(2.2);
+      place(at + delay, 0.07, pan, 0.1, (time) => {
+        const body = 0.5 * Math.sin(TAU * hz * 0.09 * time) * Math.exp(-time * 80);
+        return level * gain * (body + 3 * snap(hiss(), hz) * Math.exp(-time * 260)) * Math.min(1, time / 0.0008);
+      });
+    }
+  }
+  // Air that crosses the stage with the object it belongs to.
+  function whoosh(at, duration, level, from, to) {
+    const air = bandPass(1.6);
+    place(
+      at,
+      duration,
+      (u) => from + (to - from) * u,
+      0.25,
+      (_, u) => level * 2 * air(hiss(), 420 + 2400 * Math.sin(Math.PI * u) ** 2) * Math.sin(Math.PI * u) ** 2,
+    );
+  }
+  function pluck(at, hz, level, pan = 0, send = 0.22, duration = 0.9) {
+    place(at, duration, pan, send, (time) => {
+      let sample = 0;
+      for (let h = 1; h <= 6 && h * hz < 9000; h++)
+        sample += (Math.sin(TAU * hz * h * time) * Math.exp(-time * (4 + 5 * h))) / h ** 1.1;
+      return level * sample * Math.min(1, time / 0.003);
+    });
+  }
+  function bell(at, hz, level, pan = 0, send = 0.4) {
+    place(at, 1.7, pan, send, (time) => {
+      const ping = 1.5 * Math.exp(-time * 11) * Math.sin(TAU * hz * 2.004 * time);
+      return level * Math.sin(TAU * hz * time + ping) * Math.exp(-time * 3.4) * Math.min(1, time / 0.002);
+    });
+  }
+  function groove(at, end, root, tones, { kick = 0.16, hat = 0.05, arp = 0.062, rest = 0 } = {}) {
+    const steps = 2 * Math.round((end - at) / 0.4),
+      step = (end - at) / steps;
+    for (let i = 0; i < steps - rest; i++) {
+      const beat = at + i * step;
+      if (i % 2 === 0) {
+        thud(beat, kick, 105, 50, 0.2);
+        note(beat, root * 2, step * 2.3, kick * 0.75, 0, 0, 0, 0.012);
+      } else {
+        const tick = bandPass(1.4);
+        place(
+          beat,
+          0.05,
+          i % 4 === 1 ? 0.28 : -0.28,
+          0.1,
+          (time) => hat * 3 * tick(hiss(), 6200) * Math.exp(-time * 95),
+        );
+      }
+      pluck(beat, root * 4 * tones[(i * 2) % tones.length], arp, i % 2 ? 0.42 : -0.42);
+      pluck(beat + step / 2, root * 4 * tones[(i * 2 + 1) % tones.length], arp * 0.62, i % 2 ? -0.3 : 0.3);
+    }
+    [...new Set(tones)].forEach((ratio, i) =>
+      note(at, root * 2 * ratio, end - at + 0.7, 0.062, i % 2 ? 0.35 : -0.35, 0, 0, 0.09),
+    );
+  }
+  // Four damped combs and two all-pass stages per side. Offset delays keep the tail wide.
+  function reverberate() {
+    for (const side of [0, 1]) {
+      const line = (length) => ({ data: new Float32Array(length + side * 31), i: 0, damp: 0 });
+      const combs = [1687, 1931, 2203, 2447].map(line),
+        diffusers = [347, 113].map(line);
+      for (let i = side; i < room.length; i += 2) {
+        let wet = 0;
+        for (const comb of combs) {
+          const echo = comb.data[comb.i];
+          comb.damp += 0.55 * (echo - comb.damp);
+          comb.data[comb.i] = room[i] + 0.76 * comb.damp;
+          comb.i = (comb.i + 1) % comb.data.length;
+          wet += echo / 4;
+        }
+        for (const pass of diffusers) {
+          const echo = pass.data[pass.i];
+          pass.data[pass.i] = wet + 0.5 * echo;
+          wet = echo - 0.5 * pass.data[pass.i];
+          pass.i = (pass.i + 1) % pass.data.length;
+        }
+        out[i] += wet;
+      }
+    }
+  }
+  compose({ bed, note, chime, chord, sweep, pop, shield, click, check, thud, tap, whoosh, pluck, bell, groove });
+  reverberate();
+  const left = lowPass(11000),
+    right = lowPass(11000);
   let peak = 0;
   for (let i = 0; i < out.length; i += 2) {
     const fade = Math.min(1, (frames - i / 2) / (0.6 * rate));
