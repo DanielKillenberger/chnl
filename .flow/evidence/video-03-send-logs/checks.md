@@ -21,7 +21,7 @@ What changed after looking at stills:
 5. The gloss washed the red bubble toward pink and film grain lifted the blacks. Both were cut by about half.
 6. The masked key was hard to read on the blue bubble. It is a paler cyan now.
 
-All 16 decoded stills were inspected large and at 390px each. The smallest settled active type is the invite link in the paste bubble, 13.8px at 390px wide.
+All 16 decoded stills were inspected large and at 390px each. At 390px wide the smallest dialogue is the invite link in the paste bubble at 13.8px, and the Copy label on the end card is 11.4px.
 
 ## R5–R6 · Export
 
