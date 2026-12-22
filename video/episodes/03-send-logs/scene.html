@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SEND LOGS · chnl.dev</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="../../lib/brand.css" />
+  <main>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-label="SEND LOGS · chnl.dev">
+      <defs></defs>
+      <g id="stage"></g>
+    </svg>
+  </main>
+  <nav>
+    <button id="play">Play</button
+    ><input id="seek" type="range" aria-label="Time" min="0" max="22" step="0.001" value="0" /><output id="elapsed"
+      >00.0 / 22</output
+    ><button id="loop" aria-pressed="true">Loop</button>
+  </nav>
+  <script src="../../lib/brand.js"></script>
+  <script>
+    // People and their agents share two seats: author left in blue, user right in green.
+    const seatX = [236, 724];
+    const tone = ["blue", "mint"];
+    const fill = ["#0868e6", "#007f69"];
+    const red = "#d3173f";
+    const invite = "chnl.dev/copper-heron-5v8" + tint("#•••", "#a6ebff");
+
+    const person = (side, mood) => group(seatX[side], 356, developer(!!side, { size: 0.64, ...mood }));
+    // Hand the light over in a tenth of a second so the eye follows the turn.
+    function people(side, at, speech, { history = "", mood, light = tone[side], level = 1 } = {}) {
+      const p = at === undefined ? 1 : ease(at, 0.12);
+      return (
+        night +
+        spotlight(seatX[side], 356, light, level * (0.4 + 0.6 * p)) +
+        group(0, 0, person(1 - side, { still: mood?.still }), 1, 0, 0.62 - 0.37 * p) +
+        group(0, 0, history, 1, 0, 0.62 - 0.37 * p) +
+        focus(group(0, 0, person(side, mood), 1, 0, 0.6 + 0.4 * p) + speech)
+      );
+    }
+
+    // The same bubble opens on red at 99% and closes on mint at 100%.
+    function status(text, color, copy, progress, { x = 604, scale = 1, at, size = 92 } = {}) {
+      return speak(
+        x,
+        128,
+        644,
+        164,
+        color,
+        label(0, -18, text, size, copy) +
+          `<rect x="-270" y="46" width="540" height="12" rx="6" fill="${copy}" opacity=".28"/><rect x="-270" y="46" width="${540 * progress}" height="12" rx="6" fill="${copy}"/>`,
+        { tailX: 734 - x, scale, at },
+      );
+    }
+    const stuck = (options) => status("Stuck at 99%.", red, white, 0.955, options);
+    const ask = (at) =>
+      speak(
+        250,
+        132,
+        420,
+        156,
+        fill[0],
+        label(0, -29, "Can you send", 58, white) + label(0, 31, "your logs?", 58, white),
+        {
+          tailX: -14,
+          at,
+        },
+      );
+
+    function refusal() {
+      if (t < 1.7) {
+        // Two flinches with the two falling notes. Frame 0 is already readable.
+        const flinch = knock(0, 7) + knock(0.62, 7);
+        return people(1, undefined, group(flinch, 0, stuck()), {
+          mood: { failed: true, slump: 0.55 + 0.45 * ease(0.62, 0.3) },
+          light: "error",
+          level: 1.25,
+        });
+      }
+      if (t < 3.2) {
+        const back = 1 - 0.42 * ease(1.7, 0.1);
+        return people(0, 1.7, ask(1.7), { history: stuck({ scale: back, x: 604 + 114 * ease(1.7, 0.1) }) });
+      }
+      // No easing, no blink, no bob. The whole frame stops.
+      return people(1, undefined, speak(724, 136, 236, 148, white, label(0, -2, "No.", 84, "#07111f"), { tailX: 10 }), {
+        history: ask(),
+        mood: { still: true },
+        level: 0.7,
+      });
+    }
+
+    function handoff() {
+      const p = ramp(5.42, 0.5);
+      const windup = ease(5.26, 0.16) * (1 - ramp(5.42, 0.08));
+      const fly = p * p * (3 - 2 * p);
+      const land = knock(5.92, 9, 0.4);
+      const x = 356 + 248 * fly - 16 * windup;
+      const y = 134 - 26 * Math.sin(Math.PI * fly);
+      const airborne = ease(5.3, 0.12);
+      const trail = Math.sin(Math.PI * p);
+      const card = group(
+        x + land,
+        y,
+        speechBox(640, 158, fill[0], -120, 1 - airborne) +
+          label(0, -32, "Then ask my agent.", 56, white) +
+          label(0, 36, invite, 35, white, true),
+        (0.8 + 0.2 * spring(4.4, 0.4)) * (1 - 0.03 * trail),
+        -2.5 * windup + 3 * trail * (p < 0.5 ? 1 : 0.4),
+      );
+      const streaks = repeat(3, (i) =>
+        p > 0 && p < 1
+          ? `<path d="M${x - 336} ${y - 40 + 40 * i}l${-(170 - 50 * (i % 2)) * trail} -3v6Z" fill="${cyan}" opacity="${0.75 * trail}"/>`
+          : "",
+      );
+      const arrived = ease(5.9, 0.14);
+      return (
+        night +
+        spotlight(seatX[0] + (seatX[1] - seatX[0]) * fly, 356, "blue") +
+        group(0, 0, person(1), 1, 0, 0.25 + 0.75 * arrived) +
+        group(0, 0, person(0), 1, 0, 1 - 0.75 * arrived) +
+        focus(streaks + card)
+      );
+    }
+
+    function paste() {
+      const press = 1 - 0.035 * Math.sin(Math.PI * ramp(6.4, 0.18));
+      return people(
+        1,
+        6.4,
+        group(
+          544,
+          130,
+          speechBox(768, 146, "#0c2f4f", 190) +
+            bot(1, -334, 4, 0.92, 0, "awake", true) +
+            label(44, -26, "Join " + invite, 34, white, true) +
+            quiet(label(44, 34, "Pasted to agent", 32, white)),
+          press,
+        ),
+      );
+    }
+
+    // The two agents take the same seats and keep them until the bug is found.
+    function agents(speaking, { at, link: wire = 0.42, moods = ["awake", "awake"], jolt = 0 } = {}) {
+      const p = at === undefined ? 1 : ease(at, 0.12);
+      const level = (side) => (speaking === undefined ? 1 : side === speaking ? 0.45 + 0.55 * p : 1 - 0.62 * p);
+      return (
+        night +
+        repeat(2, (side) =>
+          spotlight(
+            seatX[side],
+            336,
+            tone[side],
+            speaking === undefined ? 0.85 : 0.25 + 0.75 * (side === speaking ? p : 1 - p),
+          ),
+        ) +
+        group(480, 352, link(1.16), 1, 0, wire, 'style="--wire:url(#blueToMint)"') +
+        repeat(2, (side) =>
+          group(
+            0,
+            0,
+            bot(
+              2 * side - 1,
+              seatX[side] + (side ? jolt : -jolt),
+              352 + 2.5 * Math.sin(4 * t + side),
+              1.8,
+              0.5 * Math.sin(3 * t + side),
+              moods[side],
+              !!side,
+            ),
+            1,
+            0,
+            level(side),
+          ),
+        )
+      );
+    }
+    function meet() {
+      const arrive = 1 - spring(7.7, 0.42);
+      return (
+        agents(undefined, { link: ease(7.8, 0.2), jolt: 190 * arrive }) +
+        burst(480, 352, 7.92, 12, 84, "#bfe9ff") +
+        shockwave(480, 352, 7.92, 118, cyan) +
+        focus(
+          group(
+            480,
+            134,
+            label(0, 0, tint("The code", "#6cc4ff") + " ↔ " + tint("The bug", mint), 82, white),
+            0.9 + 0.1 * spring(7.7, 0.4),
+            0,
+            1,
+            'class="lit"',
+          ),
+        ) +
+        quiet(label(480, 482, "Blind Relay · PQ E2EE", 34, white))
+      );
+    }
+    const limit = ({ x = 388, ...options }) =>
+      speak(
+        x,
+        128,
+        700,
+        164,
+        fill[0],
+        label(0, -30, "Sync stops at 10,000 rows.", 52, white) +
+          group(
+            0,
+            38,
+            label(0, 0, "Count yours. No records.", 44, "#d5e9ff"),
+            1,
+            0,
+            options.at ? ease(10.25, 0.16) : 1,
+          ),
+        { tailX: 248 - x, ...options },
+      );
+    const count = (at) =>
+      speak(
+        688,
+        128,
+        470,
+        164,
+        fill[1],
+        label(0, -28, "10,412 rows.", 68, white) + label(0, 40, "No records sent.", 44, "#cffff0"),
+        { tailX: 24, at },
+      );
+    function exchange() {
+      if (t < 11.8) return agents(0, { at: 9.3 }) + focus(limit({ at: 9.3 }));
+      return (
+        agents(1, { at: 11.8 }) +
+        group(
+          0,
+          0,
+          limit({ scale: 1 - 0.5 * ease(11.8, 0.16), x: 388 - 126 * ease(11.8, 0.16) }),
+          1,
+          0,
+          0.6 - 0.38 * ease(11.8, 0.14),
+        ) +
+        focus(count(11.8))
+      );
+    }
+
+    const hit = 13.92;
+    function facts() {
+      const locked = t >= hit;
+      const run = ramp(13.6, hit - 13.6) ** 2;
+      const kick = knock(hit, 12, 0.42);
+      const right = 1240 + (seatX[1] - 1240) * run;
+      const number = (x, value, color) => label(x, 156, value, 104, color, false, 800);
+      return group(
+        0,
+        knock(hit, 5, 0.3),
+        agents(undefined, { link: locked ? 0.9 : 0.42, jolt: Math.abs(kick) }) +
+          shockwave(480, 156, hit, 210, white, 0.42) +
+          burst(480, 156, hit, 14, 128, "#eafff7") +
+          focus(
+            group(
+              0,
+              0,
+              (locked
+                ? ""
+                : repeat(
+                    3,
+                    (i) =>
+                      `<path d="M${right + 190} ${126 + 30 * i}h260" stroke="${mint}" stroke-width="5" stroke-linecap="round" opacity="${0.55 * run}"/>`,
+                  )) +
+                number(seatX[0] - kick, "10,000", "#6cc4ff") +
+                (locked
+                  ? group(480, 156, label(0, 0, "&lt;", 104, white, false, 800), 0.4 + 0.6 * spring(hit, 0.36))
+                  : "") +
+                number(right + kick, "10,412", mint),
+              1,
+              0,
+              1,
+              'class="lit"',
+            ),
+          ) +
+          quiet(
+            label(seatX[0], 246, "in the source", 34, "#cfe8ff") +
+              group(0, 0, label(seatX[1], 246, "on their machine", 34, "#cffff0"), 1, 0, ease(hit, 0.12)),
+          ),
+      );
+    }
+
+    function fixed() {
+      return (
+        agents(0, { at: 15.3, moods: ["happy", "happy"] }) +
+        focus(
+          speak(
+            372,
+            124,
+            668,
+            176,
+            fill[0],
+            label(0, -36, "Found it. Fix shipped.", 60, white) +
+              group(
+                0,
+                40,
+                box(316, 64, 32, "#eafff7", "none") +
+                  `<path d="M-134 1l9 9 17-20" fill="none" stroke="${green}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>` +
+                  label(20, 0, "Zero logs sent.", 36, "#00594b"),
+                0.7 + 0.3 * spring(15.62, 0.36),
+                0,
+                ramp(15.62, 0.06),
+              ),
+            { tailX: -124, at: 15.3 },
+          ),
+        )
+      );
+    }
+    function relief() {
+      return (
+        people(
+          1,
+          17,
+          group(
+            0,
+            0,
+            status("100%.", mint, "#04251d", 0.955 + 0.045 * ease(17.05, 0.18), { at: 17, size: 108 }) +
+              burst(292, 60, 17.08, 8, 62, "#eafff7") +
+              burst(918, 60, 17.14, 8, 52, "#eafff7"),
+          ),
+          {
+            mood: { joy: ease(17, 0.14), grin: 1 },
+            level: 1.35,
+          },
+        ) + `<circle cx="604" cy="128" r="${1000 * ramp(18.04, 0.16) ** 2}" fill="#f0f7ff"/>`
+      );
+    }
+
+    const scenes = [
+      [4.4, refusal],
+      [6.4, handoff],
+      [7.7, paste],
+      [9.3, meet],
+      [13.6, exchange],
+      [15.3, facts],
+      [17, fixed],
+      [18.2, relief],
+    ];
+    window.__renderAt = (seconds) => {
+      t = seconds;
+      const scene = scenes.find(([end]) => seconds < end);
+      if (scene) {
+        stage.innerHTML = scene[1]();
+        return;
+      }
+      // The shared hero clicks Copy at 22.2 on its own clock, which is 20.2 here.
+      t = Math.min(seconds + 2, 22.52);
+      stage.innerHTML = hero("Send a link. Not your logs.", "Blind Relay · PQ E2EE · Zero Accounts · Open Source");
+    };
+    preview();
+  </script>
+</html>

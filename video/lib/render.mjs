@@ -75,7 +75,12 @@ async function capture(wav, mp4) {
       if (m.type() === "error") errors.push(m.text());
     });
     await page.goto(url("scene.html").href + "?render=1");
-    await page.evaluate(() => document.fonts.ready);
+    // Fonts load on first use. Fetch every face now or a later beat renders its first frames in a fallback.
+    const faces = await page.evaluate(async () => {
+      await Promise.all([...document.fonts].map((face) => face.load()));
+      return [...document.fonts].map((face) => face.status);
+    });
+    assert(faces.length && faces.every((status) => status === "loaded"), "Brand fonts missing");
     const cdp = await page.context().newCDPSession(page);
     let maxWords = 0;
     async function* screenshots() {
@@ -114,22 +119,42 @@ async function capture(wav, mp4) {
         "pipe:0",
         "-i",
         wav,
+        // Convert and tag as BT.709. Untagged BT.601 shifts the brand blues in HD players.
+        "-vf",
+        "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
         "-c:v",
         "libx264",
         "-threads",
-        "2",
-        "-pix_fmt",
-        "yuv420p",
+        "6",
+        "-profile:v",
+        "high",
+        "-level:v",
+        "4.2",
         "-preset",
-        "medium",
+        "slow",
+        // Spend extra bits on dark gradients and flat art, which X recompresses hardest.
+        "-tune",
+        "animation",
+        "-aq-mode",
+        "3",
         "-crf",
-        "17",
+        "14",
+        "-g",
+        "120",
         "-movflags",
         "+faststart",
         "-c:a",
         "aac",
         "-b:a",
-        "192k",
+        "256k",
         "-ar",
         "48000",
         "-ac",
@@ -156,6 +181,8 @@ function verify(mp4) {
   const actual = [
     video.codec_name,
     video.pix_fmt,
+    video.color_space,
+    video.color_range,
     video.width,
     video.height,
     video.avg_frame_rate,
@@ -172,6 +199,8 @@ function verify(mp4) {
   assert.deepEqual(actual, [
     "h264",
     "yuv420p",
+    "bt709",
+    "tv",
     1920,
     1080,
     "60/1",
@@ -190,22 +219,13 @@ function extract(mp4, stage) {
   const pattern = join(stage, "%02d.png");
   const filter = selected.map((n) => "eq(n\\," + n + ")").join("+");
   ffmpeg(["-i", mp4, "-vf", "select=" + filter, "-fps_mode", "vfr", "-threads", "2", pattern]);
-  const sheet = "contact-sheet.jpg";
-  ffmpeg([
-    "-i",
-    pattern,
-    "-vf",
-    "scale=640:360:flags=lanczos,tile=4x4",
-    "-frames:v",
-    "1",
-    "-threads",
-    "2",
-    "-q:v",
-    "2",
-    join(stage, sheet),
-  ]);
-
-  for (const file of [...selected.map((_, i) => String(i + 1).padStart(2, "0") + ".png"), sheet]) {
+  // The phone sheet holds each still at the 390px width of an X feed. View it at actual size.
+  const sheets = { "contact-sheet.png": 640, "contact-sheet-390.png": 390 };
+  for (const [sheet, width] of Object.entries(sheets)) {
+    const filter = `scale=${width}:-2:flags=lanczos,tile=4x4`;
+    ffmpeg(["-i", pattern, "-vf", filter, "-frames:v", "1", "-threads", "2", join(stage, sheet)]);
+  }
+  for (const file of [...selected.map((_, i) => String(i + 1).padStart(2, "0") + ".png"), ...Object.keys(sheets)]) {
     assert(resolve(dest, file) !== out);
     renameSync(join(stage, file), join(dest, file));
   }

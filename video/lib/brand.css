@@ -1,3 +1,14 @@
+/* Bundled so every machine sets the same type. OFL texts sit beside the files. */
+@font-face {
+  font-family: "Inter Tight";
+  src: url("fonts/inter-tight.woff2") format("woff2");
+  font-weight: 100 900;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+}
 :root {
   --electric: #0284c7;
   --ice: #f0f7ff;
@@ -63,6 +74,15 @@ main {
   width: 100%;
   background: radial-gradient(#59bdff20, #0000 70%), var(--ice);
 }
+/* A still film grain dithers the obsidian gradients so H.264 does not band them. */
+main::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.018;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='256' height='256' filter='url(%23n)'/%3E%3C/svg%3E");
+}
 main > * {
   position: absolute;
   inset: 0;
@@ -70,6 +90,7 @@ main > * {
   height: 100%;
 }
 text {
+  font-family: "Inter Tight", system-ui, sans-serif;
   text-anchor: middle;
   dominant-baseline: central;
   fill: var(--ink);
@@ -80,6 +101,13 @@ text {
 }
 .card {
   filter: drop-shadow(0 9px 18px #0669b31a);
+}
+/* Stacked shadows lift speech off the obsidian. */
+.bubble {
+  filter: drop-shadow(0 2px 2px #0006) drop-shadow(0 14px 22px #000a);
+}
+.lit {
+  filter: drop-shadow(0 2px 14px #000c);
 }
 nav {
   display: flex;
